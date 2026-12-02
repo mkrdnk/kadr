@@ -58,6 +58,8 @@ pub struct PlayerOptions {
     pub executable: PathBuf,
     /// Null audio/video output for automated smoke tests, not ordinary viewing.
     pub headless: bool,
+    /// The HTTP range probe returned a whole response. Read the origin sequentially.
+    pub sequential_http: bool,
     pub connect_timeout: Duration,
     pub command_timeout: Duration,
     /// Grace period before kill, and maximum wait for reaping after kill.
@@ -73,6 +75,7 @@ impl PlayerOptions {
             }
             .into(),
             headless: false,
+            sequential_http: false,
             connect_timeout: Duration::from_secs(5),
             command_timeout: Duration::from_secs(1),
             stop_timeout: Duration::from_secs(2),
@@ -220,6 +223,9 @@ impl PlayerSession {
                     "--keep-open=no",
                     "--really-quiet",
                 ]);
+                if options.sequential_http {
+                    command.arg("--stream-lavf-o=seekable=0");
+                }
                 command.arg(format!("--input-ipc-server={}", socket_path.display()));
                 if let Some(start) = start {
                     command.arg(format!("--start={start}"));

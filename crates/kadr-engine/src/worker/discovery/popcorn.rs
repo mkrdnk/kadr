@@ -77,7 +77,7 @@ impl Worker {
         });
         if !self.settings.catalog_enabled
             || !self.settings.network.torrents_enabled
-            || !self.source_preferences.popcorn_enabled
+            || (!self.popcorn_only && !self.source_preferences.popcorn_enabled)
         {
             self.source_error(
                 Level::Error,
@@ -118,18 +118,37 @@ impl Worker {
                 let file_id = match offer.episode_file_hint.as_deref() {
                     Some(hint) => match unique_video_hint(&prepared.files, hint, offer.episode) {
                         Some(id) => Some(id),
+                        None if self.popcorn_only => None,
                         None => {
-                            self.source_error(Level::Error,"Не удалось однозначно сопоставить файл эпизода с содержимым раздачи. Выберите другую раздачу.");
+                            self.source_error(
+                                Level::Error,
+                                "Выберите другую раздачу для этого эпизода.",
+                            );
                             return;
                         }
                     },
                     None => None,
                 };
-                self.finish_selection(Selection {
-                    origin: Origin::RemoteTorrent {
+                // Reopen the same verified swarm and file after restart. Persist
+                // only the content hash, never provider tracker URLs or parameters.
+                let origin = if self.popcorn_only {
+                    let magnet = format!("magnet:?xt=urn:btih:{}", prepared.info_hash);
+                    let Ok(source) = ManualSource::parse_link(&magnet) else {
+                        self.source_error(Level::Error, "Некорректный идентификатор раздачи.");
+                        return;
+                    };
+                    Origin::Manual {
+                        source,
+                        prepared: Some(prepared),
+                    }
+                } else {
+                    Origin::RemoteTorrent {
                         prepared,
                         kind: SourceKind::Magnet,
-                    },
+                    }
+                };
+                self.finish_selection(Selection {
+                    origin,
                     file_id,
                     title: format!("{} · BitTorrent", index.name()),
                     filename: "video.mp4".into(),

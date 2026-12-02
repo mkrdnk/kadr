@@ -207,6 +207,7 @@ struct Worker {
     episode: Option<Episode>,
     episode_explicit: bool,
     discovery: discovery::Discovery,
+    popcorn_only: bool,
     source_preferences: super::SourcePreferences,
     tracker: tracker::Account,
     tracker_search: CancellationToken,
@@ -304,6 +305,7 @@ pub(super) async fn run(
         episode: None,
         episode_explicit: false,
         discovery: discovery::Discovery::default(),
+        popcorn_only: false,
         source_preferences,
         tracker,
         tracker_search: shutdown.child_token(),
@@ -504,7 +506,21 @@ impl Worker {
             }
             Command::PrefetchMovieSources(id) => self.prefetch_movie(&id, cancel),
             Command::CancelMoviePrefetch => self.discovery.cancel_movie_prefetch(),
+            Command::FindPopcornSources { refresh } => {
+                if self.idle() {
+                    self.reset_tracker_prompt();
+                    if !self.popcorn_only {
+                        self.discovery.clear();
+                    }
+                    self.popcorn_only = true;
+                    self.resolve_sources(cancel, refresh);
+                }
+            }
             Command::FindSources => {
+                if self.popcorn_only {
+                    self.discovery.clear();
+                    self.popcorn_only = false;
+                }
                 if self.idle() {
                     self.reset_tracker_prompt();
                     self.find_sources(cancel);
@@ -701,9 +717,14 @@ impl Worker {
             }
             Command::SaveTo(path) => self.save_to(path, cancel).await,
             Command::SetFavorite { media_id, favorite } => self.favorite(media_id, favorite),
+            Command::OpenDesktopLibrary(id) => {
+                if self.idle() {
+                    self.open_library(&id, cancel, true).await;
+                }
+            }
             Command::OpenLibrary(id) => {
                 if self.idle() {
-                    self.open_library(&id, cancel).await;
+                    self.open_library(&id, cancel, false).await;
                 }
             }
             Command::UpdateSettings(mut settings) => {
@@ -1419,6 +1440,7 @@ impl Worker {
             };
             let mut options = PlayerOptions::for_player(kind);
             options.headless = self.headless;
+            options.sequential_http = active.stream.sequential_http;
             #[cfg(target_os = "macos")]
             {
                 let candidates = match kind {
@@ -1884,7 +1906,7 @@ impl Worker {
         }
     }
 
-    async fn open_library(&mut self, id: &str, cancel: CancellationToken) {
+    async fn open_library(&mut self, id: &str, cancel: CancellationToken, desktop: bool) {
         // Replacing a library item must never leave the previous input ready
         // for an unrelated card after an error or a later settings update.
         self.reset_tracker_prompt();
@@ -1899,10 +1921,13 @@ impl Worker {
         });
         let item = parse_library_target(id)
             .and_then(|target| self.storage.library_target(&target).ok().flatten());
-        let Some(item) = item else {
+        let Some(mut item) = item else {
             self.status(Level::Error, "Запись библиотеки не найдена.");
             return;
         };
+        if desktop && matches!(item.source, Some(StoredSource::RuTracker { .. })) {
+            item.source = None;
+        }
         let target = item.target;
         self.media = item.media.map(|record| Media {
             id: record.id.as_str().to_owned(),
@@ -1936,7 +1961,7 @@ impl Worker {
             runtime_minutes: None,
             screenshot_url: None,
         });
-        self.episode_explicit = false;
+        self.episode_explicit = desktop && self.episode.is_some();
         self.send(Event::MediaSelected {
             media: self.media.clone().map(Box::new),
             favorite: item.entry.favorite,

@@ -227,6 +227,7 @@ pub enum UiEvent {
         favorite: bool,
     },
     OpenLibrary(String),
+    ResumeLibrary(String),
     ChooseTorrentFile(usize),
     AssignEpisode {
         season: u16,
@@ -235,7 +236,7 @@ pub enum UiEvent {
     Save,
     OpenIn(PlayerChoice),
     SavePreferences(PreferencesDraft),
-    SaveSourcePreferences(SourcePreferencesDraft),
+    AllowPlaybackDiscovery,
     ChooseCacheDirectory,
     ClearCache,
     ClearHistory,
@@ -353,54 +354,6 @@ impl SourceDiscovery {
             (false, true, _, false) => "Поиск завершён частично",
             (false, true, _, true) => "Поиск завершён",
             (false, false, _, _) => "Источники не найдены",
-        }
-    }
-}
-
-/// Configuration input only. API key values must never enter this draft.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct TorznabDraft {
-    pub name: String,
-    pub base_url: String,
-    pub api_key_env: Option<String>,
-    pub enabled: bool,
-}
-
-impl std::fmt::Debug for TorznabDraft {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TorznabDraft")
-            .field("name", &"<redacted>")
-            .field("base_url", &"<redacted>")
-            .field(
-                "api_key_env",
-                &self.api_key_env.as_ref().map(|_| "<redacted>"),
-            )
-            .field("enabled", &self.enabled)
-            .finish()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourcePreferencesDraft {
-    pub commons_enabled: bool,
-    pub rutracker_enabled: bool,
-    pub popcorn_enabled: bool,
-    pub auto_discover: bool,
-    pub torznab: Vec<TorznabDraft>,
-    pub preferred_resolution: Option<String>,
-    pub preferred_language: Option<String>,
-}
-
-impl Default for SourcePreferencesDraft {
-    fn default() -> Self {
-        Self {
-            commons_enabled: true,
-            rutracker_enabled: true,
-            popcorn_enabled: false,
-            auto_discover: false,
-            torznab: Vec::new(),
-            preferred_resolution: None,
-            preferred_language: None,
         }
     }
 }
@@ -675,7 +628,7 @@ impl ShellModel {
             }
             UiEvent::OpenMedia(id) => self.can_open_media(id, || false),
             UiEvent::Browse => !matches!(self.browse_state, SectionState::Loading(_)),
-            UiEvent::OpenLibrary(id) => {
+            UiEvent::OpenLibrary(id) | UiEvent::ResumeLibrary(id) => {
                 !self.playback_active && self.library.iter().any(|row| row.id == *id)
             }
             UiEvent::SetFavorite { id, .. } => self.library.iter().any(|row| row.id == *id),
@@ -1071,46 +1024,6 @@ mod tests {
         assert_eq!(discovery.heading(true), "Поиск завершён");
         assert_eq!(discovery.heading(false), "Источники не найдены");
         assert_eq!(discovery.notices, notices, "notices are not failures");
-    }
-
-    #[test]
-    fn commons_is_enabled_by_default_and_independent_of_torrent_providers() {
-        let defaults = SourcePreferencesDraft::default();
-        assert!(defaults.commons_enabled);
-        assert!(defaults.rutracker_enabled);
-        assert!(!defaults.popcorn_enabled);
-        assert!(defaults.torznab.is_empty());
-        let disabled = SourcePreferencesDraft {
-            commons_enabled: false,
-            ..defaults.clone()
-        };
-        assert!(!disabled.commons_enabled);
-        assert_eq!(disabled.rutracker_enabled, defaults.rutracker_enabled);
-        assert_eq!(disabled.popcorn_enabled, defaults.popcorn_enabled);
-        assert_eq!(disabled.torznab, defaults.torznab);
-    }
-
-    #[test]
-    fn source_preferences_event_debug_never_exposes_url_or_env_reference() {
-        let event = UiEvent::SaveSourcePreferences(SourcePreferencesDraft {
-            torznab: vec![TorznabDraft {
-                name: "private-name".into(),
-                base_url: "https://private-indexer.example/api?apikey=private-value".into(),
-                api_key_env: Some("KADR_TORZNAB_PRIVATE".into()),
-                enabled: true,
-            }],
-            ..SourcePreferencesDraft::default()
-        });
-        let debug = format!("{event:?}");
-        for private in [
-            "private-name",
-            "private-indexer",
-            "private-value",
-            "KADR_TORZNAB_PRIVATE",
-        ] {
-            assert!(!debug.contains(private));
-        }
-        assert!(debug.contains("<redacted>"));
     }
 
     #[test]

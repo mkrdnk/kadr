@@ -105,6 +105,7 @@ pub(super) struct Stream {
     pub torrent: Option<PlaybackTorrent>,
     pub total: Option<u64>,
     pub proxy_warning: bool,
+    pub sequential_http: bool,
     http: Option<Server>,
     // The reservation outlives HTTP, torrent tasks and any save operation.
     _lease: Option<CacheLease>,
@@ -118,13 +119,17 @@ impl Stream {
             .ok_or_else(|| io::Error::other("Ожидался HTTP-источник."))?
             .as_str()
             .to_owned();
+        let mut sequential_http = false;
         let remote = match RemoteSource::open(&url, cancel.clone()).await {
             Ok(remote) => {
                 // A successful HEAD does not prove Range support. Probe before
                 // exposing a proxy that would otherwise fail on its first GET.
                 match remote.read_at(0, 1).await {
                     Ok(_) => Ok(remote),
-                    Err(error) => Err(error),
+                    Err(error) => {
+                        sequential_http = error.kind() == io::ErrorKind::Unsupported;
+                        Err(error)
+                    }
                 }
             }
             Err(error) => Err(error),
@@ -153,6 +158,7 @@ impl Stream {
                 torrent: None,
                 total: None,
                 proxy_warning: true,
+                sequential_http,
                 http: None,
                 _lease: None,
                 cancel,
@@ -232,6 +238,7 @@ impl Stream {
             _lease: lease,
             cancel,
             proxy_warning: false,
+            sequential_http: false,
         })
     }
 

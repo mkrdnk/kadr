@@ -257,6 +257,10 @@ impl KadrView {
                                             .to_owned(),
                                     ),
                             )
+                            .when_some(self.model.selected_episode, |content, (season, number)| {
+                                content.child(body(format!("Сезон {season}, серия {number}")))
+                            })
+                            .child(body(self.model.status.message.clone()))
                             .child(body(self.model.default_player.label()))
                             .when_some(percent, |content, value| {
                                 content.child(
@@ -272,10 +276,9 @@ impl KadrView {
                                         ),
                                 )
                             })
-                            .child(body(transfer.map_or(
-                                "Открываем внешний плеер…",
-                                |transfer| transfer.stage.as_str(),
-                            )))
+                            .when_some(transfer, |content, transfer| {
+                                content.child(body(transfer.stage.clone()))
+                            })
                             .when_some(speed, |content, speed| {
                                 content.child(
                                     div()

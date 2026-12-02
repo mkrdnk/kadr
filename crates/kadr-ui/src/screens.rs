@@ -46,7 +46,7 @@ fn parse_rate(value: &str) -> Result<RateLimit, &'static str> {
 impl Inputs {
     pub fn new(preferences: &PreferencesDraft, cx: &mut Context<KadrView>) -> Self {
         Self {
-            search: cx.new(|cx| TextInput::new("", "Название фильма или сериала", cx)),
+            search: cx.new(|cx| TextInput::new("", "Найти фильм или сериал", cx)),
             cache_limit: cx
                 .new(|cx| TextInput::new(preferences.cache_limit_bytes.to_string(), "Байты", cx)),
             cache_directory: cx
@@ -168,16 +168,10 @@ impl KadrView {
             self.model.preferences.torrents_enabled,
         ) {
             (false, _) => Some(
-                "Сетевой поиск источников (Wikimedia Commons / RuTracker / Torznab / Popcorn API) недоступен: разрешите внешний каталог \
-                 в настройках и сохраните изменения. Trakt предоставляет только метаданные и ссылки на изображения, не видео. \
-                 Для Commons BitTorrent не нужен; RuTracker, Torznab и Popcorn API требуют отдельного разрешения BitTorrent. \
-                 Свой HTTP(S)-источник можно открыть без поиска.",
+                "Для поиска нужен доступ к каталогу Trakt и Popcorn. Воспроизведение использует BitTorrent и может передавать части файла другим участникам.",
             ),
             (true, false) => Some(
-                "Поиск RuTracker / Torznab / Popcorn API недоступен: разрешите BitTorrent в настройках и сохраните изменения. \
-                 Поиск Wikimedia Commons доступен, если поставщик включён; он ограничен проверенными фильмами Blender. \
-                 BitTorrent обменивается частями файлов с другими участниками сети. \
-                 Свой HTTP(S)-источник можно открыть без BitTorrent.",
+                "Для просмотра разрешите BitTorrent. kadr получит раздачи с Popcorn и сможет передавать части файла другим участникам.",
             ),
             (true, true) => None,
         }
@@ -837,14 +831,7 @@ impl KadrView {
                 .child(div().text_sm().child("Метаданные фильмов и сериалов, рейтинги и ссылки на изображения — Trakt. Не источник видео."))
                 .child(div().text_sm().text_color(rgb(TEXT))
                     .child("kadr uses Trakt but is not endorsed or certified by Trakt."))
-                .child(body("https://trakt.tv/"))
-                .child(body(CATALOG_ONBOARDING))
-                .child(body("Для разработки: KADR_TRAKT_CLIENT_ID — публичный ID приложения Trakt; \
-                    его можно задать вне приложения, в окружении процесса. Это не личный токен и не client secret."))
-                .child(body(COMMONS_DISCLOSURE))
-                .child(body(MOVIE_PREFETCH_DISCLOSURE))
-                .child(body("RuTracker, настроенные Torznab API и включённый Popcorn API используются для поиска источников. Для них внешний каталог и BitTorrent должны быть разрешены. \
-                    Данные раздач и права на контент не проверены.")))
+                .child(body("Раздачи фильмов и сериалов предоставляет Popcorn.")))
             .child(panel().gap_4()
                 .child(eyebrow("ХРАНИЛИЩЕ"))
                 .child(div().text_lg().font_weight(gpui::FontWeight::MEDIUM).child("Кэш"))
@@ -863,18 +850,18 @@ impl KadrView {
                 .child(field("Максимум пиров", inputs.peers.clone()))
                 .child(field("Прокси", inputs.catalog_proxy.clone()))
                 .child(body("http://, https://, socks5:// или socks5h:// — без имени пользователя и пароля. Пустое поле — прямое соединение."))
-                .child(body("Для Trakt, постеров и API Wikimedia Commons, RuTracker, Torznab и Popcorn API / YTS. Не применяется к BitTorrent, HTTP-видео, внешним плеерам и локальному серверу воспроизведения. При недоступности прокси автоматического перехода на прямое соединение нет."))
+                .child(body("Для Trakt, постеров и Popcorn. Не применяется к BitTorrent, HTTP-видео, внешним плеерам и локальному серверу воспроизведения. При недоступности прокси автоматического перехода на прямое соединение нет."))
                 .child(div().flex().flex_wrap().items_center().gap_4().pt_4().border_t_1().border_color(rgb(BORDER))
                     .child(column().gap_1().flex_1().min_w(px(180.))
                         .child(div().text_sm().child("Обмен BitTorrent"))
-                        .child(body("Может отдавать загруженные части другим участникам сети. Отключение блокирует поиск RuTracker/Torznab/Popcorn API, но не Wikimedia Commons.")))
+                        .child(body("Может отдавать загруженные части другим участникам сети. Требуется для просмотра раздач Popcorn.")))
                     .child(self.button("enable-torrents",
                         if self.model.preferences.torrents_enabled { "Включён" } else { "Выключен" },
                         Command::ToggleTorrents, self.model.preferences.torrents_enabled, true, cx)))
                 .child(div().flex().flex_wrap().items_center().gap_4().pt_4().border_t_1().border_color(rgb(BORDER))
                     .child(column().gap_1().flex_1().min_w(px(180.))
                         .child(div().text_sm().child("Внешний каталог"))
-                        .child(body("Разрешает получать метаданные и изображения Trakt и обращаться к включённым сетевым поставщикам, включая Wikimedia Commons. Привязанные ручные источники остаются доступны без сетевого поиска. BitTorrent включается отдельно.")))
+                        .child(body("Разрешает получать метаданные и изображения Trakt и искать раздачи в Popcorn. Привязанные ручные источники остаются доступны без сетевого поиска. BitTorrent включается отдельно.")))
                     .child(self.button("enable-catalog",
                         if self.model.preferences.catalog_enabled { "Включён" } else { "Выключен" },
                         Command::ToggleCatalog, self.model.preferences.catalog_enabled, true, cx)))
@@ -1007,64 +994,6 @@ mod tests {
         assert!(view.catalog_images_enabled());
         view.model.preferences.catalog_enabled = false;
         assert!(!view.catalog_images_enabled());
-    }
-
-    #[test]
-    fn source_search_notice_explains_each_disabled_permission_and_draft_enable() {
-        let mut view = KadrView::default();
-        let notice = view.source_search_notice().unwrap();
-        assert!(notice.contains("Сетевой поиск источников"));
-        assert!(notice.contains("Wikimedia Commons"));
-        assert!(notice.contains("RuTracker"));
-        assert!(notice.contains("Popcorn API"));
-        assert!(notice.contains("внешний каталог"));
-        assert!(notice.contains("Trakt"));
-        assert!(notice.contains("только метаданные"));
-        assert!(notice.contains("Для Commons BitTorrent не нужен"));
-        view.applied_catalog_enabled = true;
-        assert!(view.source_search_notice().is_none());
-        view.model.preferences.torrents_enabled = false;
-        let notice = view.source_search_notice().unwrap();
-        assert!(notice.contains("разрешите BitTorrent"));
-        assert!(notice.contains("Popcorn API"));
-        assert!(notice.contains("Поиск Wikimedia Commons доступен, если поставщик включён"));
-        assert!(!notice.contains("Сетевой поиск источников"));
-        assert!(notice.contains("HTTP(S)"));
-        view.model.preferences.catalog_enabled = false;
-        let notice = view.source_search_notice().unwrap();
-        assert!(notice.contains("Сетевой поиск источников"));
-        assert!(notice.contains("разрешите внешний каталог"));
-        assert!(!notice.contains("разрешите BitTorrent"));
-        view.model.preferences.catalog_enabled = true;
-        view.applied_catalog_enabled = false;
-        assert!(
-            view.source_search_notice()
-                .unwrap()
-                .contains("сохраните изменения")
-        );
-    }
-
-    #[test]
-    fn source_search_notice_does_not_treat_a_disabled_commons_provider_as_enabled() {
-        let mut view = KadrView {
-            applied_catalog_enabled: true,
-            source_preferences: source_preferences::SourcePreferencesEditor::from(
-                SourcePreferencesDraft {
-                    commons_enabled: false,
-                    ..SourcePreferencesDraft::default()
-                },
-            ),
-            ..KadrView::default()
-        };
-        view.model.preferences.torrents_enabled = false;
-        assert!(
-            view.source_search_notice()
-                .unwrap()
-                .contains("доступен, если поставщик включён")
-        );
-        // Permission notices explain consent, not unsaved provider flags.
-        view.model.preferences.torrents_enabled = true;
-        assert!(view.source_search_notice().is_none());
     }
 
     #[test]

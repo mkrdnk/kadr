@@ -183,6 +183,10 @@ pub enum Command {
     PrefetchMovieSources(String),
     CancelMoviePrefetch,
     FindSources,
+    /// Search only the built-in Popcorn index after an explicit desktop request.
+    FindPopcornSources {
+        refresh: bool,
+    },
     DiscoverOnOpen,
     RetrySources,
     SelectEpisode(u16, u16),
@@ -228,6 +232,7 @@ pub enum Command {
         favorite: Option<bool>,
     },
     OpenLibrary(String),
+    OpenDesktopLibrary(String),
     UpdateSettings(Settings),
     SetSidebarCollapsed(bool),
     SetSourcePreferences(SourcePreferences),
@@ -382,7 +387,7 @@ impl Engine {
                 }
                 self.genre_stop.child_token()
             }
-            Command::FindSources | Command::DiscoverOnOpen => {
+            Command::FindSources | Command::FindPopcornSources { .. } | Command::DiscoverOnOpen => {
                 // The worker coalesces repeated clicks for the current target.
                 self.source_stop.cancel();
                 if self.catalog_stop.is_cancelled() {
@@ -410,6 +415,7 @@ impl Engine {
             | Command::ImportSource { .. }
             | Command::ChooseSource(_)
             | Command::OpenLibrary(_)
+            | Command::OpenDesktopLibrary(_)
             | Command::SignInRuTracker { .. }
             | Command::ForgetRuTracker
             | Command::UnlinkMedia => {
