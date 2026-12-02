@@ -17,7 +17,6 @@ mod model;
 mod navigation;
 mod screens;
 mod source_dialog;
-mod source_preferences;
 
 pub use catalog_page::{CatalogGenre, CatalogPage, CatalogRequest, CatalogSort};
 pub use detail::{DetailRating, EpisodeProgress, PlaybackProgress};
@@ -44,9 +43,6 @@ const ACCENT: u32 = 0xd5fa72;
 const WARNING: u32 = 0xf0cb87;
 const ERROR: u32 = 0xf2a6a6;
 
-const CATALOG_ONBOARDING: &str = "В настроенной релизной сборке каталог Trakt работает без аккаунта, пользовательского токена \
-     и собственного сервера. Вход через OAuth и личные секреты не нужны.";
-
 /// Reusable root view. Playback URIs remain controller-owned; configured
 /// provider URLs are transient preferences input.
 ///
@@ -62,6 +58,7 @@ pub struct KadrView {
     applied_catalog_enabled: bool,
     detail_open: bool,
     detail_from: Section,
+    detail_from_search: bool,
     modal_from: Option<Section>,
     modal_focus: modal::ModalFocus,
     source_dialog: source_dialog::SourceDialogState,
@@ -78,8 +75,6 @@ pub struct KadrView {
     rutracker_login: Option<RuTrackerLogin>,
     rutracker_focus: Option<FocusHandle>,
     focus_login: bool,
-    source_preferences: source_preferences::SourcePreferencesEditor,
-    source_preferences_status: String,
     navigation_revision: u64,
 }
 
@@ -96,6 +91,7 @@ enum Command {
     Emit(UiEvent),
     Search,
     OpenSearch,
+    HomeSearch,
     OpenSource,
     ToggleSidebar,
     CloseOverlay,
@@ -118,14 +114,6 @@ enum Command {
     BackToResults,
     SignInRuTracker,
     DismissRuTracker,
-    SaveSourcePreferences,
-    ToggleCommons,
-    ToggleAutoDiscover,
-    ToggleRuTracker,
-    TogglePopcorn,
-    AddTorznab,
-    RemoveTorznab(usize),
-    ToggleTorznab(usize),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -644,24 +632,6 @@ impl KadrView {
         cx.notify();
     }
 
-    pub fn set_source_preferences(
-        &mut self,
-        draft: SourcePreferencesDraft,
-        cx: &mut Context<Self>,
-    ) {
-        self.source_preferences = source_preferences::SourcePreferencesEditor::new(draft, cx);
-        cx.notify();
-    }
-
-    pub fn set_source_preferences_status(
-        &mut self,
-        message: impl Into<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.source_preferences_status = message.into();
-        cx.notify();
-    }
-
     /// Show the inline Sources account prompt only after the controller needs login.
     /// Messages must be safe for display, never raw authentication errors or secrets.
     /// `None, false` dismisses it. The controller owns vault access and cancellation.
@@ -754,6 +724,16 @@ impl KadrView {
 
     fn run_command(&mut self, command: &Command, cx: &mut Context<Self>) {
         match command {
+            Command::HomeSearch => {
+                self.run_command(&Command::OpenSearch, cx);
+                if self
+                    .inputs
+                    .as_ref()
+                    .is_some_and(|inputs| !inputs.search.read(cx).value().trim().is_empty())
+                {
+                    self.run_search(false, cx);
+                }
+            }
             Command::Navigate(Section::Search) | Command::OpenSearch => {
                 self.show_overlay(Section::Search, cx);
                 self.search_focus = true;
@@ -878,12 +858,13 @@ impl KadrView {
                         self.model.movie_watch_pending = false;
                         cx.notify();
                     }
-                    UiEvent::OpenMedia(_) | UiEvent::OpenLibrary(_) => {
+                    UiEvent::OpenMedia(_) | UiEvent::OpenLibrary(_) | UiEvent::ResumeLibrary(_) => {
                         // Opening another card can keep the same section.
                         if self.model.section != Section::Sources || self.detail_open {
                             self.cancel_detail_sources(cx);
                         }
                         self.record_navigation();
+                        self.detail_from_search = self.model.section == Section::Search;
                         self.detail_from = self.page();
                         self.modal_from = None;
                         self.detail_open = false;
@@ -926,41 +907,6 @@ impl KadrView {
             Command::Emit(_) => {}
             Command::Search => self.run_search(false, cx),
             Command::SavePreferences => self.submit_preferences(cx),
-            Command::SaveSourcePreferences => {
-                match self.source_preferences.draft(cx) {
-                    Ok(draft) => cx.emit(UiEvent::SaveSourcePreferences(draft)),
-                    Err(message) => self.source_preferences_status = message.into(),
-                }
-                cx.notify();
-            }
-            Command::ToggleCommons => {
-                self.source_preferences.toggle_commons();
-                cx.notify();
-            }
-            Command::ToggleAutoDiscover => {
-                self.source_preferences.toggle_auto_discover();
-                cx.notify();
-            }
-            Command::ToggleRuTracker => {
-                self.source_preferences.toggle_rutracker();
-                cx.notify();
-            }
-            Command::TogglePopcorn => {
-                self.source_preferences.toggle_popcorn();
-                cx.notify();
-            }
-            Command::AddTorznab => {
-                self.source_preferences.add(cx);
-                cx.notify();
-            }
-            Command::RemoveTorznab(id) => {
-                self.source_preferences.remove(*id);
-                cx.notify();
-            }
-            Command::ToggleTorznab(id) => {
-                self.source_preferences.toggle(*id);
-                cx.notify();
-            }
             Command::AssignEpisode => self.submit_episode(cx),
             Command::ToggleTorrents => {
                 self.model.preferences.torrents_enabled = !self.model.preferences.torrents_enabled;
@@ -978,6 +924,9 @@ impl KadrView {
                 self.cancel_detail_sources(cx);
                 self.record_navigation();
                 self.detail_open = false;
+                if self.detail_from_search {
+                    self.run_command(&Command::OpenSearch, cx);
+                }
                 cx.notify();
             }
             Command::SignInRuTracker => self.submit_rutracker_login(cx),
@@ -1162,25 +1111,6 @@ impl KadrView {
                 |content| content.child(browser_warning()),
             )
             .child(self.preference_fields(cx))
-            .child(self.source_preference_fields(cx))
-            .child(
-                panel()
-                    .child(eyebrow("АККАУНТ RUTRACKER"))
-                    .child(body(
-                        "Вход запрашивается в «Источниках», только если для выбранного предложения \
-                         не удалось получить magnet. По умолчанию данные запоминаются в системном \
-                         хранилище секретов. Если оно недоступно, вход действует только в текущей \
-                         сессии; в конфигурацию пароль не записывается.",
-                    ))
-                    .child(self.button(
-                        "forget-rutracker",
-                        "Забыть аккаунт RuTracker",
-                        Command::Emit(UiEvent::ForgetRuTracker),
-                        false,
-                        true,
-                        cx,
-                    )),
-            )
             .when(
                 self.show_state(Section::Settings, self.preferences_loaded),
                 |content| content.child(self.state_card(Section::Settings, cx)),
@@ -1206,7 +1136,6 @@ impl Render for KadrView {
         if self.inputs.is_none() {
             input::init(cx);
             self.inputs = Some(screens::Inputs::new(&self.model.preferences, cx));
-            self.source_preferences.ensure_inputs(cx);
             self.rutracker_focus = Some(cx.focus_handle());
         }
         // Establish the root keyboard focus once. Subsequent renders preserve
@@ -1454,38 +1383,10 @@ fn body(text: impl Into<String>) -> Div {
         .child(text.into())
 }
 
-const COMMONS_DISCLOSURE: &str = "Встроенный Wikimedia Commons работает без аккаунта и API-ключа: только ограниченный набор \
-     проверенных фильмов Blender, не универсальный каталог видео. Для поиска нужно разрешение \
-     внешнего каталога, но BitTorrent не нужен.";
-
-const POPCORN_DISCLOSURE: &str = "Popcorn API / YTS выключен по умолчанию; прежнее согласие не переносится. \
-     При поиске источников передаётся IMDb ID: \
-     Popcorn (fusme.link, jfper.link, uxert.link, yrkde.link) — фильмы и нумерованные эпизоды, включая аниме с IMDb; \
-     YTS (yts.lt, yts.gg) — только фильмы. Нужную серию kadr выбирает локально из ответа по IMDb ID сериала. \
-     При открытии карточки или выборе эпизода запросы идут только с отдельно включённым автоматическим поиском. \
-     Фильмы могут запрашиваться в обеих группах независимо. \
-     В каждой группе резервные зеркала используются при временных сбоях, но не при 401/403/429. \
-     Только YTS: один переход на https://yts.pw с тем же путём и параметрами запроса; \
-     другие перенаправления запрещены. Нужны разрешения каталога и BitTorrent.";
-
-const MOVIE_PREFETCH_DISCLOSURE: &str = "При открытии карточки фильма kadr может заранее найти раздачи и magnet-ссылки RuTracker, \
-     если RuTracker включён, а внешний каталог и BitTorrent разрешены. \
-     Фоновый поиск не запрашивает пароль и не запускает скачивание видео или воспроизведение. \
-     Для остальных поставщиков нужен явный запрос или отдельно разрешённый поиск при открытии.";
-
-const SOURCE_DISCLOSURE: &str = "Trakt предоставляет только метаданные и ссылки на изображения, не видео. \
-     При сетевом поиске приложение обращается только к включённым поставщикам: \
-     Wikimedia Commons, RuTracker, настроенным Torznab API и Popcorn API. \
-     Отключение внешнего каталога отключает сетевой поиск источников. \
-     Отключение BitTorrent отключает поиск RuTracker, Torznab и Popcorn API, не Commons. \
-     Данные раздач RuTracker/Torznab/Popcorn API и права на их контент не проверены. \
-     Вход не включает BitTorrent: разрешение на обмен частями файлов задаётся отдельно в настройках.";
-
 fn source_disclosure() -> Div {
-    column()
-        .child(body(COMMONS_DISCLOSURE))
-        .child(body(SOURCE_DISCLOSURE))
-        .child(body(MOVIE_PREFETCH_DISCLOSURE))
+    body(
+        "Trakt предоставляет каталог. При поиске раздач kadr передаёт Popcorn идентификатор IMDb выбранного фильма или сериала.",
+    )
 }
 
 fn browser_warning() -> Div {
@@ -1541,64 +1442,6 @@ mod shell_tests {
         view.catalogs.reset();
         assert!(!view.accepts(&open_movie));
         assert!(!view.accepts(&open_show));
-    }
-
-    #[test]
-    fn source_disclosure_distinguishes_commons_scope_and_consent_from_torrents() {
-        for text in [
-            "Wikimedia Commons",
-            "без аккаунта и API-ключа",
-            "ограниченный набор",
-            "проверенных фильмов Blender",
-            "не универсальный каталог видео",
-            "внешнего каталога",
-            "BitTorrent не нужен",
-        ] {
-            assert!(COMMONS_DISCLOSURE.contains(text), "{text}");
-        }
-        for text in [
-            "Trakt предоставляет только метаданные",
-            "только к включённым поставщикам",
-            "Отключение внешнего каталога отключает сетевой поиск источников",
-            "Wikimedia Commons, RuTracker, настроенным Torznab API и Popcorn API",
-            "Отключение BitTorrent отключает поиск RuTracker, Torznab и Popcorn API, не Commons",
-            "Данные раздач RuTracker/Torznab/Popcorn API и права на их контент не проверены",
-            "Вход не включает BitTorrent",
-        ] {
-            assert!(SOURCE_DISCLOSURE.contains(text), "{text}");
-        }
-        for text in [
-            "При открытии карточки фильма",
-            "RuTracker включён",
-            "внешний каталог и BitTorrent разрешены",
-            "не запрашивает пароль",
-            "не запускает скачивание видео или воспроизведение",
-            "Для остальных поставщиков нужен явный запрос или отдельно разрешённый поиск при открытии",
-        ] {
-            assert!(MOVIE_PREFETCH_DISCLOSURE.contains(text), "{text}");
-        }
-    }
-
-    #[test]
-    fn popcorn_disclosure_explains_opt_in_scope_privacy_and_permissions() {
-        for text in [
-            "выключен по умолчанию",
-            "прежнее согласие не переносится",
-            "При поиске источников передаётся IMDb ID",
-            "Popcorn (fusme.link, jfper.link, uxert.link, yrkde.link)",
-            "фильмы и нумерованные эпизоды, включая аниме с IMDb",
-            "YTS (yts.lt, yts.gg) — только фильмы",
-            "Нужную серию kadr выбирает локально",
-            "При открытии карточки или выборе эпизода запросы идут только с отдельно включённым автоматическим поиском",
-            "Фильмы могут запрашиваться в обеих группах независимо",
-            "В каждой группе резервные зеркала используются при временных сбоях, но не при 401/403/429",
-            "Только YTS: один переход на https://yts.pw с тем же путём и параметрами запроса",
-            "другие перенаправления запрещены",
-            "каталога и BitTorrent",
-        ] {
-            assert!(POPCORN_DISCLOSURE.contains(text), "{text}");
-        }
-        assert!(!POPCORN_DISCLOSURE.contains("Для сериалов запросов нет"));
     }
 
     fn source(index: usize, quality: Option<&str>, seeds: Option<u32>) -> SourceRow {

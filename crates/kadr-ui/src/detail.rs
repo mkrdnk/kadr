@@ -99,7 +99,14 @@ impl KadrView {
             .text_color(rgb(TEXT));
         let back = self.button(
             "detail-back",
-            format!("‹ {}", self.detail_from.title()),
+            format!(
+                "‹ {}",
+                if self.detail_from_search {
+                    "Результаты поиска"
+                } else {
+                    self.detail_from.title()
+                }
+            ),
             Command::BackToResults,
             false,
             true,

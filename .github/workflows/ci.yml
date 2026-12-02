@@ -151,5 +151,7 @@ jobs:
     needs: test
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.retain_artifacts }}
     uses: ./.github/workflows/release.yml
+    secrets:
+      KADR_TRAKT_CLIENT_ID: ${{ secrets.KADR_TRAKT_CLIENT_ID }}
     with:
       retain_artifacts: true

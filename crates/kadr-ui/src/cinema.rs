@@ -6,22 +6,65 @@ use gpui::{
 };
 
 use super::{
-    ACCENT, BACKGROUND, BORDER, CATALOG_ONBOARDING, Command, KadrView, LibraryRow, MUTED,
-    MediaCard, MediaKind, PANEL, Section, SectionState, TEXT, UiEvent, cards::poster_title, icon,
+    ACCENT, BACKGROUND, BORDER, Command, KadrView, LibraryRow, MUTED, MediaCard, MediaKind, PANEL,
+    Section, SectionState, TEXT, UiEvent, cards::poster_title, icon,
 };
 
 impl KadrView {
     pub(super) fn home(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let layout = Layout::new(width);
-        page(layout)
-            .child(page_heading("ВАШ КИНОЗАЛ", "Что посмотрим?"))
-            .child(self.cinema_hero(layout.inner, cx))
-            .child(self.cinema_row("Фильмы", Section::Movies, &self.model.movies, layout, cx))
-            .child(self.cinema_row("Сериалы", Section::Shows, &self.model.shows, layout, cx))
-            .when(
-                self.model.movies.is_empty() && self.model.shows.is_empty(),
-                |page| page.child(self.cinema_browse_state(cx)),
+        let resume = resume_rows(&self.model.library);
+        let mut home = page(layout);
+        if self.modal_from.is_none()
+            && let Some(inputs) = &self.inputs
+        {
+            home = home.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(inputs.search.clone()))
+                    .child(self.button("home-search", "Найти", Command::HomeSearch, true, true, cx))
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "enter" && !event.is_held {
+                            this.run_command(&Command::HomeSearch, cx);
+                            cx.stop_propagation();
+                        }
+                    })),
+            );
+        }
+        home.when_some(resume.first(), |home, row| {
+            home.child(self.cinema_hero(layout.inner, row, cx))
+        })
+        .when(resume.len() > 1, |home| {
+            home.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(kicker("ПРОДОЛЖИТЬ ПРОСМОТР"))
+                    .children(resume.iter().enumerate().skip(1).map(|(index, row)| {
+                        self.button(
+                            ("resume", index),
+                            resume_title(row),
+                            Command::Emit(UiEvent::ResumeLibrary(row.id.clone())),
+                            false,
+                            true,
+                            cx,
+                        )
+                    })),
             )
+        })
+        .when(!self.model.movies.is_empty(), |home| {
+            home.child(self.cinema_row("Фильмы", Section::Movies, &self.model.movies, layout, cx))
+        })
+        .when(!self.model.shows.is_empty(), |home| {
+            home.child(self.cinema_row("Сериалы", Section::Shows, &self.model.shows, layout, cx))
+        })
+        .when(
+            self.model.movies.is_empty() && self.model.shows.is_empty(),
+            |page| page.child(self.cinema_browse_state(cx)),
+        )
     }
 
     fn cinema_images_enabled(&self) -> bool {
@@ -67,59 +110,10 @@ impl KadrView {
             )))
     }
 
-    fn cinema_hero(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let resume = recent_resume(&self.model.library);
-        let spotlight = self.model.movies.first();
-        let browse_primary =
-            resume.is_none() && spotlight.is_none() && self.cinema_images_enabled();
-        let browsing = matches!(self.model.browse_state, SectionState::Loading(_));
-        let (title, backdrop, poster, eyebrow, meta, action, command) = if let Some(row) = resume {
-            (
-                row.title.clone(),
-                None,
-                row.poster_url.as_deref(),
-                "ПРОДОЛЖИТЬ ПРОСМОТР",
-                row.details.clone(),
-                "Продолжить",
-                Command::Emit(UiEvent::OpenLibrary(row.id.clone())),
-            )
-        } else if let Some(media) = spotlight {
-            (
-                media.title.clone(),
-                media.backdrop_url.as_deref(),
-                media.poster_url.as_deref(),
-                "В ЦЕНТРЕ ВНИМАНИЯ",
-                metadata(media),
-                "Подробнее",
-                Command::Emit(UiEvent::OpenMedia(media.id.clone())),
-            )
-        } else {
-            (
-                "Большое кино.\nВаш выбор.".into(),
-                None,
-                None,
-                "ДОБРО ПОЖАЛОВАТЬ В KADR",
-                format!("Фильмы и сериалы — в вашем плеере. {CATALOG_ONBOARDING}"),
-                if browse_primary {
-                    if browsing {
-                        "Загружаем каталог…"
-                    } else {
-                        "Загрузить каталог"
-                    }
-                } else {
-                    "Найти фильм"
-                },
-                if browse_primary {
-                    Command::Emit(UiEvent::Browse)
-                } else {
-                    Command::OpenSearch
-                },
-            )
-        };
-        let action_enabled = match &command {
-            Command::Emit(event) => self.accepts(event),
-            _ => true,
-        };
+    fn cinema_hero(&self, width: f32, row: &LibraryRow, cx: &mut Context<Self>) -> Div {
+        let poster = row.poster_url.as_deref();
+        let title = resume_title(row);
+        let command = Command::Emit(UiEvent::ResumeLibrary(row.id.clone()));
         let progress_width = (width - 48.).clamp(1., 280.);
         div()
             .relative()
@@ -128,8 +122,8 @@ impl KadrView {
             .border_1()
             .border_color(rgb(BORDER))
             .overflow_hidden()
-            .child(self.cinema_backdrop(backdrop, poster, 340.))
-            .when(backdrop.is_none() && poster.is_none(), |hero| {
+            .child(self.cinema_backdrop(None, poster, 340.))
+            .when(poster.is_none(), |hero| {
                 hero.child(
                     div()
                         .absolute()
@@ -146,7 +140,7 @@ impl KadrView {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(kicker(eyebrow))
+                    .child(kicker("ПРОДОЛЖИТЬ ПРОСМОТР"))
                     .child(
                         div()
                             .max_w(px(650.))
@@ -155,81 +149,36 @@ impl KadrView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
-                    .when(!meta.is_empty(), |hero| {
-                        hero.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(meta))
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .mt_1()
-                            .child(self.button(
-                                "cinema-hero-action",
-                                action,
-                                command,
-                                true,
-                                action_enabled,
-                                cx,
-                            ))
-                            .when(browse_primary, |actions| {
-                                actions.child(self.button(
-                                    "cinema-hero-search",
-                                    "Поиск",
-                                    Command::OpenSearch,
-                                    false,
-                                    true,
-                                    cx,
-                                ))
-                            })
-                            .when(resume.is_some(), |actions| {
-                                actions.child(self.button(
-                                    "cinema-hero-history",
-                                    "История",
-                                    Command::Navigate(Section::History),
-                                    false,
-                                    true,
-                                    cx,
-                                ))
-                            }),
-                    )
-                    .when_some(
-                        resume.and_then(measured_progress),
-                        |hero, (position, duration)| {
-                            hero.child(
-                                div()
-                                    .w(px(progress_width))
-                                    .mt_2()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .justify_between()
-                                            .text_size(px(10.))
-                                            .text_color(rgb(MUTED))
-                                            .child(format!("Просмотрено {}", time_label(position)))
-                                            .child(format!(
-                                                "Осталось {}",
-                                                time_label(duration - position)
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .mt_2()
-                                            .h(px(3.))
-                                            .rounded_full()
-                                            .bg(rgba(0xffffff29))
-                                            .child(
-                                                div()
-                                                    .h_full()
-                                                    .rounded_full()
-                                                    .bg(rgb(ACCENT))
-                                                    .w(px(progress_width * position as f32
-                                                        / duration as f32)),
-                                            ),
-                                    ),
-                            )
-                        },
-                    ),
+                    .child(self.button("cinema-hero-action", "Продолжить", command, true, true, cx))
+                    .when_some(measured_progress(row), |hero, (position, duration)| {
+                        hero.child(
+                            div()
+                                .w(px(progress_width))
+                                .mt_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .justify_between()
+                                        .text_size(px(10.))
+                                        .text_color(rgb(MUTED))
+                                        .child(format!("Просмотрено {}", time_label(position)))
+                                        .child(format!(
+                                            "Осталось {}",
+                                            time_label(duration - position)
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .mt_2()
+                                        .h(px(3.))
+                                        .rounded_full()
+                                        .bg(rgba(0xffffff29))
+                                        .child(div().h_full().rounded_full().bg(rgb(ACCENT)).w(
+                                            px(progress_width * position as f32 / duration as f32),
+                                        )),
+                                ),
+                        )
+                    }),
             )
     }
 
@@ -495,10 +444,19 @@ fn measured_progress(row: &LibraryRow) -> Option<(u64, u64)> {
     }
 }
 
-fn recent_resume(rows: &[LibraryRow]) -> Option<&LibraryRow> {
-    rows.iter()
-        .filter(|row| measured_progress(row).is_some())
-        .max_by_key(|row| row.opened_at)
+fn resume_rows(rows: &[LibraryRow]) -> Vec<&LibraryRow> {
+    let mut rows: Vec<_> = rows.iter().filter(|row| row.can_resume()).collect();
+    rows.sort_by_key(|row| std::cmp::Reverse(row.opened_at));
+    let mut seen = std::collections::HashSet::new();
+    rows.retain(|row| seen.insert(row.media_id.as_str()));
+    rows
+}
+
+fn resume_title(row: &LibraryRow) -> String {
+    match row.episode {
+        Some((season, episode)) => format!("{} · Сезон {season}, серия {episode}", row.title),
+        None => row.title.clone(),
+    }
 }
 
 fn time_label(seconds: u64) -> String {
@@ -555,7 +513,10 @@ mod tests {
     fn resume_requires_real_incomplete_measurements_and_uses_recency() {
         let mut completed = row("completed", 500, Some(12), Some(30));
         completed.completed = true;
+        let mut earlier_episode = row("earlier episode", 5, Some(4), Some(30));
+        earlier_episode.media_id = "recent".into();
         let rows = vec![
+            earlier_episode,
             row("old", 10, Some(12), Some(30)),
             row("recent", 20, Some(15), Some(30)),
             row("unmeasured", 100, None, None),
@@ -564,8 +525,14 @@ mod tests {
             row("zero", 400, Some(0), Some(30)),
             completed,
         ];
-        assert_eq!(recent_resume(&rows).unwrap().id, "recent");
-        assert!(recent_resume(&[]).is_none());
+        assert_eq!(
+            resume_rows(&rows)
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["unknown duration", "recent", "old"]
+        );
+        assert!(resume_rows(&[]).is_empty());
         assert!(measured_progress(&row("zero duration", 1, Some(1), Some(0))).is_none());
     }
 

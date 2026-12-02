@@ -386,6 +386,15 @@ impl Worker {
 
     fn registry(&self, query: &MediaQuery) -> ProviderRegistry {
         let mut registry = ProviderRegistry::default();
+        if self.popcorn_only {
+            if self.settings.catalog_enabled && self.settings.network.torrents_enabled {
+                registry.register(popcorn::Provider {
+                    index: kadr_catalog::popcorn::Index::Popcorn,
+                    proxy: self.settings.catalog_proxy.clone(),
+                });
+            }
+            return registry;
+        }
         if self.settings.catalog_enabled && self.source_preferences.commons_enabled {
             registry.register(commons::Provider {
                 proxy: self.settings.catalog_proxy.clone(),
@@ -492,7 +501,7 @@ impl Worker {
             self.discovery.cancel_movie_prefetch();
         }
         let providers = self.registry(&query).available(&query);
-        let popcorn_missing_id = self.source_preferences.popcorn_enabled
+        let popcorn_missing_id = (self.popcorn_only || self.source_preferences.popcorn_enabled)
             && self.settings.catalog_enabled
             && self.settings.network.torrents_enabled
             && query.external.imdb_id.is_none();

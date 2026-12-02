@@ -1,15 +1,12 @@
 //! GPUI bridge. Only clipboard access and native dialogs happen on this thread.
 //! Media storage, cache, network and process work belongs to `Engine`.
 
-use std::{cell::RefCell, collections::VecDeque, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use futures_util::StreamExt;
 use gpui::{App, Context, Entity, PathPromptOptions};
 use kadr_engine::{AsyncState, Command, Engine, Event, Level, Settings, source::ManualSource};
-use kadr_ui::{
-    KadrView, Section, SectionState, SourceDiscovery, SourcePreferencesDraft, SourcePreview,
-    UiEvent, UiStatus,
-};
+use kadr_ui::{KadrView, Section, SectionState, SourceDiscovery, SourcePreview, UiEvent, UiStatus};
 
 use crate::posters::PosterPolicy;
 
@@ -17,10 +14,7 @@ use crate::posters::PosterPolicy;
 mod models;
 #[path = "desktop_sources.rs"]
 mod sources;
-use sources::{
-    CardOpenRequest, DiscoveryIntent, MovieChoice, SourcePresentation, SourceRequests,
-    WatchDecision,
-};
+use sources::{CardOpenRequest, MovieChoice, SourcePresentation, SourceRequests};
 
 pub struct Desktop {
     backend: Engine,
@@ -42,12 +36,11 @@ pub struct Desktop {
     episode: Option<(u16, u16)>,
     sources: SourcePresentation,
     movie_choice: MovieChoice,
-    watch_preferences: kadr_engine::PlaybackPreferences,
     watch_resume: bool,
-    auto_discover: bool,
     catalog_requests: [Option<kadr_ui::CatalogRequest>; 2],
     genre_requested: [bool; 2],
-    requested_source_preferences: VecDeque<SourcePreferencesDraft>,
+    pending_discovery: Option<u64>,
+    resume_library: Option<u64>,
     source_input_invalid: bool,
 }
 
@@ -97,6 +90,7 @@ impl Desktop {
         self.sources.clear();
         self.movie_choice = MovieChoice::None;
         view.set_movie_watch_pending(false, cx);
+        self.resume_library = None;
         self.library_intent = None;
         self.playable = false;
         self.source_input_invalid = false;
@@ -116,41 +110,15 @@ impl Desktop {
         );
     }
 
-    fn discover(
-        &mut self,
-        force: bool,
-        intent: DiscoveryIntent,
-        view: &mut KadrView,
-        cx: &mut Context<KadrView>,
-    ) {
+    fn discover(&mut self, force: bool, view: &mut KadrView, cx: &mut Context<KadrView>) {
         let Some(media_id) = self.media_id.clone() else {
             view.set_movie_watch_pending(false, cx);
             return;
         };
         self.invalidate_source(view, cx);
-        let command = if force {
-            Command::RetrySources
-        } else {
-            Command::FindSources
-        };
-        self.begin_discovery(command, force, intent, media_id, view, cx);
-    }
-
-    fn begin_discovery(
-        &mut self,
-        command: Command,
-        force: bool,
-        intent: DiscoveryIntent,
-        media_id: String,
-        view: &mut KadrView,
-        cx: &mut Context<KadrView>,
-    ) {
+        let command = Command::FindPopcornSources { refresh: force };
         if self.dispatch(command, view, cx) {
             self.sources.discover(media_id, self.episode, force);
-            self.sources.intent = intent;
-            if intent != DiscoveryIntent::Browse {
-                view.set_movie_watch_pending(true, cx);
-            }
             view.begin_source_discovery(cx);
             view.set_section_state(
                 Section::Sources,
@@ -167,26 +135,6 @@ impl Desktop {
         self.start_player(command, view, cx);
     }
 
-    fn background_discovery(&mut self, view: &mut KadrView, cx: &mut Context<KadrView>) {
-        if self.auto_discover
-            && !self.sources.discovering()
-            && self
-                .settings
-                .as_ref()
-                .is_some_and(|settings| settings.catalog_enabled)
-            && let Some(id) = self.media_id.clone()
-        {
-            self.begin_discovery(
-                Command::DiscoverOnOpen,
-                false,
-                DiscoveryIntent::Browse,
-                id,
-                view,
-                cx,
-            );
-        }
-    }
-
     fn watch(
         &mut self,
         resume: bool,
@@ -198,7 +146,6 @@ impl Desktop {
             view.set_movie_watch_pending(false, cx);
             return;
         }
-        self.watch_preferences = preferences.clone();
         self.watch_resume = resume;
         if self.movie_choice == MovieChoice::Explicit {
             view.set_movie_watch_pending(false, cx);
@@ -216,32 +163,13 @@ impl Desktop {
             }
             return;
         }
-        let intent = DiscoveryIntent::WatchMovie {
-            navigation: view.navigation_revision(),
-        };
-        if self.sources.discovering() {
-            self.sources.intent = intent;
-            view.set_movie_watch_pending(true, cx);
-            self.request_recommendation(view, cx);
-        } else {
-            self.discover(false, intent, view, cx);
-        }
-    }
-
-    fn request_recommendation(&mut self, view: &mut KadrView, cx: &mut Context<KadrView>) {
-        if self.sources.complete
-            && self.sources.intent != DiscoveryIntent::Browse
-            && !self.sources.requested_recommendation
+        view.show_source_overlay(cx);
+        if !self.sources.discovering()
+            && self.settings.as_ref().is_some_and(|settings| {
+                settings.catalog_enabled && settings.network.torrents_enabled
+            })
         {
-            self.sources.requested_recommendation = self.dispatch(
-                Command::RecommendPlayback(self.watch_preferences.clone()),
-                view,
-                cx,
-            );
-            if !self.sources.requested_recommendation {
-                self.sources.intent = DiscoveryIntent::Browse;
-                view.show_source_overlay(cx);
-            }
+            self.discover(false, view, cx);
         }
     }
 
@@ -293,12 +221,11 @@ pub fn attach(
         episode: None,
         sources: SourcePresentation::default(),
         movie_choice: MovieChoice::None,
-        watch_preferences: kadr_engine::PlaybackPreferences::default(),
         watch_resume: true,
-        auto_discover: false,
         catalog_requests: std::array::from_fn(|_| None),
         genre_requested: [false; 2],
-        requested_source_preferences: VecDeque::new(),
+        pending_discovery: None,
+        resume_library: None,
         source_input_invalid: false,
     }));
     let state = desktop.clone();
@@ -326,6 +253,7 @@ pub fn attach(
             let mut state = state.borrow_mut();
             match event {
                 UiEvent::Search(query) => {
+                    state.requested_media = None;
                     state.last_search = query.clone();
                     state.dispatch(Command::Search(query.clone()), view, cx);
                 }
@@ -368,7 +296,7 @@ pub fn attach(
                         }
                     }
                 }
-                UiEvent::OpenMedia(id) | UiEvent::OpenLibrary(id) => {
+                UiEvent::OpenMedia(id) | UiEvent::OpenLibrary(id) | UiEvent::ResumeLibrary(id) => {
                     if state.active {
                         return;
                     }
@@ -376,10 +304,11 @@ pub fn attach(
                     let command = if matches!(event, UiEvent::OpenMedia(_)) {
                         Command::OpenMedia(id.clone())
                     } else {
-                        Command::OpenLibrary(id.clone())
+                        Command::OpenDesktopLibrary(id.clone())
                     };
                     if state.dispatch(command, view, cx) {
-                        let opening_library = matches!(event, UiEvent::OpenLibrary(_));
+                        let opening_library =
+                            matches!(event, UiEvent::OpenLibrary(_) | UiEvent::ResumeLibrary(_));
                         // Library row IDs are opaque and need not equal a card ID.
                         state.requested_media = if opening_library {
                             None
@@ -394,6 +323,8 @@ pub fn attach(
                             state.watch_resume = true;
                             state.sources.prepare();
                             state.library_intent = Some(view.navigation_revision());
+                            state.resume_library = matches!(event, UiEvent::ResumeLibrary(_))
+                                .then(|| view.navigation_revision());
                         }
                     }
                 }
@@ -404,7 +335,7 @@ pub fn attach(
                         if !state.sources.discovering()
                             && state.movie_choice != MovieChoice::Explicit
                         {
-                            state.discover(false, DiscoveryIntent::Browse, view, cx);
+                            state.discover(false, view, cx);
                         }
                     }
                 }
@@ -414,7 +345,7 @@ pub fn attach(
                         && state.movie_choice != MovieChoice::Explicit
                     {
                         let refresh = state.sources.complete;
-                        state.discover(refresh, DiscoveryIntent::Browse, view, cx);
+                        state.discover(refresh, view, cx);
                     }
                 }
                 UiEvent::WatchMovie => {
@@ -439,7 +370,7 @@ pub fn attach(
                 UiEvent::WatchSource(index) => {
                     if !state.active {
                         let resume = state.watch_resume;
-                        state.movie_choice = MovieChoice::Recommended {
+                        state.movie_choice = MovieChoice::Launching {
                             navigation: view.navigation_revision(),
                         };
                         state.sources.prepare();
@@ -465,7 +396,6 @@ pub fn attach(
                         state.invalidate_source(view, cx);
                         if state.dispatch(Command::SelectEpisode(*season, *number), view, cx) {
                             state.episode = Some((*season, *number));
-                            state.background_discovery(view, cx);
                         }
                     } else if state.dispatch(Command::AssignEpisode(*season, *number), view, cx) {
                         state.episode = Some((*season, *number));
@@ -611,19 +541,14 @@ pub fn attach(
                         }
                     }
                 }
-                UiEvent::SaveSourcePreferences(draft) => match models::source_preferences(draft) {
-                    Ok(preferences) => {
-                        let expected = models::source_preferences_draft(&preferences);
-                        if state.dispatch(Command::SetSourcePreferences(preferences), view, cx) {
-                            state.requested_source_preferences.push_back(expected);
-                            view.set_source_preferences_status("Сохранение провайдеров…", cx);
-                        }
+                UiEvent::AllowPlaybackDiscovery => {
+                    if let Some(mut settings) = state.editable_settings() {
+                        settings.catalog_enabled = true;
+                        settings.network.torrents_enabled = true;
+                        state.pending_discovery = Some(view.navigation_revision());
+                        state.update_settings(settings, view, cx);
                     }
-                    Err(message) => {
-                        view.set_source_preferences_status(message, cx);
-                        view.set_status(UiStatus::error(message), cx);
-                    }
-                },
+                }
                 UiEvent::ClearCache => {
                     state.dispatch(Command::ClearCache, view, cx);
                 }
@@ -660,7 +585,7 @@ pub fn attach(
                             return;
                         }
                         if state.media_id.is_some() {
-                            state.discover(true, DiscoveryIntent::Browse, view, cx);
+                            state.discover(true, view, cx);
                         } else {
                             state.source_requests.begin();
                             if state.dispatch(Command::RetrySources, view, cx) {
@@ -709,7 +634,13 @@ pub fn attach(
                 eprintln!("kadr-ui-smoke: backend-ready");
             }
             let Ok(()) = view.update(cx, |view, cx| {
-                apply_event(&mut state.borrow_mut(), view, event, cx);
+                let browse = !smoke_ui
+                    && matches!(&event, Event::Ready { settings, .. } if settings.catalog_enabled);
+                let mut desktop = state.borrow_mut();
+                apply_event(&mut desktop, view, event, cx);
+                if browse && desktop.dispatch(Command::Browse, view, cx) {
+                    view.set_browse_state(SectionState::Loading("Загружаем подборки…".into()), cx);
+                }
             }) else {
                 break;
             };
@@ -786,6 +717,14 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             }
             publish_settings(view, &settings, cx);
             state.settings = Some(settings);
+            if state.pending_discovery.take() == Some(view.navigation_revision())
+                && state
+                    .settings
+                    .as_ref()
+                    .is_some_and(|s| s.catalog_enabled && s.network.torrents_enabled)
+            {
+                state.discover(false, view, cx);
+            }
             view.set_preferences_status(
                 if state.requested_settings.is_some() {
                     "Предыдущие настройки сохранены. Ожидается подтверждение последних изменений…"
@@ -796,6 +735,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             );
         }
         Event::PreferencesRejected { settings, message } => {
+            state.pending_discovery = None;
             state.requested_settings = None;
             publish_settings(view, &settings, cx);
             state.settings = Some(settings);
@@ -805,33 +745,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             );
             view.set_status(UiStatus::error(message), cx);
         }
-        Event::SourcePreferences(preferences) => {
-            state.auto_discover = preferences.auto_discover;
-            if state.sources.discovering() {
-                state.invalidate_source(view, cx);
-            }
-            let confirmed = models::source_preferences_draft(&preferences);
-            let expected = state.requested_source_preferences.pop_front();
-            let rejected = expected
-                .as_ref()
-                .is_some_and(|expected| expected != &confirmed);
-            // Ordered confirmations for earlier saves must not replace newer drafts.
-            if state.requested_source_preferences.is_empty() {
-                view.set_source_preferences(confirmed, cx);
-            }
-            view.set_source_preferences_status(
-                if !state.requested_source_preferences.is_empty() {
-                    "Ожидается подтверждение последних изменений провайдеров…"
-                } else if rejected {
-                    "Изменение не применено; показаны сохранённые настройки провайдеров."
-                } else if expected.is_some() {
-                    "Настройки провайдеров сохранены."
-                } else {
-                    "Настройки провайдеров загружены."
-                },
-                cx,
-            );
-        }
+        Event::SourcePreferences(_) => {}
         Event::Status(level, message) => {
             view.set_status(
                 match level {
@@ -860,11 +774,19 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
         Event::MovieWatchNeedsInput(stamp) => {
             if stamp.is_current()
                 && state.movie_choice
-                    == (MovieChoice::Recommended {
+                    == (MovieChoice::Launching {
                         navigation: view.navigation_revision(),
                     })
             {
                 view.show_source_overlay(cx);
+            }
+        }
+        // The engine also uses SearchState to report a detail lookup. Those
+        // notifications must not replace the results underneath the card.
+        Event::SearchState(result) if state.requested_media.is_some() => {
+            if let AsyncState::Error(message) = result {
+                state.requested_media = None;
+                view.set_status(UiStatus::error(message), cx);
             }
         }
         Event::SearchState(result) => match result {
@@ -979,26 +901,16 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             view.set_media_detail(media.map(|media| models::media_card(*media)), cx);
             view.set_catalog_episode(episode, cx);
             view.set_media_favorite(favorite, cx);
-            if let Some(request) = opened_card
+            if opened_card.is_some()
                 && view.detail_visible()
                 && state.ready
                 && !state.closed
+                && !is_movie
+                && let Some((season, number)) = view.preferred_episode()
+                && state.dispatch(Command::SelectEpisode(season, number), view, cx)
             {
-                if is_movie {
-                    if state.auto_discover {
-                        state.background_discovery(view, cx);
-                    } else {
-                        state
-                            .backend
-                            .dispatch(Command::PrefetchMovieSources(request.media_id));
-                    }
-                } else if let Some((season, number)) = view.preferred_episode()
-                    && state.dispatch(Command::SelectEpisode(season, number), view, cx)
-                {
-                    state.episode = Some((season, number));
-                    view.set_catalog_episode(state.episode, cx);
-                    state.background_discovery(view, cx);
-                }
+                state.episode = Some((season, number));
+                view.set_catalog_episode(state.episode, cx);
             }
         }
         Event::SourceDiscovery {
@@ -1037,41 +949,8 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                     cx,
                 );
             }
-            state.request_recommendation(view, cx);
         }
-        Event::PlaybackRecommendation { stamp, index } => {
-            if !stamp.is_current() || !state.sources.requested_recommendation {
-                return;
-            }
-            state.sources.requested_recommendation = false;
-            let action = state
-                .sources
-                .intent
-                .finish(view.navigation_revision(), 0, index);
-            view.set_movie_watch_pending(false, cx);
-            match action {
-                WatchDecision::None => {}
-                WatchDecision::ShowSources => {
-                    view.show_source_overlay(cx);
-                }
-                WatchDecision::Play(index) => {
-                    state.movie_choice = MovieChoice::Recommended {
-                        navigation: view.navigation_revision(),
-                    };
-                    state.sources.prepare();
-                    view.set_source_discovery(None, cx);
-                    state.start_player(
-                        Command::WatchRecommended {
-                            index,
-                            preferences: state.watch_preferences.clone(),
-                            resume: state.watch_resume,
-                        },
-                        view,
-                        cx,
-                    );
-                }
-            }
-        }
+        Event::PlaybackRecommendation { .. } => {}
         // Cancellation and queued metadata events must not erase a local
         // validation error or make a rejected replacement's old source usable.
         Event::SourcesState(_)
@@ -1092,15 +971,6 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 && !state.sources.received_discovery
                 && let AsyncState::Error(message) = result
             {
-                if state
-                    .sources
-                    .intent
-                    .finish(view.navigation_revision(), 0, None)
-                    == WatchDecision::ShowSources
-                {
-                    view.set_movie_watch_pending(false, cx);
-                    view.show_source_overlay(cx);
-                }
                 state.sources.clear();
                 view.set_source_discovery(None, cx);
                 view.set_section_state(Section::Sources, SectionState::Error(message), cx);
@@ -1109,6 +979,13 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
         Event::SourcesState(AsyncState::Ready(_)) if state.sources.discovering() => {}
         Event::SourcesState(result) => match result {
             AsyncState::Loading => {
+                if state.resume_library.take() == Some(view.navigation_revision())
+                    && state.media_id.is_some()
+                {
+                    view.show_source_overlay(cx);
+                    state.discover(false, view, cx);
+                    return;
+                }
                 state.sources.prepare();
                 view.set_source_discovery(None, cx);
                 state.playable = false;
@@ -1137,6 +1014,13 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 );
             }
             AsyncState::Error(message) => {
+                if state.resume_library.take() == Some(view.navigation_revision())
+                    && state.media_id.is_some()
+                {
+                    view.show_source_overlay(cx);
+                    state.discover(false, view, cx);
+                    return;
+                }
                 state.sources.prepare();
                 view.set_source_discovery(None, cx);
                 state.playable = false;
@@ -1171,6 +1055,9 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 },
                 cx,
             );
+            if playable && state.resume_library.take() == Some(view.navigation_revision()) {
+                state.launch(Command::Play { resume: true }, view, cx);
+            }
             view.set_playback_available(state.playback_available(), cx);
             view.set_section_state(
                 Section::Sources,
@@ -1214,7 +1101,12 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 if source_available {
                     state.movie_choice = MovieChoice::Explicit;
                 }
-                if state.media_id.is_none() {
+                if !source_available
+                    && state.resume_library.take() == Some(view.navigation_revision())
+                {
+                    view.show_source_overlay(cx);
+                    state.discover(false, view, cx);
+                } else if state.media_id.is_none() {
                     view.show_source_overlay(cx);
                 }
             }

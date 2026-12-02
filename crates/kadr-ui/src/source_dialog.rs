@@ -86,7 +86,8 @@ impl KadrView {
                     && self.model.accepts(&UiEvent::ChooseSource(*index))
                 {
                     self.source_dialog.selected = Some(*index);
-                    self.source_dialog.manual_selection = true;
+                    self.source_dialog.manual_selection = false;
+                    self.run_command(&Command::Emit(UiEvent::WatchSource(*index)), cx);
                 }
             }
             SourceDialogCommand::ToggleDetails(index) => {
@@ -129,7 +130,7 @@ impl KadrView {
         let busy = self.source_loading();
         let has_rows = !self.model.sources.is_empty();
         let subtitle = self.source_dialog_subtitle();
-        let header = self.source_header("ИСТОЧНИКИ", "Выбор источника", subtitle.as_deref(), cx);
+        let header = self.source_header("POPCORN", "Выберите раздачу", subtitle.as_deref(), cx);
         let content = div()
             .id("source-picker-body")
             .overflow_y_scroll()
@@ -137,7 +138,19 @@ impl KadrView {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(self.compact_discovery_status(cx))
+            .when_some(self.source_search_notice(), |content, notice| {
+                content.child(body(notice)).child(self.button(
+                    "allow-discovery",
+                    "Разрешить и найти раздачи",
+                    Command::Emit(UiEvent::AllowPlaybackDiscovery),
+                    true,
+                    self.preferences_loaded,
+                    cx,
+                ))
+            })
+            .when(self.source_search_notice().is_none(), |content| {
+                content.child(self.compact_discovery_status(cx))
+            })
             .when(has_rows, |body| body.child(self.compact_source_toolbar(cx)))
             .when(self.rutracker_login.is_some(), |body| {
                 body.child(self.rutracker_login_form(cx))
@@ -332,7 +345,7 @@ impl KadrView {
         } else if self.source_loading() {
             "Поиск и проверка источников…"
         } else if all_failed {
-            "Все провайдеры завершились с ошибкой"
+            "Popcorn недоступен"
         } else if empty_partial {
             "Часть провайдеров недоступна · источники не найдены"
         } else if let Some(discovery) = discovery {
@@ -371,36 +384,56 @@ impl KadrView {
                     ))
                     .child(self.button(
                         "toggle-source-diagnostics",
-                        if self.source_dialog.diagnostics { "Скрыть диагностику" } else { "Диагностика" },
+                        if self.source_dialog.diagnostics {
+                            "Скрыть диагностику"
+                        } else {
+                            "Диагностика"
+                        },
                         Command::SourceDialog(SourceDialogCommand::ToggleDiagnostics),
                         false,
                         true,
                         cx,
                     )),
             )
-            .when(!has_rows && !self.source_loading() && self.model.source.is_none(), |status| {
-                status.child(body("Повторите поиск, проверьте поставщиков в настройках или добавьте свой источник."))
-            })
+            .when(
+                !has_rows && !self.source_loading() && self.model.source.is_none(),
+                |status| status.child(body("Проверьте соединение и повторите поиск.")),
+            )
             .when_some(discovery, |status, discovery| {
                 status
                     .child(
-                        div().text_size(px(11.)).text_color(rgb(MUTED)).child(format!(
-                            "Найдено: {} · Ожидается: {} · Успешно: {} · Ошибок: {}",
-                            self.model.sources.len(), discovery.pending,
-                            discovery.succeeded, discovery.failures.len()
-                        )),
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED))
+                            .child(format!(
+                                "Найдено: {} · Ожидается: {} · Успешно: {} · Ошибок: {}",
+                                self.model.sources.len(),
+                                discovery.pending,
+                                discovery.succeeded,
+                                discovery.failures.len()
+                            )),
                     )
                     .when(self.source_dialog.diagnostics, |status| {
                         status
-                            .children(discovery.notices.iter().map(|message| body(message.clone())))
+                            .children(
+                                discovery
+                                    .notices
+                                    .iter()
+                                    .map(|message| body(message.clone())),
+                            )
                             .children(discovery.failures.iter().map(|message| {
                                 div().text_color(rgb(WARNING)).child(message.clone())
                             }))
                     })
             })
-            .when(self.source_dialog.diagnostics && discovery.is_none(), |status| {
-                status.child(body("Нет отчёта поставщиков. Проверьте разрешения и настройки источников."))
-            })
+            .when(
+                self.source_dialog.diagnostics && discovery.is_none(),
+                |status| {
+                    status.child(body(
+                        "Нет отчёта поставщиков. Проверьте разрешения и настройки источников.",
+                    ))
+                },
+            )
     }
 
     fn compact_source_toolbar(&self, cx: &mut Context<Self>) -> Div {
@@ -762,11 +795,7 @@ mod tests {
                 vec!["Provider failed".into()],
                 "Часть провайдеров недоступна · источники не найдены",
             ),
-            (
-                0,
-                vec!["Provider failed".into()],
-                "Все провайдеры завершились с ошибкой",
-            ),
+            (0, vec!["Provider failed".into()], "Popcorn недоступен"),
         ] {
             view.model.source_discovery = Some(SourceDiscovery {
                 succeeded,

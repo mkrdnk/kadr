@@ -9,6 +9,9 @@ on:
         default: false
         required: true
   workflow_call:
+    secrets:
+      KADR_TRAKT_CLIENT_ID:
+        required: true
     inputs:
       retain_artifacts:
         description: Retain unsigned candidates only after the caller's platform checks
@@ -19,6 +22,7 @@ permissions:
   contents: read
 
 env:
+  KADR_TRAKT_CLIENT_ID: ${{ secrets.KADR_TRAKT_CLIENT_ID }}
   CARGO_TERM_COLOR: always
   CARGO_BUILD_JOBS: 2
   CARGO_PROFILE_DEV_DEBUG: 0
@@ -31,6 +35,8 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
+      - name: Require Trakt application ID for packaged catalog
+        run: test -n "$KADR_TRAKT_CLIENT_ID"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -101,6 +107,8 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
+      - name: Require Trakt application ID for packaged catalog
+        run: test -n "$KADR_TRAKT_CLIENT_ID"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
