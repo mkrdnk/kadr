@@ -651,7 +651,7 @@ fn cache_quota_rejects_whole_torrent_before_network_or_player_launch() {
     app.command(Command::Play { resume: false });
     app.wait(
         "whole torrent reservation rejected before starting payload",
-        |event| matches!(event, Event::Status(Level::Error, message) if message.contains("quota")),
+        |event| matches!(event, Event::Status(Level::Error, message) if message.contains("лимит кэша")),
     );
     app.command(Command::ClearCache);
     app.wait("failed reservation creates no active cache data", |event| {

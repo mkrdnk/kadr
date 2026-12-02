@@ -183,7 +183,14 @@ impl Stream {
     ) -> io::Result<Self> {
         let lease = cache
             .reserve(&prepared.info_hash, prepared.total_bytes)
-            .map_err(|e| io::Error::other(e.to_string()))?;
+            .map_err(|error| {
+                let message = match error {
+                    kadr_cache::Error::QuotaExceeded => "Раздача превышает свободный лимит кэша. Выберите меньшую раздачу или увеличьте лимит в настройках.",
+                    kadr_cache::Error::OutOfSpace => "Для раздачи не хватает места на диске. Освободите место или выберите меньшую раздачу.",
+                    _ => "Не удалось подготовить кэш. Проверьте каталог кэша в настройках.",
+                };
+                io::Error::other(message)
+            })?;
         let torrent = prepared
             .start(file_id, lease.path().to_owned(), options, cancel.clone())
             .await

@@ -366,7 +366,7 @@ fn chosen_offer_and_partial_force_cache_use_only_owned_loopback_data() {
     app.command(Command::Play { resume: false });
     app.wait(
         "remote torrent goes through existing whole-torrent reservation",
-        |event| matches!(event, Event::Status(Level::Error, message) if message.contains("quota")),
+        |event| matches!(event, Event::Status(Level::Error, message) if message.contains("лимит кэша")),
     );
     assert!(
         db.source_for_target(&target).unwrap().is_none(),

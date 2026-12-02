@@ -612,6 +612,7 @@ impl KadrView {
     /// Unlike preparation, this keeps manual source actions and arrived rows usable.
     pub fn begin_source_discovery(&mut self, cx: &mut Context<Self>) {
         self.source_dialog.reset();
+        self.model.status = UiStatus::info("Поиск раздач…");
         self.model.source_discovery = None;
         self.model.source_discovery_starting = true;
         cx.notify();
