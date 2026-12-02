@@ -354,7 +354,6 @@ impl KadrView {
 
     fn compact_discovery_status(&self, cx: &mut Context<Self>) -> Div {
         let discovery = self.model.source_discovery.as_ref();
-        let has_rows = !self.model.sources.is_empty();
         let heading = self.compact_discovery_heading();
         div()
             .flex()
@@ -391,14 +390,21 @@ impl KadrView {
                             .map(|message| body(message.clone())),
                     )
             })
-            .when(!has_rows, |status| {
-                match &self.model.states[Section::Sources.index()] {
-                    SectionState::Error(message) | SectionState::Unavailable(message) => {
-                        status.child(body(message.clone()))
-                    }
-                    _ => status,
-                }
+            .when_some(self.source_feedback(), |status, (message, color)| {
+                status.child(metric(message, color))
             })
+    }
+
+    fn source_feedback(&self) -> Option<(&str, u32)> {
+        let status = &self.model.status;
+        match &self.model.states[Section::Sources.index()] {
+            SectionState::Error(message) => Some((message, ERROR)),
+            SectionState::Unavailable(message) => Some((message, WARNING)),
+            _ if status.level == StatusLevel::Error => Some((&status.message, ERROR)),
+            _ if status.level == StatusLevel::Warning => Some((&status.message, WARNING)),
+            _ if self.model.preparing => Some((&status.message, MUTED)),
+            _ => None,
+        }
     }
 
     fn compact_source_toolbar(&self, cx: &mut Context<Self>) -> Div {
@@ -471,13 +477,13 @@ impl KadrView {
                         .items_center()
                         .gap(px(10.))
                         .p(px(11.))
-                        .child(div().text_color(rgb(ACCENT)).child(if selected { "●" } else { "○" }))
+                        .child(icon("play", 15., ACCENT))
                         .child(metric(row.quality.as_deref().unwrap_or("Качество —"), TEXT))
                         .when_some(row.video_codec.as_deref(), |line, codec| line.child(metric(codec, MUTED)))
                         .child(metric(row.language.as_deref().unwrap_or("Язык —"), MUTED))
                         .child(metric(&row.size.map(format_size).unwrap_or_else(|| "Размер —".into()), MUTED))
                         .child(metric(
-                            &row.seeds.map_or_else(|| "Сиды —".into(), |n| format!("{n} сидов")),
+                            &row.seeds.map_or_else(|| "Сиды —".into(), |n| format!("Сиды {n}")),
                             if row.seeds.is_some_and(|n| n > 0) { ACCENT } else { MUTED },
                         ))
                         .child(metric(&row.origin, MUTED))
@@ -555,8 +561,8 @@ impl KadrView {
             .when(self.source_loading(), |content| {
                 content.child(body("Проверяем источник… Можно отменить операцию."))
             })
-            .when(matches!(self.model.states[Section::Sources.index()], SectionState::Error(_)), |content| {
-                content.child(body("Не удалось добавить источник. Проверьте ссылку или выберите другой файл."))
+            .when_some(self.source_feedback(), |content, (message, color)| {
+                content.child(metric(message, color))
             })
             .when(self.model.source.is_some(), |content| {
                 // SourcePreview.title may be derived from a private locator.
