@@ -3660,6 +3660,9 @@ dependencies = [
  "gpui",
  "kadr-engine",
  "kadr-ui",
+ "objc2",
+ "objc2-app-kit",
+ "raw-window-handle",
  "reqwest",
  "tokio",
 ]
