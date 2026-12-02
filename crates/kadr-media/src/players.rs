@@ -212,6 +212,7 @@ impl PlayerSession {
         let start = request
             .resume
             .map(|time| format!("{:.6}", time.as_secs_f64()));
+        let mut media = request.media;
         match kind {
             PlayerKind::Mpv => {
                 command.args([
@@ -223,8 +224,15 @@ impl PlayerSession {
                     "--keep-open=no",
                     "--really-quiet",
                 ]);
-                if options.sequential_http {
-                    command.arg("--stream-lavf-o=seekable=0");
+                if options.sequential_http
+                    && let Some(url) = media.to_str()
+                    && (url.starts_with("http://") || url.starts_with("https://"))
+                {
+                    // New mpv versions prefer libcurl for ordinary HTTP URLs.
+                    // Select libavformat so the no-range option reaches the
+                    // backend that actually opens this range-ignoring origin.
+                    media = format!("ffmpeg://{url}").into();
+                    command.args(["--stream-lavf-o=seekable=0", "--tls-verify=yes"]);
                 }
                 command.arg(format!("--input-ipc-server={}", socket_path.display()));
                 if let Some(start) = start {
@@ -272,7 +280,7 @@ impl PlayerSession {
                 }
             }
         }
-        command.arg("--").arg(request.media);
+        command.arg("--").arg(media);
         let child = command.spawn().map_err(|e| {
             redacted(
                 e,

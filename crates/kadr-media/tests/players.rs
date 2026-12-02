@@ -141,6 +141,42 @@ async fn playback_preferences_are_real_startup_argv_before_the_media_separator()
 }
 
 #[tokio::test]
+async fn range_ignoring_http_selects_the_sequential_backend_only_for_mpv() {
+    let url = "https://example.test/owned.mp4?part=1&edition=2";
+    for kind in [PlayerKind::Mpv, PlayerKind::Vlc] {
+        let fake = Fake::new("normal");
+        let mut options = fake.options(kind);
+        options.sequential_http = true;
+        let mut session = PlayerSession::launch(
+            kind,
+            PlayRequest {
+                media: url.into(),
+                resume: None,
+            },
+            options,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let record = fake.record();
+        let args = record["args"].as_array().unwrap();
+        let mpv = kind == PlayerKind::Mpv;
+        let expected = if mpv {
+            format!("ffmpeg://{url}")
+        } else {
+            url.into()
+        };
+        assert_eq!(args[args.len() - 2], "--");
+        assert_eq!(args.last().unwrap(), &expected);
+        assert_eq!(
+            args.iter().any(|arg| arg == "--stream-lavf-o=seekable=0"),
+            mpv
+        );
+        session.stop().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn legacy_launch_and_default_preferences_have_identical_argv() {
     assert_eq!(
         PlayerPlaybackOptions::default(),
