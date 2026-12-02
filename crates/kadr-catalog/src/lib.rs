@@ -69,31 +69,31 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Disabled => f.write_str("Online catalog is disabled in settings."),
-            Self::Cancelled => f.write_str("Catalog request cancelled."),
+            Self::Disabled => f.write_str("Включите онлайн-каталог в настройках."),
+            Self::Cancelled => f.write_str("Запрос к каталогу отменён."),
             Self::MissingClientId => f.write_str(
-                "[TRAKT_MISSING_CLIENT_ID] Set KADR_TRAKT_CLIENT_ID to your public Trakt app Client ID, then restart Kadr. Standalone builds can configure this variable at compile time. No OAuth login or Client Secret is needed.",
+                "Каталог Trakt не настроен. Укажите публичный Client ID приложения в KADR_TRAKT_CLIENT_ID и перезапустите kadr. [TRAKT_MISSING_CLIENT_ID]",
             ),
-            Self::InvalidQuery => f.write_str("Enter a search of 1–200 characters."),
-            Self::InvalidCatalogQuery => f.write_str("Unsupported catalog filters or page bounds."),
-            Self::InvalidId => f.write_str("Unsupported catalog identifier."),
-            Self::NotFound => f.write_str("The catalog item is unavailable."),
+            Self::InvalidQuery => f.write_str("Введите название длиной от 1 до 200 символов."),
+            Self::InvalidCatalogQuery => f.write_str("Каталог не поддерживает выбранные фильтры или номер страницы."),
+            Self::InvalidId => f.write_str("Некорректный идентификатор карточки."),
+            Self::NotFound => f.write_str("Эта карточка сейчас недоступна."),
             Self::Network => {
-                f.write_str("Catalog connection failed. Check your connection and retry.")
+                f.write_str("Не удалось связаться с каталогом. Проверьте подключение и повторите поиск.")
             }
             Self::Timeout => {
-                f.write_str("Catalog request timed out. Retry when the service is available.")
+                f.write_str("Каталог не успел ответить. Попробуйте ещё раз.")
             }
             Self::RateLimited => {
-                f.write_str("Catalog rate limit reached. Wait a few seconds and retry.")
+                f.write_str("Слишком много запросов к каталогу. Подождите несколько секунд и попробуйте снова.")
             }
             Self::Http(status @ (401 | 403)) => write!(
                 f,
-                "Trakt denied access (HTTP {status}). Check KADR_TRAKT_CLIENT_ID (public app Client ID) and restart Kadr."
+                "Trakt отклонил запрос (HTTP {status}). Проверьте KADR_TRAKT_CLIENT_ID и перезапустите kadr."
             ),
-            Self::Http(status) => write!(f, "Catalog service returned HTTP {status}. Retry later."),
-            Self::TooLarge => f.write_str("Catalog response exceeds the safety limit."),
-            Self::InvalidResponse => f.write_str("Catalog service returned unsupported data."),
+            Self::Http(status) => write!(f, "Каталог вернул ошибку HTTP {status}. Попробуйте позже."),
+            Self::TooLarge => f.write_str("Ответ каталога слишком большой. Попробуйте уточнить запрос."),
+            Self::InvalidResponse => f.write_str("Не удалось прочитать ответ каталога. Попробуйте позже."),
         }
     }
 }

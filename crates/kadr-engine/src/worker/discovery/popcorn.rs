@@ -131,10 +131,11 @@ impl Worker {
                     None => None,
                 };
                 // Reopen the same verified swarm and file after restart. Persist
-                // only the content hash, never provider tracker URLs or parameters.
+                // only the content hash and approved public announce endpoints.
                 let origin = if self.popcorn_only {
-                    let magnet = format!("magnet:?xt=urn:btih:{}", prepared.info_hash);
-                    let Ok(source) = ManualSource::parse_link(&magnet) else {
+                    let Some(source) = api::resume_magnet(uri, &prepared.info_hash)
+                        .and_then(|magnet| ManualSource::parse_link(&magnet).ok())
+                    else {
                         self.source_error(Level::Error, "Некорректный идентификатор раздачи.");
                         return;
                     };
