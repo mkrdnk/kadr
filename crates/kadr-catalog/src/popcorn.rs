@@ -426,6 +426,22 @@ fn safe_magnet(raw: &str) -> bool {
     magnet(raw).as_deref() == Some(raw)
 }
 
+/// Keep the verified content identity and public announce endpoints needed to
+/// find peers again after restart. Never retain display names or source URLs.
+pub fn resume_magnet(uri: &str, verified_hash: &str) -> Option<String> {
+    if verified_hash.len() != 40 || !verified_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let source = Url::parse(uri).ok()?;
+    let mut magnet = Url::parse(&format!("magnet:?xt=urn:btih:{verified_hash}")).ok()?;
+    for (name, value) in source.query_pairs() {
+        if name == "tr" && safe_tracker(&value) {
+            magnet.query_pairs_mut().append_pair("tr", &value);
+        }
+    }
+    Some(magnet.into())
+}
+
 fn safe_tracker(raw: &str) -> bool {
     if raw.chars().any(char::is_control) {
         return false;

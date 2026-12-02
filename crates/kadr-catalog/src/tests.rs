@@ -858,7 +858,7 @@ fn client_id_validation_precedence_and_diagnostics_are_safe() {
     assert!(message.contains("[TRAKT_MISSING_CLIENT_ID]"));
     assert!(message.contains("KADR_TRAKT_CLIENT_ID"));
     assert!(message.to_lowercase().contains("client"));
-    assert!(message.to_lowercase().contains("restart"));
+    assert!(message.contains("перезапустите"));
     for error in [
         Error::MissingClientId,
         Error::Network,

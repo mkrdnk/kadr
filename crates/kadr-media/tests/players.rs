@@ -419,8 +419,7 @@ async fn startup_timeout_and_cancel_join_the_child() {
     for cancel_launch in [false, true] {
         let fake = Fake::new("no_connect");
         let cancel = CancellationToken::new();
-        let mut options = fake.options(PlayerKind::Mpv);
-        options.connect_timeout = Duration::from_millis(150);
+        let options = fake.options(PlayerKind::Mpv);
         let launch = PlayerSession::launch(PlayerKind::Mpv, request(), options, &cancel);
         let cancellation = async {
             let record = fake.wait_for_record().await;

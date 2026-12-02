@@ -321,6 +321,13 @@ pub fn attach(
                             state.library_intent = Some(view.navigation_revision());
                             state.resume_library = matches!(event, UiEvent::ResumeLibrary(_))
                                 .then(|| view.navigation_revision());
+                            if state.resume_library.is_some() {
+                                view.set_preparing(true, cx);
+                                view.set_status(
+                                    UiStatus::info("Открываем сохранённый источник…"),
+                                    cx,
+                                );
+                            }
                         }
                     }
                 }
@@ -467,6 +474,7 @@ pub fn attach(
                     }
                 }
                 UiEvent::Stop => {
+                    state.resume_library = None;
                     state.source_requests.begin();
                     if state.dispatch(Command::Stop, view, cx) {
                         view.set_status(UiStatus::info("Остановка сессии…"), cx);
@@ -973,12 +981,13 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 );
             }
             AsyncState::Error(message) => {
-                if state.resume_library.take() == Some(view.navigation_revision())
-                    && state.media_id.is_some()
-                {
+                if state.resume_library.take() == Some(view.navigation_revision()) {
+                    view.set_preparing(false, cx);
                     view.show_source_overlay(cx);
-                    state.discover(false, view, cx);
-                    return;
+                    if state.media_id.is_some() {
+                        state.discover(false, view, cx);
+                        return;
+                    }
                 }
                 state.sources.prepare();
                 view.set_source_discovery(None, cx);
@@ -1063,6 +1072,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 if !source_available
                     && state.resume_library.take() == Some(view.navigation_revision())
                 {
+                    view.set_preparing(false, cx);
                     view.show_source_overlay(cx);
                     state.discover(false, view, cx);
                 } else if state.media_id.is_none() {

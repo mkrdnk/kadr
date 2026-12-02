@@ -614,3 +614,17 @@ fn authorized_routes_and_redirects_preserve_identity_and_media_scope() {
         "/show/tt0133093"
     );
 }
+
+#[test]
+fn resume_locator_preserves_public_peer_discovery_without_provider_parameters() {
+    let hash = "0123456789012345678901234567890123456789";
+    let uri = "magnet:?dn=title&tr=udp%3A%2F%2Fopentor.net%3A6969&tr=https%3A%2F%2Flocalhost%2Fprivate&ws=https://localhost/video";
+    let restored = Url::parse(&resume_magnet(uri, hash).unwrap()).unwrap();
+    assert_eq!(
+        restored.query_pairs().collect::<Vec<_>>(),
+        [
+            ("xt".into(), format!("urn:btih:{hash}").into()),
+            ("tr".into(), "udp://opentor.net:6969".into())
+        ]
+    );
+}

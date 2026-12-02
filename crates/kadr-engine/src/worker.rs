@@ -1926,7 +1926,7 @@ impl Worker {
         let item = parse_library_target(id)
             .and_then(|target| self.storage.library_target(&target).ok().flatten());
         let Some(mut item) = item else {
-            self.status(Level::Error, "Запись библиотеки не найдена.");
+            self.source_error(Level::Error, "Запись библиотеки не найдена.");
             return;
         };
         if desktop && matches!(item.source, Some(StoredSource::RuTracker { .. })) {
@@ -2055,9 +2055,9 @@ impl Worker {
                     self.select_source(source, file_id, Some(target), cancel)
                         .await
                 }
-                Err(_) => self.status(
+                Err(_) => self.source_error(
                     Level::Error,
-                    "Сохранённый источник повреждён. Добавьте другой; история сохранена.",
+                    "Сохранённый источник повреждён. Выберите другой для продолжения.",
                 ),
             }
         } else {

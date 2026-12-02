@@ -555,7 +555,7 @@ impl ShellModel {
     pub fn accepts(&self, event: &UiEvent) -> bool {
         match event {
             UiEvent::Play | UiEvent::PlayFromStart => self.can_play(),
-            UiEvent::Stop => self.playback_active,
+            UiEvent::Stop => self.playback_active || self.preparing,
             UiEvent::PasteSource | UiEvent::OpenTorrent | UiEvent::ImportSource { .. } => {
                 !self.playback_active
                     && !self.preparing
