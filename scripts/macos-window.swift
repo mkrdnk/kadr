@@ -73,6 +73,24 @@ func checkImage(path: String) throws {
         }
         context.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
         let rgba = bytes.bindMemory(to: UInt8.self)
+        // The shell paints a dark gray background across its whole client
+        // area. A drawable at the wrong backing scale leaves black quadrants.
+        for xPercent in [20, 50, 80] {
+            for yPercent in [25, 50, 75] {
+                let x = width * xPercent / 100
+                let y = height * yPercent / 100
+                let painted = (-4...4).contains { dy in
+                    (-4...4).contains { dx in
+                        let offset = 4 * ((y + dy) * width + x + dx)
+                        return rgba[offset + 3] != 0
+                            && max(rgba[offset], rgba[offset + 1], rgba[offset + 2]) > 5
+                    }
+                }
+                guard painted else {
+                    throw ProbeError.failed("App content did not fill the window at \(xPercent)%, \(yPercent)%")
+                }
+            }
+        }
         var colors = Set<UInt32>()
         // Stop at 17: the reported value is a lower bound, not an exact count.
         for offset in stride(from: 0, to: rgba.count, by: 4) where rgba[offset + 3] != 0 {

@@ -21,6 +21,35 @@ fn request_quit(cx: &App) {
         .detach_and_log_err(cx);
 }
 
+#[cfg(target_os = "macos")]
+fn sync_initial_backing_scale(window: &gpui::Window, cx: &App) {
+    use objc2::rc::Retained;
+    use objc2_app_kit::NSView;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: GPUI supplies its live NSView through this borrowed AppKit
+    // handle. Retain the view for the next turn of the main event loop.
+    let Some(view) = (unsafe { Retained::<NSView>::retain(handle.ns_view.cast().as_ptr()) }) else {
+        return;
+    };
+    cx.foreground_executor()
+        .spawn(async move {
+            // GPUI can size its Metal layer before AppKit attaches the view to
+            // a screen. Recompute the drawable and layout using the actual
+            // backing scale once the window has been registered with GPUI.
+            if view.window().is_some() {
+                view.viewDidChangeBackingProperties();
+            }
+        })
+        .detach();
+}
+
 fn main() -> ExitCode {
     // An unattended platform smoke still creates the real window/renderer.
     // It never opens a source or sends a catalogue query.
@@ -67,6 +96,8 @@ fn main() -> ExitCode {
 
         if let Err(error) = cx.open_window(options, |window, cx| {
             window.set_window_title("kadr");
+            #[cfg(target_os = "macos")]
+            sync_initial_backing_scale(window, cx);
             let view = cx.new(|_| KadrView::new());
             match desktop::attach(&view, poster_policy.clone(), smoke_ui, cx) {
                 Ok(desktop) => *running_desktop.borrow_mut() = Some(desktop),

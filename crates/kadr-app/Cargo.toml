@@ -11,3 +11,8 @@ kadr-engine = { path = "../kadr-engine" }
 kadr-ui = { path = "../kadr-ui" }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "stream", "socks"] }
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "sync", "time"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSView", "NSWindow"] }
+raw-window-handle = "=0.6.2"
