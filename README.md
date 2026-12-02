@@ -29,13 +29,12 @@ smoke, реальные mpv/VLC и сквозные HTTP/torrent/save/resume-п�
 описанных в
 [документации дистрибуции](docs/distribution.md).
 
-## Архивные сборки 0.1.0 до обновления интерфейса
+## Готовые сборки 0.1.0
 
-[Полный зелёный CI и артефакты](https://github.com/mkrdnk/kadr/actions/runs/43561951626)
-для проверенного кода `d78b61b`:
+Сборки с настроенным каталогом Trakt и выбором раздачи Popcorn прошли проверки Linux и macOS на ревизии `6acf302`. [Результаты CI](https://github.com/mkrdnk/kadr/actions/runs/46982611936).
 
-- [Linux x86_64 — AppImage и Flatpak](https://github.com/mkrdnk/kadr/actions/runs/43561951626/artifacts/14100902780).
-- [macOS arm64 — DMG](https://github.com/mkrdnk/kadr/actions/runs/43561951626/artifacts/14101425537).
+- [Linux x86_64 — AppImage и Flatpak](https://github.com/mkrdnk/kadr/actions/runs/46982611936/artifacts/15660359547).
+- [macOS arm64 — DMG](https://github.com/mkrdnk/kadr/actions/runs/46982611936/artifacts/15661617299).
 
 В архивах есть SHA-256 и `.requirements.txt`. CI хранит артефакты семь дней;
 после этого доступны исходники и воспроизводимые команды сборки. Это
