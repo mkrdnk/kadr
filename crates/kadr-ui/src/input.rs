@@ -168,15 +168,6 @@ impl TextInput {
         }
     }
 
-    /// An initially empty password field. Only `value()` exposes its real text;
-    /// rendering, clipboard actions and OS surrounding-text queries never do.
-    pub fn password(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
-        Self {
-            mode: InputMode::Password,
-            ..Self::new("", placeholder, cx)
-        }
-    }
-
     pub fn value(&self) -> &str {
         &self.content
     }

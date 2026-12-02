@@ -4,7 +4,7 @@ use gpui::{Context, Div, FontWeight, Stateful, div, prelude::*, px, relative, rg
 
 use super::{
     ACCENT, BACKGROUND, BORDER, Command, DIM, ELEVATED, EpisodeRow, HOVER, KadrView, MUTED,
-    MediaCard, MediaKind, PANEL, PlayerChoice, Section, SourceRow, TEXT, UiEvent, body, icon,
+    MediaCard, MediaKind, PANEL, PlayerChoice, SourceRow, TEXT, UiEvent, icon,
 };
 
 /// A provider-labelled, already formatted rating. Missing ratings are omitted.
@@ -64,6 +64,7 @@ pub struct EpisodeProgress {
 pub(super) struct DetailState {
     pub selected_season: Option<u16>,
     pub season_menu: bool,
+    pub options_open: bool,
     pub progress: Option<PlaybackProgress>,
     pub episode_progress: Vec<EpisodeProgress>,
     pub preferred_resolution: Option<String>,
@@ -250,10 +251,12 @@ impl KadrView {
                 .child(self.cinema_poster(media, if narrow { 120. } else { 190. }))
                 .child(copy),
         )
-        .child(self.detail_playback_options(narrow, cx))
-        .child(self.detail_watch_actions(media, cx))
         .when(media.kind == MediaKind::Series, |page| {
             page.child(self.detail_episodes(media, narrow, cx))
+        })
+        .child(self.detail_watch_actions(media, cx))
+        .when(self.detail.options_open, |page| {
+            page.child(self.detail_playback_options(narrow, cx))
         })
     }
 
@@ -331,6 +334,14 @@ impl KadrView {
                     Command::Emit(UiEvent::ToggleFavorite),
                     false,
                     self.model.accepts(&UiEvent::ToggleFavorite),
+                    cx,
+                ))
+                .child(self.button(
+                    "detail-options",
+                    "Параметры плеера",
+                    Command::TogglePlaybackOptions,
+                    self.detail.options_open,
+                    true,
                     cx,
                 )),
         )
@@ -438,78 +449,6 @@ impl KadrView {
                     ),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_3()
-                    .child(body(if self.model.can_play() {
-                        "Источник подготовлен"
-                    } else {
-                        "Источник: автоматически"
-                    }))
-                    .child(self.button(
-                        "detail-manual-source",
-                        "Выбрать…",
-                        Command::Emit(UiEvent::FindSources),
-                        false,
-                        self.model.accepts(&UiEvent::FindSources),
-                        cx,
-                    ))
-                    .when(
-                        self.model.sources.is_empty()
-                            && !self.source_work_active()
-                            && !self.model.can_play(),
-                        |row| {
-                            row.child(self.button(
-                                "detail-discover",
-                                "Найти варианты",
-                                Command::Emit(UiEvent::DiscoverSources),
-                                false,
-                                self.model.accepts(&UiEvent::DiscoverSources),
-                                cx,
-                            ))
-                        },
-                    ),
-            )
-            .when(!self.model.sources.is_empty(), |options| {
-                options.child(body(
-                    "Качество и язык заявлены источниками. Наличие дорожек не подтверждено.",
-                ))
-            })
-            .when(
-                !self.source_work_active()
-                    && self.model.sources.is_empty()
-                    && self
-                        .model
-                        .source_discovery
-                        .as_ref()
-                        .is_some_and(|discovery| discovery.pending == 0),
-                |options| options.child(body("Подходящих источников пока нет.")),
-            )
-            .when(self.source_work_active(), |options| {
-                options.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(body(if self.model.movie_watch_pending {
-                            "Подбираем источник…"
-                        } else {
-                            "Ищем источники…"
-                        }))
-                        .child(self.button(
-                            "cancel-inline-search",
-                            "Отменить поиск",
-                            Command::Emit(UiEvent::Cancel(Section::Sources)),
-                            false,
-                            true,
-                            cx,
-                        )),
-                )
-            })
     }
 
     fn detail_episodes(&self, media: &MediaCard, narrow: bool, cx: &mut Context<Self>) -> Div {
@@ -578,7 +517,7 @@ impl KadrView {
                         .child("Список эпизодов отсутствует. Сезон и эпизод можно указать при выборе файла источника."),
                 )
             })
-            .child(div().flex().flex_col().children(episodes.into_iter().map(
+            .child(div().id("detail-episode-list").max_h(px(210.)).overflow_y_scroll().flex().flex_col().children(episodes.into_iter().map(
                 |episode| self.detail_episode_row(episode, narrow, cx),
             )))
     }

@@ -95,7 +95,6 @@ impl Desktop {
         self.playable = false;
         self.source_input_invalid = false;
         self.suggested_filename.clear();
-        view.set_rutracker_login(None, false, cx);
         view.set_source_discovery(None, cx);
         view.set_sources(Vec::new(), cx);
         view.set_source_preview(None, cx);
@@ -181,10 +180,7 @@ impl Desktop {
         view.set_playback_active(true, cx);
         if self.dispatch(command, view, cx) {
             view.set_preparing(true, cx);
-            view.set_status(
-                UiStatus::info("Запуск плеера… Можно отменить кнопкой «Стоп»."),
-                cx,
-            );
+            view.set_status(UiStatus::info("Подготавливаем видео…"), cx);
         } else {
             self.active = false;
             view.set_playback_active(false, cx);
@@ -427,27 +423,6 @@ pub fn attach(
                         }
                     }
                 }
-                UiEvent::SignInRuTracker(credentials) => {
-                    if !state.active
-                        && !state.dispatch(
-                            Command::SignInRuTracker {
-                                username: credentials.username.clone(),
-                                password: credentials.password.clone(),
-                            },
-                            view,
-                            cx,
-                        )
-                    {
-                        view.set_rutracker_login(
-                            Some("Не удалось начать вход. Повторите попытку.".into()),
-                            false,
-                            cx,
-                        );
-                    }
-                }
-                UiEvent::ForgetRuTracker => {
-                    state.dispatch(Command::ForgetRuTracker, view, cx);
-                }
                 UiEvent::ToggleFavorite => {
                     let media_id = state.media_id.clone().unwrap_or_default();
                     state.dispatch(
@@ -658,7 +633,6 @@ pub fn attach(
         state.cache_requests.begin();
         let _ = view.update(cx, |view, cx| {
             view.set_source_discovery(None, cx);
-            view.set_rutracker_login(None, false, cx);
             view.set_movie_watch_pending(false, cx);
             view.set_preparing(false, cx);
             view.set_playback_available(false, cx);
@@ -950,20 +924,12 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 );
             }
         }
-        Event::PlaybackRecommendation { .. } => {}
+        Event::PlaybackRecommendation { .. } | Event::RuTrackerLogin { .. } => {}
         // Cancellation and queued metadata events must not erase a local
         // validation error or make a rejected replacement's old source usable.
-        Event::SourcesState(_)
-        | Event::SourceSelected { .. }
-        | Event::TorrentFiles(_)
-        | Event::RuTrackerLogin { .. }
+        Event::SourcesState(_) | Event::SourceSelected { .. } | Event::TorrentFiles(_)
             if state.source_input_invalid => {}
         Event::SourceSelected { .. } | Event::TorrentFiles(_) if !state.sources.preparing => {}
-        Event::RuTrackerLogin { .. }
-            if !state.sources.preparing && !state.sources.discovering() => {}
-        Event::RuTrackerLogin { message, pending } => {
-            view.set_rutracker_login(message, pending, cx);
-        }
         Event::SourcesState(result) if !state.sources.preparing => {
             // The engine can reject discovery before emitting its first snapshot.
             // Other untagged states belong to older preparation requests.
@@ -979,13 +945,6 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
         Event::SourcesState(AsyncState::Ready(_)) if state.sources.discovering() => {}
         Event::SourcesState(result) => match result {
             AsyncState::Loading => {
-                if state.resume_library.take() == Some(view.navigation_revision())
-                    && state.media_id.is_some()
-                {
-                    view.show_source_overlay(cx);
-                    state.discover(false, view, cx);
-                    return;
-                }
                 state.sources.prepare();
                 view.set_source_discovery(None, cx);
                 state.playable = false;

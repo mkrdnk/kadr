@@ -13,8 +13,6 @@ pub(super) struct Inputs {
     catalog_proxy: Entity<TextInput>,
     pub season: Entity<TextInput>,
     pub episode: Entity<TextInput>,
-    pub rutracker_username: Entity<TextInput>,
-    pub rutracker_password: Entity<TextInput>,
 }
 
 fn rate_text(rate: RateLimit) -> String {
@@ -76,8 +74,6 @@ impl Inputs {
             }),
             season: cx.new(|cx| TextInput::new("", "Сезон", cx)),
             episode: cx.new(|cx| TextInput::new("", "Эпизод", cx)),
-            rutracker_username: cx.new(|cx| TextInput::new("", "Имя пользователя RuTracker", cx)),
-            rutracker_password: cx.new(|cx| TextInput::password("Пароль RuTracker", cx)),
         }
     }
 
@@ -190,150 +186,6 @@ impl KadrView {
                 cx.emit(UiEvent::Search(query));
             }
         }
-    }
-
-    pub(super) fn can_submit_rutracker_login(&self) -> bool {
-        self.model.section == Section::Sources
-            && self
-                .rutracker_login
-                .as_ref()
-                .is_some_and(|login| !login.pending)
-    }
-
-    pub(super) fn submit_rutracker_login(&mut self, cx: &mut Context<Self>) {
-        if !self.can_submit_rutracker_login() {
-            return;
-        }
-        let Some(inputs) = &self.inputs else {
-            return;
-        };
-        let username = inputs
-            .rutracker_username
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        if username.is_empty() || inputs.rutracker_password.read(cx).value().is_empty() {
-            if let Some(login) = &mut self.rutracker_login {
-                login.message = Some("Введите имя пользователя и пароль.".into());
-            }
-            cx.notify();
-            return;
-        }
-        let password = inputs.rutracker_password.read(cx).value().to_string();
-        self.clear_rutracker_password(cx);
-        self.rutracker_login = Some(RuTrackerLogin {
-            message: None,
-            pending: true,
-        });
-        self.focus_login = true;
-        cx.notify();
-        // Never put a secret-bearing event in a retained button command.
-        cx.emit(UiEvent::SignInRuTracker(RuTrackerCredentials {
-            username,
-            password,
-        }));
-    }
-
-    pub(super) fn rutracker_login_form(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let login = self.rutracker_login.as_ref().expect("visible login prompt");
-        let inputs = self.inputs.as_ref().expect("inputs initialized");
-        panel()
-            .id("rutracker-login")
-            .gap_4()
-            .track_focus(
-                self.rutracker_focus
-                    .as_ref()
-                    .expect("login focus initialized"),
-            )
-            .tab_stop(false)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(icon("bookmark", 22., ACCENT))
-                    .child(
-                        column().gap_1().child(eyebrow("АККАУНТ ИСТОЧНИКА")).child(
-                            div()
-                                .text_lg()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child("Вход в RuTracker"),
-                        ),
-                    ),
-            )
-            .child(body(
-                "Вход используется только на RuTracker. Браузер и отдельный сервер kadr не нужны.",
-            ))
-            .when_some(login.message.clone(), |form, message| {
-                form.child(
-                    div()
-                        .p_3()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(BORDER))
-                        .text_sm()
-                        .text_color(rgb(WARNING))
-                        .child(message),
-                )
-            })
-            .when(!login.pending, |form| {
-                form.child(field("Имя пользователя", inputs.rutracker_username.clone()))
-                    .child(field("Пароль", inputs.rutracker_password.clone()))
-            })
-            .when(login.pending, |form| {
-                form.child(
-                    div()
-                        .py_3()
-                        .text_sm()
-                        .text_color(rgb(ACCENT))
-                        .child("Выполняется вход…"),
-                )
-            })
-            .child(body(
-                "По умолчанию запоминаем вход только в системном хранилище секретов. \
-                 Если оно недоступно — только текущая сессия, без записи пароля в конфигурацию. \
-                 Удалить сохранённый вход можно в «Настройках».",
-            ))
-            .child(source_disclosure())
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(self.button(
-                        "rutracker-sign-in",
-                        "Войти и продолжить",
-                        Command::SignInRuTracker,
-                        true,
-                        !login.pending,
-                        cx,
-                    ))
-                    .child(self.button(
-                        "rutracker-dismiss",
-                        "Отменить вход",
-                        Command::DismissRuTracker,
-                        false,
-                        true,
-                        cx,
-                    )),
-            )
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.is_held {
-                    return;
-                }
-                match event.keystroke.key.as_str() {
-                    "enter" => {
-                        cx.stop_propagation();
-                        this.submit_rutracker_login(cx);
-                    }
-                    "escape" => {
-                        cx.stop_propagation();
-                        this.run_command(&Command::DismissRuTracker, cx);
-                    }
-                    _ => {}
-                }
-            }))
     }
 
     pub(super) fn submit_preferences(&mut self, cx: &mut Context<Self>) {
@@ -958,30 +810,6 @@ mod tests {
         let debug = format!("{draft:?}");
         assert!(debug.contains("<redacted>"));
         assert!(!debug.contains("private-endpoint"));
-    }
-
-    #[test]
-    fn login_requires_visible_requested_prompt_and_cannot_submit_twice() {
-        let mut view = KadrView::new();
-        assert!(!view.can_submit_rutracker_login());
-        view.rutracker_login = Some(RuTrackerLogin {
-            message: Some("Войдите для выбранного источника.".into()),
-            pending: false,
-        });
-        assert!(
-            !view.can_submit_rutracker_login(),
-            "Home does not expose the form"
-        );
-        view.model.section = Section::Sources;
-        assert!(view.can_submit_rutracker_login());
-        view.rutracker_login.as_mut().unwrap().pending = true;
-        assert!(!view.can_submit_rutracker_login());
-        view.rutracker_login.as_mut().unwrap().pending = false;
-        view.model.section = Section::Settings;
-        assert!(!view.can_submit_rutracker_login());
-        view.model.section = Section::Sources;
-        view.rutracker_login = None;
-        assert!(!view.can_submit_rutracker_login());
     }
 
     #[test]

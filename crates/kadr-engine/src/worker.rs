@@ -993,8 +993,11 @@ impl Worker {
                         .and_then(|bytes| PreparedTorrent::from_bytes(bytes.into()).map_err(|_| io::Error::other("Некорректные метаданные .torrent."))),
                 },
                 SourceKind::Magnet => match self.torrent_options() {
-                    Ok(options) => PreparedTorrent::from_magnet(source.magnet_uri().expect("validated magnet"), options, cancel.clone()).await
-                        .map_err(|_| io::Error::other("Не удалось получить magnet-метаданные. Разрешите BitTorrent, проверьте пиры или откройте .torrent.")),
+                    Ok(options) => tokio::time::timeout(
+                        Duration::from_secs(45),
+                        PreparedTorrent::from_magnet(source.magnet_uri().expect("validated magnet"), options, cancel.clone()),
+                    ).await.map_err(|_| io::Error::other("Пиры не ответили за 45 секунд. Выберите другую раздачу."))
+                        .and_then(|result| result.map_err(|_| io::Error::other("Не удалось получить список файлов от пиров. Выберите другую раздачу."))),
                     Err(error) => Err(error),
                 },
                 SourceKind::Http => unreachable!(),
@@ -1290,6 +1293,7 @@ impl Worker {
                 return;
             }
         }
+        self.status(Level::Info, "Открываем плеер…");
         if let Err(error) = self.launch_player(player, resume, &preferences).await {
             self.close_active("").await;
             self.status(Level::Error, &error.to_string());
@@ -1977,14 +1981,31 @@ impl Worker {
             let client = self.catalog.clone();
             let output = self.catalog_results.clone();
             let cancel = cancel.clone();
-            self.catalog_jobs.spawn(async move {
-                if let Ok(media) = client.details(&id, &cancel).await {
-                    let _ = output.send(CatalogResult {
-                        cancel,
-                        answer: CatalogAnswer::LibraryDetails(Box::new(media)),
+            if desktop
+                && item.source.is_none()
+                && self.storage.saved_file(&target).ok().flatten().is_none()
+            {
+                // Older local snapshots have no external IDs. Restore the IMDb
+                // identity before the controller offers alternative releases.
+                if let Ok(details) = client.details(&id, &cancel).await {
+                    self.catalog_answer(CatalogResult {
+                        cancel: cancel.clone(),
+                        answer: CatalogAnswer::LibraryDetails(Box::new(details)),
                     });
                 }
-            });
+                if cancel.is_cancelled() {
+                    return;
+                }
+            } else {
+                self.catalog_jobs.spawn(async move {
+                    if let Ok(media) = client.details(&id, &cancel).await {
+                        let _ = output.send(CatalogResult {
+                            cancel,
+                            answer: CatalogAnswer::LibraryDetails(Box::new(media)),
+                        });
+                    }
+                });
+            }
         }
         let saved = self.storage.saved_file(&target).ok().flatten();
         self.send(Event::LibraryOpened {

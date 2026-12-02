@@ -105,6 +105,7 @@ impl Worker {
             }
         };
         self.send(Event::SourcesState(AsyncState::Loading));
+        self.status(Level::Info, "Получаем список файлов раздачи от пиров…");
         let result = tokio::time::timeout(
             Duration::from_secs(45),
             PreparedTorrent::from_magnet(uri, options, cancel.clone()),

@@ -147,7 +147,7 @@ impl KadrView {
                 let selected = index == self.search_cursor;
                 let event = UiEvent::OpenMedia(media.id.clone());
                 let enabled = self.accepts(&event);
-                self.poster_action(("search-result", index), Command::Emit(event), enabled, cx)
+                self.action(("search-result", index), Command::Emit(event), enabled, cx)
                     .flex()
                     .items_center()
                     .gap(px(11.))

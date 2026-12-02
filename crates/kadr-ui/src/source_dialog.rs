@@ -9,7 +9,6 @@ pub(super) struct SourceDialogState {
     selected: Option<usize>,
     manual_selection: bool,
     expanded: Option<usize>,
-    diagnostics: bool,
 }
 
 impl SourceDialogState {
@@ -22,7 +21,6 @@ impl SourceDialogState {
         self.selected = None;
         self.manual_selection = false;
         self.expanded = None;
-        self.diagnostics = false;
     }
 
     fn reconcile(&mut self, rows: &[&SourceRow]) {
@@ -46,7 +44,6 @@ pub(super) enum SourceDialogCommand {
     BackToSources,
     Select(usize),
     ToggleDetails(usize),
-    ToggleDiagnostics,
     ToggleAttach,
     ImportClipboard,
     ImportTorrent,
@@ -93,9 +90,6 @@ impl KadrView {
             SourceDialogCommand::ToggleDetails(index) => {
                 self.source_dialog.expanded =
                     (self.source_dialog.expanded != Some(*index)).then_some(*index);
-            }
-            SourceDialogCommand::ToggleDiagnostics => {
-                self.source_dialog.diagnostics = !self.source_dialog.diagnostics;
             }
             SourceDialogCommand::ToggleAttach => {
                 self.source_dialog.attach = !self.source_dialog.attach;
@@ -152,9 +146,6 @@ impl KadrView {
                 content.child(self.compact_discovery_status(cx))
             })
             .when(has_rows, |body| body.child(self.compact_source_toolbar(cx)))
-            .when(self.rutracker_login.is_some(), |body| {
-                body.child(self.rutracker_login_form(cx))
-            })
             .children(
                 self.visible_source_groups()
                     .into_iter()
@@ -218,14 +209,16 @@ impl KadrView {
                 true,
                 cx,
             ))
-            .child(self.button(
-                "watch-selected-source",
-                "Смотреть",
-                Command::SourceDialog(SourceDialogCommand::Watch),
-                true,
-                can_watch,
-                cx,
-            ));
+            .when(self.model.can_play(), |footer| {
+                footer.child(self.button(
+                    "watch-selected-source",
+                    "Смотреть",
+                    Command::SourceDialog(SourceDialogCommand::Watch),
+                    true,
+                    can_watch,
+                    cx,
+                ))
+            });
         modal::surface(width, height, 840., 640., header, content, footer)
     }
 
@@ -381,59 +374,31 @@ impl KadrView {
                         false,
                         self.model.accepts(&UiEvent::Retry(Section::Sources)),
                         cx,
-                    ))
-                    .child(self.button(
-                        "toggle-source-diagnostics",
-                        if self.source_dialog.diagnostics {
-                            "Скрыть диагностику"
-                        } else {
-                            "Диагностика"
-                        },
-                        Command::SourceDialog(SourceDialogCommand::ToggleDiagnostics),
-                        false,
-                        true,
-                        cx,
                     )),
-            )
-            .when(
-                !has_rows && !self.source_loading() && self.model.source.is_none(),
-                |status| status.child(body("Проверьте соединение и повторите поиск.")),
             )
             .when_some(discovery, |status, discovery| {
                 status
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
-                            .child(format!(
-                                "Найдено: {} · Ожидается: {} · Успешно: {} · Ошибок: {}",
-                                self.model.sources.len(),
-                                discovery.pending,
-                                discovery.succeeded,
-                                discovery.failures.len()
-                            )),
+                    .children(
+                        discovery
+                            .notices
+                            .iter()
+                            .map(|message| body(message.clone())),
                     )
-                    .when(self.source_dialog.diagnostics, |status| {
-                        status
-                            .children(
-                                discovery
-                                    .notices
-                                    .iter()
-                                    .map(|message| body(message.clone())),
-                            )
-                            .children(discovery.failures.iter().map(|message| {
-                                div().text_color(rgb(WARNING)).child(message.clone())
-                            }))
-                    })
+                    .children(
+                        discovery
+                            .failures
+                            .iter()
+                            .map(|message| body(message.clone())),
+                    )
             })
-            .when(
-                self.source_dialog.diagnostics && discovery.is_none(),
-                |status| {
-                    status.child(body(
-                        "Нет отчёта поставщиков. Проверьте разрешения и настройки источников.",
-                    ))
-                },
-            )
+            .when(!has_rows, |status| {
+                match &self.model.states[Section::Sources.index()] {
+                    SectionState::Error(message) | SectionState::Unavailable(message) => {
+                        status.child(body(message.clone()))
+                    }
+                    _ => status,
+                }
+            })
     }
 
     fn compact_source_toolbar(&self, cx: &mut Context<Self>) -> Div {
@@ -466,7 +431,7 @@ impl KadrView {
                     if self.source_order_seeds {
                         "По сидам ↓"
                     } else {
-                        "Порядок провайдеров"
+                        "Порядок Popcorn"
                     },
                     Command::ToggleSourceOrder,
                     false,
@@ -508,7 +473,7 @@ impl KadrView {
                         .p(px(11.))
                         .child(div().text_color(rgb(ACCENT)).child(if selected { "●" } else { "○" }))
                         .child(metric(row.quality.as_deref().unwrap_or("Качество —"), TEXT))
-                        .child(metric(row.video_codec.as_deref().unwrap_or("Кодек —"), MUTED))
+                        .when_some(row.video_codec.as_deref(), |line, codec| line.child(metric(codec, MUTED)))
                         .child(metric(row.language.as_deref().unwrap_or("Язык —"), MUTED))
                         .child(metric(&row.size.map(format_size).unwrap_or_else(|| "Размер —".into()), MUTED))
                         .child(metric(
@@ -602,9 +567,6 @@ impl KadrView {
                             false, true, cx,
                         ))
                     ))
-            })
-            .when(self.rutracker_login.is_some(), |content| {
-                content.child(self.rutracker_login_form(cx))
             })
             .when(self.browser_playback_started(), |content| {
                 content.child(browser_warning())
