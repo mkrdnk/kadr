@@ -72,15 +72,7 @@ pub struct KadrView {
     search_scroll: ScrollHandle,
     source_quality: SourceQuality,
     source_order_seeds: bool,
-    rutracker_login: Option<RuTrackerLogin>,
-    rutracker_focus: Option<FocusHandle>,
-    focus_login: bool,
     navigation_revision: u64,
-}
-
-struct RuTrackerLogin {
-    message: Option<String>,
-    pending: bool,
 }
 
 impl EventEmitter<UiEvent> for KadrView {}
@@ -99,6 +91,7 @@ enum Command {
     SourceDialog(source_dialog::SourceDialogCommand),
     SelectDetailSeason(u16),
     ToggleDetailSeasons,
+    TogglePlaybackOptions,
     SetDetailResolution(Option<String>),
     SetDetailLanguage(Option<String>),
     SetDetailSubtitlesOff(bool),
@@ -112,8 +105,6 @@ enum Command {
     ToggleCatalog,
     FilterLibrary(screens::LibraryFilter),
     BackToResults,
-    SignInRuTracker,
-    DismissRuTracker,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -264,7 +255,6 @@ impl KadrView {
     }
 
     pub fn set_source_preview(&mut self, source: Option<SourcePreview>, cx: &mut Context<Self>) {
-        self.clear_rutracker_login(cx);
         self.model.source = source;
         cx.notify();
     }
@@ -360,7 +350,6 @@ impl KadrView {
     fn change_section(&mut self, section: Section, cx: &mut Context<Self>) {
         // Also invalidate completed discovery: queued provider events may still arrive.
         if let Some(event) = self.source_exit_event(section) {
-            self.clear_rutracker_login(cx);
             self.model.movie_watch_pending = false;
             // Invalidate the controller's selected offer and any in-flight login.
             cx.emit(event);
@@ -398,7 +387,6 @@ impl KadrView {
                 .source_discovery
                 .as_ref()
                 .is_some_and(|value| value.pending > 0)
-            || self.rutracker_login.is_some()
             || (!self.model.discovering()
                 && matches!(
                     self.model.states[Section::Sources.index()],
@@ -409,7 +397,6 @@ impl KadrView {
     fn cancel_detail_sources(&mut self, cx: &mut Context<Self>) {
         if self.source_work_active() || self.model.discovering() {
             self.model.movie_watch_pending = false;
-            self.clear_rutracker_login(cx);
             cx.emit(UiEvent::Cancel(Section::Sources));
         } else if self.detail_open {
             cx.emit(UiEvent::CancelMoviePrefetch);
@@ -448,7 +435,6 @@ impl KadrView {
             && let Some(section) = self.modal_from.take()
         {
             self.record_section_change(section);
-            self.clear_rutracker_login(cx);
             cx.notify();
         }
     }
@@ -490,7 +476,6 @@ impl KadrView {
         let changed = self.model.media.as_ref().map(|media| &media.id)
             != media.as_ref().map(|media| &media.id);
         if changed {
-            self.clear_rutracker_login(cx);
             self.detail_open = media.is_some() && self.page() == self.detail_from;
             self.model.selected_episode = None;
             self.detail = detail::DetailState::default();
@@ -632,54 +617,7 @@ impl KadrView {
         cx.notify();
     }
 
-    /// Show the inline Sources account prompt only after the controller needs login.
-    /// Messages must be safe for display, never raw authentication errors or secrets.
-    /// `None, false` dismisses it. The controller owns vault access and cancellation.
-    /// Leaving Sources emits `Cancel(Sources)`; ignore stale login responses then.
-    /// Replacing media, source preview or files also clears the prompt.
-    /// Streaming discovery rows do not interrupt an account prompt.
-    pub fn set_rutracker_login(
-        &mut self,
-        message: Option<String>,
-        pending: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self.model.section != Section::Sources || (message.is_none() && !pending) {
-            self.clear_rutracker_login(cx);
-        } else {
-            self.focus_login |= self
-                .rutracker_login
-                .as_ref()
-                .is_none_or(|login| login.pending != pending);
-            if pending {
-                self.clear_rutracker_password(cx);
-            }
-            self.rutracker_login = Some(RuTrackerLogin { message, pending });
-        }
-        cx.notify();
-    }
-
-    fn clear_rutracker_password(&mut self, cx: &mut Context<Self>) {
-        if let Some(inputs) = &self.inputs {
-            inputs.rutracker_password.update(cx, |input, cx| {
-                input.set_value(String::new(), cx);
-            });
-        }
-    }
-
-    fn clear_rutracker_login(&mut self, cx: &mut Context<Self>) {
-        self.rutracker_login = None;
-        self.focus_login = false;
-        self.clear_rutracker_password(cx);
-        if let Some(inputs) = &self.inputs {
-            inputs.rutracker_username.update(cx, |input, cx| {
-                input.set_value(String::new(), cx);
-            });
-        }
-    }
-
     pub fn set_torrent_files(&mut self, rows: Vec<TorrentFileRow>, cx: &mut Context<Self>) {
-        self.clear_rutracker_login(cx);
         self.model.files = rows;
         self.model.selected_file = None;
         cx.notify();
@@ -781,6 +719,10 @@ impl KadrView {
                 }),
                 cx,
             ),
+            Command::TogglePlaybackOptions => {
+                self.detail.options_open = !self.detail.options_open;
+                cx.notify();
+            }
             Command::SetDetailResolution(value) => {
                 self.detail.preferred_resolution = value.clone();
                 cx.notify();
@@ -829,24 +771,6 @@ impl KadrView {
                 cx.notify();
             }
             Command::Emit(event) if self.accepts(event) => {
-                if matches!(
-                    event,
-                    UiEvent::ChooseSource(_)
-                        | UiEvent::WatchSource(_)
-                        | UiEvent::ChooseTorrentFile(_)
-                        | UiEvent::WatchMovie
-                        | UiEvent::WatchDetail { .. }
-                        | UiEvent::FindSources
-                        | UiEvent::SelectEpisode { .. }
-                        | UiEvent::UnlinkMedia
-                        | UiEvent::ForgetRuTracker
-                        | UiEvent::Cancel(Section::Sources)
-                        | UiEvent::Retry(Section::Sources)
-                ) && self.rutracker_login.is_some()
-                {
-                    self.clear_rutracker_login(cx);
-                    cx.notify();
-                }
                 match event {
                     UiEvent::WatchMovie | UiEvent::WatchDetail { .. } | UiEvent::FindSources => {
                         self.model.movie_watch_pending = !matches!(event, UiEvent::FindSources);
@@ -928,14 +852,6 @@ impl KadrView {
                     self.run_command(&Command::OpenSearch, cx);
                 }
                 cx.notify();
-            }
-            Command::SignInRuTracker => self.submit_rutracker_login(cx),
-            Command::DismissRuTracker => {
-                if self.rutracker_login.is_some() {
-                    self.clear_rutracker_login(cx);
-                    cx.emit(UiEvent::Cancel(Section::Sources));
-                    cx.notify();
-                }
             }
         }
     }
@@ -1119,9 +1035,7 @@ impl KadrView {
                 panel()
                     .child(eyebrow("ЛОКАЛЬНО И БЕЗ СЕРВЕРА KADR"))
                     .child(body(
-                        "Аудиодорожки и субтитры выбираются во внешнем плеере. \
-                         Встроенного видеоплеера, аккаунта kadr и облачной синхронизации нет. \
-                         Аккаунт RuTracker необязателен.",
+                        "Аудиодорожки и субтитры выбираются во внешнем плеере.",
                     ))
                     .child(body(
                         "Сворачивание не останавливает воспроизведение. \
@@ -1136,7 +1050,6 @@ impl Render for KadrView {
         if self.inputs.is_none() {
             input::init(cx);
             self.inputs = Some(screens::Inputs::new(&self.model.preferences, cx));
-            self.rutracker_focus = Some(cx.focus_handle());
         }
         // Establish the root keyboard focus once. Subsequent renders preserve
         // the user's focused control. This is GPUI state, not platform IO.
@@ -1154,7 +1067,7 @@ impl Render for KadrView {
             }
             self.search_focus = false;
         } else if !modal_active
-            && self.model.section != Section::Search
+            && (self.detail_open || self.model.section != Section::Home)
             && self.inputs.as_ref().is_some_and(|inputs| {
                 inputs
                     .search
@@ -1162,33 +1075,6 @@ impl Render for KadrView {
                     .focus_handle(cx)
                     .contains_focused(window, cx)
             })
-        {
-            window.focus(self.focus.as_ref().expect("focus initialized above"));
-        }
-        if self.focus_login && self.model.section == Section::Sources {
-            if self
-                .rutracker_login
-                .as_ref()
-                .is_some_and(|login| login.pending)
-            {
-                window.focus(
-                    self.rutracker_focus
-                        .as_ref()
-                        .expect("login focus initialized"),
-                );
-            } else if let Some(inputs) = &self.inputs {
-                cx.focus_view(&inputs.rutracker_username, window);
-            }
-            self.focus_login = false;
-        }
-        // Restore shell navigation when the focused form (including its buttons)
-        // disappears. GPUI cannot route keys to a removed focus node.
-        if !modal_active
-            && (self.model.section != Section::Sources || self.rutracker_login.is_none())
-            && self
-                .rutracker_focus
-                .as_ref()
-                .is_some_and(|focus| focus.contains_focused(window, cx))
         {
             window.focus(self.focus.as_ref().expect("focus initialized above"));
         }
@@ -1728,7 +1614,7 @@ mod shell_tests {
     }
 
     #[test]
-    fn leaving_sources_cancels_pending_search_or_login_but_keeps_completed_lookup() {
+    fn leaving_sources_cancels_pending_search_but_keeps_completed_lookup() {
         let mut view = KadrView::new();
         view.model.section = Section::Sources;
         view.model.source_discovery = Some(SourceDiscovery {
@@ -1744,20 +1630,7 @@ mod shell_tests {
             SectionState::Unavailable("Disabled".into()),
         ] {
             view.model.states[Section::Sources.index()] = state;
-            for pending in [false, true] {
-                view.rutracker_login = Some(RuTrackerLogin {
-                    message: None,
-                    pending,
-                });
-                for next in Section::ALL {
-                    assert_eq!(
-                        view.source_exit_event(next),
-                        (next != Section::Sources).then_some(UiEvent::Cancel(Section::Sources))
-                    );
-                }
-                view.rutracker_login = None;
-                assert_eq!(view.source_exit_event(Section::Home), None);
-            }
+            assert_eq!(view.source_exit_event(Section::Home), None);
         }
         view.model.source_discovery.as_mut().unwrap().pending = 1;
         assert_eq!(

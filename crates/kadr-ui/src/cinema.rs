@@ -117,7 +117,8 @@ impl KadrView {
         let progress_width = (width - 48.).clamp(1., 280.);
         div()
             .relative()
-            .min_h(px(260.))
+            .mt_4()
+            .min_h(px(240.))
             .rounded_lg()
             .border_1()
             .border_color(rgb(BORDER))
@@ -149,7 +150,14 @@ impl KadrView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
-                    .child(self.button("cinema-hero-action", "Продолжить", command, true, true, cx))
+                    .child(div().flex().child(self.button(
+                        "cinema-hero-action",
+                        "Продолжить",
+                        command,
+                        true,
+                        true,
+                        cx,
+                    )))
                     .when_some(measured_progress(row), |hero, (position, duration)| {
                         hero.child(
                             div()

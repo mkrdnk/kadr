@@ -241,9 +241,6 @@ pub enum UiEvent {
     ClearCache,
     ClearHistory,
     UnlinkMedia,
-    /// The controller remembers credentials only in the system vault, never config.
-    SignInRuTracker(RuTrackerCredentials),
-    ForgetRuTracker,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -251,19 +248,6 @@ pub struct PlaybackOptions {
     pub preferred_resolution: Option<String>,
     pub preferred_language: Option<String>,
     pub subtitles_off: bool,
-}
-
-/// Transient sign-in input; neither field is available in debug formatting.
-#[derive(Clone, PartialEq, Eq)]
-pub struct RuTrackerCredentials {
-    pub username: String,
-    pub password: String,
-}
-
-impl std::fmt::Debug for RuTrackerCredentials {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("RuTrackerCredentials([redacted])")
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -633,7 +617,7 @@ impl ShellModel {
             }
             UiEvent::SetFavorite { id, .. } => self.library.iter().any(|row| row.id == *id),
             UiEvent::UnlinkMedia => self.media.is_some() && !self.movie_watch_pending,
-            UiEvent::SetDefaultPlayer(_) | UiEvent::ForgetRuTracker => !self.movie_watch_pending,
+            UiEvent::SetDefaultPlayer(_) => !self.movie_watch_pending,
             UiEvent::Save | UiEvent::OpenIn(_) => self.source.is_some() && self.playback_active,
             UiEvent::Search(query) => !query.trim().is_empty(),
             _ => true,
@@ -775,18 +759,6 @@ mod tests {
         model.movie_watch_pending = false; // Fallback hands control to Sources.
         assert!(model.accepts(&UiEvent::FindSources));
         assert!(model.accepts(&UiEvent::PasteSource));
-    }
-
-    #[test]
-    fn rutracker_login_event_debug_redacts_both_fields() {
-        let event = UiEvent::SignInRuTracker(RuTrackerCredentials {
-            username: "example-account".into(),
-            password: "example-credential".into(),
-        });
-        assert_eq!(
-            format!("{event:?}"),
-            "SignInRuTracker(RuTrackerCredentials([redacted]))"
-        );
     }
 
     #[test]
