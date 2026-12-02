@@ -101,7 +101,8 @@ jobs:
       - name: Real mpv and VLC playback
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          cargo test --locked -p kadr-media --test players_smoke -- --ignored
+          # Each case launches the installed players under the same OS user.
+          cargo test --locked -p kadr-media --test players_smoke -- --ignored --test-threads=1
           cargo test --locked -p kadr-media --test video_smoke -- --ignored
       - name: Diagnose installed macOS VLC entry points with owned local media
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}
