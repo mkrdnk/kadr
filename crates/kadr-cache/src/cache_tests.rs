@@ -561,7 +561,7 @@ fn fixed_quota_stays_byte_exact_and_does_not_replace_physical_preflight() {
 
 #[test]
 fn sparse_piece_boundaries_charge_written_ranges_and_persist_growth() {
-    use std::os::unix::fs::FileExt;
+    use std::os::unix::fs::{FileExt, MetadataExt};
 
     let (_temp, manager) = setup(10_000);
     let block = manager.state.lock().unwrap().block_size;
@@ -583,10 +583,12 @@ fn sparse_piece_boundaries_charge_written_ranges_and_persist_growth() {
     late.write_all_at(&[8; 17], length - 17).unwrap();
     late.sync_all().unwrap();
     let usage = manager.usage().unwrap();
+    let occupied = (early.metadata().unwrap().blocks() + late.metadata().unwrap().blocks()) * 512;
     assert_eq!(usage.actual_bytes, length * 2);
-    assert_eq!(usage.occupied_bytes, block * 2);
+    assert_eq!(usage.occupied_bytes, occupied);
+    assert!((1..=block * 2).contains(&occupied));
     assert_eq!(usage.reserved_bytes, 30);
-    assert_eq!(usage.outstanding_bytes, 0);
+    assert_eq!(usage.outstanding_bytes, 2 * block - occupied);
     assert_eq!(
         manager.check_files("series", &[prefix.clone(), suffix]),
         Ok(())
@@ -599,7 +601,10 @@ fn sparse_piece_boundaries_charge_written_ranges_and_persist_growth() {
         .grow(&[file("payload/next", length, block..block + 1536)])
         .unwrap();
     assert_eq!(manager.usage().unwrap().reserved_bytes, 1576);
-    assert_eq!(manager.usage().unwrap().outstanding_bytes, block);
+    assert_eq!(
+        manager.usage().unwrap().outstanding_bytes,
+        3 * block - occupied
+    );
     manager.clear_inactive().unwrap();
     assert!(payload.exists());
     let root = manager.path.clone();
@@ -698,16 +703,17 @@ fn legacy_partial_payload_is_reconciled_without_truncating_or_evicting_it() {
 fn simultaneous_growth_cannot_overcommit_the_same_free_space() {
     let (_temp, manager) = setup(30_000);
     let block = manager.state.lock().unwrap().block_size;
+    let length = 2 * block;
     let a = manager
-        .reserve_files("a", &[file("a", 9000, 0..1)])
+        .reserve_files("a", &[file("a", length, 0..1)])
         .unwrap();
     let b = manager
-        .reserve_files("b", &[file("b", 9000, 0..1)])
+        .reserve_files("b", &[file("b", length, 0..1)])
         .unwrap();
     override_free(&manager, 3 * block);
     let results = std::thread::scope(|scope| {
-        let first = scope.spawn(|| a.grow(&[file("a", 9000, block..block + 1)]));
-        let second = scope.spawn(|| b.grow(&[file("b", 9000, block..block + 1)]));
+        let first = scope.spawn(|| a.grow(&[file("a", length, block..block + 1)]));
+        let second = scope.spawn(|| b.grow(&[file("b", length, block..block + 1)]));
         [first.join().unwrap(), second.join().unwrap()]
     });
     assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);

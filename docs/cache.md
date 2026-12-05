@@ -116,8 +116,10 @@ Fixed admission charges the union of logical reserved ranges and any retained
 legacy allocation outside them. Auto admission retains a **10 GiB** free-space
 margin on the cache volume after all outstanding reservations. Fixed admission
 checks actual free space too. Disk accounting rounds and merges ranges at the
-filesystem block size. Allocation credit is capped per file before subtracting
-it from outstanding demand. Sparse logical length gives no disk credit.
+filesystem block size, with a minimum of one VM page on macOS to account for
+page-sized allocations on sparse writes. Allocation credit is capped per file
+before subtracting it from outstanding demand. Sparse logical length gives no
+disk credit.
 `actual_bytes` records logical file lengths, `occupied_bytes` measures physical
 allocation, and `available_bytes` reports available space on the volume.
 `limit_bytes` is the fixed quota, or `u64::MAX` internally in Auto. The settings

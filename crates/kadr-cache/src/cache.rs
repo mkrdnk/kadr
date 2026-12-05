@@ -518,6 +518,11 @@ impl CacheManager {
             return Err(Error::UnsafePath);
         }
         let stats = rustix::fs::fstatvfs(&dir).map_err(|error| io_error(error.into()))?;
+        let block_size = stats.f_frsize.max(512);
+        // APFS can back a sparse write with a whole VM page even when
+        // statvfs reports a smaller filesystem block.
+        #[cfg(target_os = "macos")]
+        let block_size = block_size.max(rustix::param::page_size() as u64);
         let mut state = State {
             root: dir,
             data,
@@ -526,7 +531,7 @@ impl CacheManager {
             active: BTreeMap::new(),
             policy,
             device,
-            block_size: stats.f_frsize.max(512),
+            block_size,
             failed: false,
             #[cfg(test)]
             free_override: None,
