@@ -753,7 +753,8 @@ impl Worker {
                         || tracker::SelectionRequest::new(id),
                         |magnet| tracker::SelectionRequest::with_magnet(id, magnet.clone()),
                     );
-                self.select_tracker(request, cancel).await
+                self.select_tracker(request.with_indexed_seeds(source.seeds), cancel)
+                    .await
             }
             Locator::Magnet(_)
                 if matches!(
@@ -764,11 +765,17 @@ impl Worker {
                 self.select_popcorn(&source, cancel).await
             }
             Locator::Http(uri) | Locator::Magnet(uri) => match ManualSource::parse_link(&uri) {
-                Ok(source) => self.select_source(source, None, None, cancel).await,
+                Ok(manual) => {
+                    self.select_source(manual, None, None, source.seeds, cancel)
+                        .await
+                }
                 Err(_) => self.source_error(Level::Error, "Некорректный URI источника."),
             },
             Locator::TorrentFile(path) => match ManualSource::torrent_file(path) {
-                Ok(source) => self.select_source(source, None, None, cancel).await,
+                Ok(manual) => {
+                    self.select_source(manual, None, None, source.seeds, cancel)
+                        .await
+                }
                 Err(_) => self.source_error(Level::Error, "Некорректный путь к файлу торрента."),
             },
             Locator::TorrentUrl(url) => self.select_torznab(source, &url, cancel).await,

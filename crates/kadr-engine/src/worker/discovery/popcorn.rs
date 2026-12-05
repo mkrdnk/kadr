@@ -152,6 +152,7 @@ impl Worker {
                 self.finish_selection(Selection {
                     origin,
                     file_id,
+                    indexed_seeds: offer.seeds,
                     title: format!("{} · BitTorrent", index.name()),
                     filename: "video.mp4".into(),
                     target: None,

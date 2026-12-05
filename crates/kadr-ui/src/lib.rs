@@ -278,7 +278,54 @@ impl KadrView {
     /// Keeps duplicate Play and source replacement disabled until stopped.
     pub fn set_playback_active(&mut self, active: bool, cx: &mut Context<Self>) {
         self.model.playback_active = active;
+        if !active {
+            self.model.session_stopping = false;
+        }
         cx.notify();
+    }
+
+    pub fn begin_session_preparation(
+        &mut self,
+        message: &str,
+        release: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let torrent = if let Some(index) = release {
+            self.model
+                .sources
+                .iter()
+                .find(|row| row.index == index && row.kind.is_torrent())
+                .map(|row| TorrentTransferView {
+                    indexed_seeds: row.seeds,
+                    ..TorrentTransferView::default()
+                })
+        } else {
+            self.model
+                .source
+                .as_ref()
+                .filter(|source| source.kind.is_torrent())
+                .map(|_| TorrentTransferView::default())
+        };
+        self.set_transfer(
+            Some(TransferView {
+                stage: message.into(),
+                viewing: true,
+                torrent,
+                ..TransferView::default()
+            }),
+            cx,
+        );
+        self.set_preparing(true, cx);
+        self.close_source_after_launch(cx);
+    }
+
+    pub fn set_session_stopping(&mut self, cx: &mut Context<Self>) {
+        self.model.session_stopping = true;
+        cx.notify();
+    }
+
+    pub fn is_session_stopping(&self) -> bool {
+        self.model.session_stopping
     }
 
     pub fn set_preparing(&mut self, preparing: bool, cx: &mut Context<Self>) {
@@ -378,7 +425,7 @@ impl KadrView {
     }
 
     fn source_exit_event(&self, next: Section) -> Option<UiEvent> {
-        if next == self.model.section {
+        if next == self.model.section || self.model.preparing || self.model.playback_active {
             None
         } else if self.model.movie_watch_pending
             || (next != Section::Sources && self.source_work_active())
@@ -407,6 +454,9 @@ impl KadrView {
     }
 
     fn cancel_detail_sources(&mut self, cx: &mut Context<Self>) {
+        if self.model.preparing || self.model.playback_active {
+            return;
+        }
         if self.source_work_active() || self.model.discovering() {
             self.model.movie_watch_pending = false;
             cx.emit(UiEvent::Cancel(Section::Sources));
@@ -442,7 +492,7 @@ impl KadrView {
         cx.notify();
     }
 
-    pub fn close_source_after_launch(&mut self, cx: &mut Context<Self>) {
+    fn close_source_after_launch(&mut self, cx: &mut Context<Self>) {
         if self.model.section == Section::Sources
             && let Some(section) = self.modal_from.take()
         {
@@ -713,9 +763,6 @@ impl KadrView {
             }
             Command::ToggleSidebar => {
                 cx.emit(UiEvent::SetSidebarCollapsed(!self.sidebar_collapsed))
-            }
-            Command::CloseOverlay if self.model.preparing => {
-                self.run_command(&Command::Emit(UiEvent::Stop), cx);
             }
             Command::CloseOverlay => {
                 self.record_navigation();
@@ -1133,7 +1180,7 @@ impl Render for KadrView {
             self.focus = Some(focus);
         }
         self.sync_source_dialog();
-        let modal_active = self.model.preparing || self.modal_from.is_some();
+        let modal_active = self.modal_from.is_some();
         self.modal_focus.update(modal_active, window, cx);
         if self.search_focus && self.model.section == Section::Search {
             if let Some(inputs) = &self.inputs {
@@ -1179,7 +1226,13 @@ impl Render for KadrView {
             StatusLevel::Error => ERROR,
         };
 
-        let overlay = self.overlay(width, f32::from(viewport.height), cx);
+        let session_visible = self.model.session_visible();
+        let clearance = if session_visible {
+            dialogs::SESSION_CLEARANCE
+        } else {
+            0.
+        };
+        let overlay = self.overlay(width, f32::from(viewport.height), clearance, cx);
         div()
             .id("kadr-shell")
             .track_focus(self.focus.as_ref().expect("focus initialized above"))
@@ -1187,7 +1240,7 @@ impl Render for KadrView {
             .tab_stop(false)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
-                if key == "tab" && (this.model.preparing || this.modal_from.is_some()) {
+                if key == "tab" && this.modal_from.is_some() {
                     this.modal_focus
                         .cycle(event.keystroke.modifiers.shift, window, cx);
                 } else if !this.model.preparing
@@ -1196,16 +1249,13 @@ impl Render for KadrView {
                     && !event.is_held
                 {
                     this.run_command(&Command::OpenSource, cx);
-                } else if !this.model.preparing
-                    && key == "k"
-                    && event.keystroke.modifiers.secondary()
-                {
+                } else if key == "k" && event.keystroke.modifiers.secondary() {
                     this.run_command(&Command::OpenSearch, cx);
-                } else if key == "escape" && this.model.preparing {
-                    this.run_command(&Command::Emit(UiEvent::Stop), cx);
                 } else if key == "escape" && this.modal_from.is_some() {
                     this.run_command(&Command::CloseOverlay, cx);
-                } else if this.model.section == Section::Search && !this.model.preparing {
+                } else if key == "escape" && this.model.preparing {
+                    this.run_command(&Command::Emit(UiEvent::Stop), cx);
+                } else if this.model.section == Section::Search {
                     match key {
                         "up" | "down" => this.move_search_cursor(key == "down", cx),
                         "enter" if !event.is_held => this.run_search(true, cx),
@@ -1280,9 +1330,16 @@ impl Render for KadrView {
                                     )
                                 },
                             ),
-                    ),
+                    )
+                    .when(session_visible, |layout| layout.pb(px(clearance))),
             )
+            .when(session_visible, |root| {
+                root.child(div().absolute().inset_0().bg(gpui::rgba(0x08080a18)))
+            })
             .when_some(overlay, |root, layer| root.child(layer))
+            .when(session_visible, |root| {
+                root.child(self.session_bar(width, cx))
+            })
     }
 }
 
@@ -1375,6 +1432,63 @@ fn browser_warning() -> Div {
 #[cfg(test)]
 mod shell_tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn preparing_session_releases_the_picker_and_keeps_navigation_and_stop_available() {
+        gpui::Application::headless().run(|cx| {
+            let view = cx.new(|_| KadrView::new());
+            let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let _subscription = cx.subscribe(&view, {
+                let events = events.clone();
+                move |_, event, _| events.borrow_mut().push(event.clone())
+            });
+            view.update(cx, |view, cx| {
+                view.show_source_overlay(cx);
+                view.set_sources(vec![source(7, Some("1080p"), Some(17))], cx);
+                view.set_playback_active(true, cx);
+                view.begin_session_preparation("Подготовка видео…", Some(7), cx);
+                view.set_section_state(
+                    Section::Sources,
+                    SectionState::Loading("Метаданные".into()),
+                    cx,
+                );
+                assert!(view.modal_from.is_none());
+                assert!(view.model.session_visible());
+                assert_eq!(
+                    view.model
+                        .transfer
+                        .as_ref()
+                        .unwrap()
+                        .torrent
+                        .as_ref()
+                        .unwrap()
+                        .indexed_seeds,
+                    Some(17)
+                );
+                view.show_section(Section::Movies, cx);
+                view.run_command(&Command::OpenSearch, cx);
+                view.set_section_state(Section::Search, SectionState::Loading("Поиск".into()), cx);
+                view.run_command(&Command::CloseOverlay, cx);
+                assert_eq!(view.page(), Section::Movies);
+                assert!(view.model.session_visible());
+                view.run_command(&Command::Emit(UiEvent::Stop), cx);
+                view.set_session_stopping(cx);
+                view.run_command(&Command::Emit(UiEvent::Stop), cx);
+
+                view.set_preparing(false, cx);
+                view.set_playback_active(false, cx);
+                assert!(!view.model.session_visible());
+                assert!(!view.model.accepts(&UiEvent::Stop));
+            });
+            assert_eq!(
+                events.borrow().as_slice(),
+                [UiEvent::Cancel(Section::Search), UiEvent::Stop]
+            );
+            cx.spawn(async |cx| cx.update(|cx| cx.quit()).unwrap())
+                .detach();
+        });
+    }
 
     #[test]
     fn cards_from_catalog_pages_can_open_without_home_shelves_or_search_results() {

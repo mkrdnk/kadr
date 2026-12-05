@@ -22,7 +22,6 @@ pub struct Desktop {
     closed: bool,
     active: bool,
     playable: bool,
-    awaiting_launch_status: bool,
     /// Last backend-confirmed settings. The view only displays acknowledged values.
     settings: Option<Settings>,
     /// Preserve consecutive edits while persistence acknowledgments are in flight.
@@ -41,13 +40,30 @@ pub struct Desktop {
     catalog_requests: [Option<kadr_ui::CatalogRequest>; 2],
     genre_requested: [bool; 2],
     pending_discovery: Option<u64>,
-    resume_library: Option<u64>,
+    resuming_library: bool,
     source_input_invalid: bool,
 }
 
 impl Desktop {
     fn playback_available(&self) -> bool {
         self.ready && !self.closed && self.playable
+    }
+
+    fn set_playback_active(
+        &mut self,
+        active: bool,
+        view: &mut KadrView,
+        cx: &mut Context<KadrView>,
+    ) {
+        self.active = active;
+        view.set_preparing(false, cx);
+        view.set_playback_active(active, cx);
+        view.set_playback_available(self.playback_available(), cx);
+        if active {
+            self.movie_choice = MovieChoice::Explicit;
+        } else {
+            view.set_transfer(None, cx);
+        }
     }
 
     fn dispatch(
@@ -91,7 +107,7 @@ impl Desktop {
         self.sources.clear();
         self.movie_choice = MovieChoice::None;
         view.set_movie_watch_pending(false, cx);
-        self.resume_library = None;
+        self.resuming_library = false;
         self.library_intent = None;
         self.playable = false;
         self.source_input_invalid = false;
@@ -181,7 +197,10 @@ impl Desktop {
         cx: &mut Context<KadrView>,
     ) -> bool {
         self.source_requests.begin();
-        self.awaiting_launch_status = false;
+        let release = match &command {
+            Command::WatchSource { index, .. } => Some(*index),
+            _ => None,
+        };
         // Stop must work during metadata resolution and process launch, not just
         // after PlaybackActive(true) eventually arrives from the worker.
         self.active = true;
@@ -191,7 +210,7 @@ impl Desktop {
             view.set_playback_active(false, cx);
             return false;
         }
-        view.set_preparing(true, cx);
+        view.begin_session_preparation("Подготовка видео…", release, cx);
         view.set_status(UiStatus::info("Подготавливаем видео…"), cx);
         true
     }
@@ -232,7 +251,6 @@ pub fn attach(
         closed: false,
         active: false,
         playable: false,
-        awaiting_launch_status: false,
         settings: None,
         requested_settings: None,
         source_requests: SourceRequests::default(),
@@ -249,7 +267,7 @@ pub fn attach(
         catalog_requests: std::array::from_fn(|_| None),
         genre_requested: [false; 2],
         pending_discovery: None,
-        resume_library: None,
+        resuming_library: false,
         source_input_invalid: false,
     }));
     let state = desktop.clone();
@@ -325,10 +343,10 @@ pub fn attach(
                         return;
                     }
                     state.invalidate_source(view, cx);
-                    let command = if matches!(event, UiEvent::OpenMedia(_)) {
-                        Command::OpenMedia(id.clone())
-                    } else {
-                        Command::OpenDesktopLibrary(id.clone())
+                    let command = match event {
+                        UiEvent::OpenMedia(_) => Command::OpenMedia(id.clone()),
+                        UiEvent::ResumeLibrary(_) => Command::PrepareLibraryPlayback(id.clone()),
+                        _ => Command::OpenDesktopLibrary(id.clone()),
                     };
                     if state.dispatch(command, view, cx) {
                         let opening_library =
@@ -347,10 +365,13 @@ pub fn attach(
                             state.watch_resume = true;
                             state.sources.prepare();
                             state.library_intent = Some(view.navigation_revision());
-                            state.resume_library = matches!(event, UiEvent::ResumeLibrary(_))
-                                .then(|| view.navigation_revision());
-                            if state.resume_library.is_some() {
-                                view.set_preparing(true, cx);
+                            state.resuming_library = matches!(event, UiEvent::ResumeLibrary(_));
+                            if state.resuming_library {
+                                view.begin_session_preparation(
+                                    "Открываем сохранённый источник…",
+                                    None,
+                                    cx,
+                                );
                                 view.set_status(
                                     UiStatus::info("Открываем сохранённый источник…"),
                                     cx,
@@ -412,9 +433,7 @@ pub fn attach(
                             cx,
                         )
                     {
-                        state.movie_choice = MovieChoice::Launching {
-                            navigation: view.navigation_revision(),
-                        };
+                        state.movie_choice = MovieChoice::Launching;
                         view.set_source_preview(None, cx);
                         view.set_torrent_files(Vec::new(), cx);
                         state.show_source_preparation(
@@ -509,13 +528,41 @@ pub fn attach(
                     }
                 }
                 UiEvent::Stop => {
-                    state.resume_library = None;
+                    if view.is_session_stopping() {
+                        return;
+                    }
+                    state.resuming_library = false;
+                    state.library_intent = None;
                     state.source_requests.begin();
+                    if view.is_preparing() {
+                        state.sources.preparing = false;
+                        state.movie_choice = if state.playable {
+                            MovieChoice::Explicit
+                        } else {
+                            MovieChoice::None
+                        };
+                        view.set_section_state(
+                            Section::Sources,
+                            SectionState::Empty("Выберите источник.".into()),
+                            cx,
+                        );
+                    }
                     if state.dispatch(Command::Stop, view, cx) {
+                        view.set_session_stopping(cx);
                         view.set_status(UiStatus::info("Остановка сессии…"), cx);
+                    } else if !state.active {
+                        state.set_playback_active(false, view, cx);
                     }
                 }
                 UiEvent::Cancel(section) => {
+                    if *section == Section::Search {
+                        state.requested_media = None;
+                        state.dispatch(Command::CancelSearch, view, cx);
+                        return;
+                    }
+                    if state.active || view.is_preparing() {
+                        return;
+                    }
                     state.source_requests.begin();
                     state.requested_media = None;
                     state.library_intent = None;
@@ -526,7 +573,6 @@ pub fn attach(
                         state.invalidate_source(view, cx);
                     }
                     let command = match section {
-                        Section::Sources if view.is_preparing() => Command::Stop,
                         Section::Sources => Command::CancelSources,
                         _ => Command::Cancel,
                     };
@@ -774,9 +820,6 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
         }
         Event::SourcePreferences(_) => {}
         Event::Status(level, message) => {
-            if std::mem::take(&mut state.awaiting_launch_status) && matches!(level, Level::Error) {
-                view.set_playback_error(message.clone(), cx);
-            }
             view.set_status(
                 match level {
                     Level::Info => UiStatus::info(message),
@@ -793,25 +836,20 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             view.set_sidebar_collapsed(collapsed, cx);
         }
         Event::PlaybackActive(active) => {
-            // A failed launch of a prepared source reports an error status after
-            // releasing playback. Metadata failures have their own SourcesState.
-            state.awaiting_launch_status =
-                !active && state.active && state.playable && view.is_preparing();
-            state.active = active;
-            view.set_preparing(false, cx);
-            view.set_playback_active(active, cx);
-            view.set_playback_available(state.playback_available(), cx);
-            if active {
-                view.close_source_after_launch(cx);
+            if !view.is_session_stopping() {
+                state.set_playback_active(active, view, cx);
             }
         }
+        Event::PlaybackStopped => state.set_playback_active(false, view, cx),
+        Event::PlaybackFailed(_) if view.is_session_stopping() => {}
+        Event::PlaybackFailed(message) => {
+            state.movie_choice = MovieChoice::Explicit;
+            view.set_playback_error(message, cx);
+            view.show_source_overlay(cx);
+        }
         Event::MovieWatchNeedsInput(stamp) => {
-            if stamp.is_current()
-                && state.movie_choice
-                    == (MovieChoice::Launching {
-                        navigation: view.navigation_revision(),
-                    })
-            {
+            if stamp.is_current() && state.movie_choice.is_watching_release() {
+                state.movie_choice = MovieChoice::Explicit;
                 view.show_source_overlay(cx);
             }
         }
@@ -1028,13 +1066,10 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 );
             }
             AsyncState::Error(message) => {
-                if state.resume_library.take() == Some(view.navigation_revision()) {
+                if std::mem::take(&mut state.resuming_library) {
                     view.set_preparing(false, cx);
+                    view.set_transfer(None, cx);
                     view.show_source_overlay(cx);
-                    if state.media_id.is_some() {
-                        state.discover(false, view, cx);
-                        return;
-                    }
                 }
                 state.show_source_preparation(SectionState::Error(message), view, cx);
             }
@@ -1065,8 +1100,16 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 },
                 cx,
             );
-            if playable && state.resume_library.take() == Some(view.navigation_revision()) {
-                state.launch(Command::Play { resume: true }, view, cx);
+            if state.resuming_library && !playable && kind.is_some() {
+                view.begin_session_preparation("Подготовка сохранённого источника…", None, cx);
+            }
+            if playable
+                && std::mem::take(&mut state.resuming_library)
+                && !state.start_player(Command::Play { resume: true }, view, cx)
+            {
+                view.set_preparing(false, cx);
+                view.set_transfer(None, cx);
+                view.show_source_overlay(cx);
             }
             view.set_playback_available(state.playback_available(), cx);
             view.set_section_state(
@@ -1105,21 +1148,31 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             );
         }
         Event::LibraryOpened { source_available } => {
-            // Preserve the legacy detail-only path for a card without a source.
-            // A delayed reply cannot reopen Sources after navigation/dismissal.
-            if state.library_intent.take() == Some(view.navigation_revision()) {
+            let library_intent = state.library_intent.take();
+            if state.resuming_library {
+                if source_available {
+                    state.movie_choice = MovieChoice::Explicit;
+                } else {
+                    state.resuming_library = false;
+                    view.set_preparing(false, cx);
+                    view.set_transfer(None, cx);
+                    view.show_source_overlay(cx);
+                    state.discover(false, view, cx);
+                }
+            } else if library_intent == Some(view.navigation_revision()) {
                 if source_available {
                     state.movie_choice = MovieChoice::Explicit;
                 }
-                if !source_available
-                    && state.resume_library.take() == Some(view.navigation_revision())
-                {
-                    view.set_preparing(false, cx);
-                    view.show_source_overlay(cx);
-                    state.discover(false, view, cx);
-                } else if state.media_id.is_none() {
+                if state.media_id.is_none() {
                     view.show_source_overlay(cx);
                 }
+            }
+        }
+        Event::LibraryPreparationFinished(stamp) => {
+            if stamp.is_current() && std::mem::take(&mut state.resuming_library) {
+                view.set_preparing(false, cx);
+                view.set_transfer(None, cx);
+                view.show_source_overlay(cx);
             }
         }
         Event::Transfer(transfer) => {

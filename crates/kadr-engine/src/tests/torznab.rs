@@ -87,7 +87,7 @@ impl TorznabOrigin {
                         String::new()
                     } else {
                         format!(
-                            "<item><title>Fixture 2020 1080p</title><guid>fixture</guid><t:attr name='category' value='2000'/><t:attr name='infohash' value='{hash}'/><enclosure type='application/x-bittorrent' url='{origin}/download?id=1&amp;apikey={PRIVATE_MARKER}'/></item>"
+                            "<item><title>Fixture 2020 1080p</title><guid>fixture</guid><t:attr name='category' value='2000'/><t:attr name='infohash' value='{hash}'/><t:attr name='seeders' value='27'/><enclosure type='application/x-bittorrent' url='{origin}/download?id=1&amp;apikey={PRIVATE_MARKER}'/></item>"
                         )
                     };
                     format!("<rss version='2.0' xmlns:t='http://torznab.com/schemas/2015/feed'><channel><title>Fixture</title><link>{origin}/</link><description>Owned fixture</description>{item}</channel></rss>").into_bytes()
@@ -219,6 +219,7 @@ pub(super) fn play_owned_torrent() {
     app.command(Command::FindSources);
     let rows = finished(&mut app, 1, 0);
     assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].seeds, Some(27));
     assert_eq!(origin.downloads.load(Ordering::Relaxed), 0);
     assert!(
         origin
@@ -228,13 +229,25 @@ pub(super) fn play_owned_torrent() {
             .iter()
             .all(|request| request.contains("/api/?"))
     );
-    app.command(Command::ChooseSource(rows[0].index));
-    app.selected();
-    assert_eq!(origin.downloads.load(Ordering::Relaxed), 1);
-    app.command(Command::Play { resume: false });
+    app.command(Command::WatchSource {
+        index: rows[0].index,
+        preferences: PlaybackPreferences::default(),
+        resume: false,
+    });
     app.wait("mpv launched for Torznab release", |event| {
         matches!(event, Event::PlaybackActive(true))
     });
+    assert_eq!(origin.downloads.load(Ordering::Relaxed), 1);
+    app.wait(
+        "transfer carries the index count separately from live peers",
+        |event| {
+            matches!(event, Event::Transfer(Some(transfer)) if transfer.viewing
+            && transfer.torrent.as_ref().is_some_and(|torrent| {
+                torrent.indexed_seeds == Some(27)
+                    && torrent.peers.is_none_or(|peers| peers <= 1)
+            }))
+        },
+    );
     assert_eq!(measured(&db, &target, 1.0).origin, ProgressOrigin::Mpv);
     app.stopped();
     app.finish();

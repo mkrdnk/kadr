@@ -577,57 +577,44 @@ impl KadrView {
                                     ),
                             ),
                     )
-                    .child(
-                        column()
-                            .gap_2()
-                            .child(div().text_xs().text_color(rgb(MUTED)).child(progress))
-                            .when_some(
-                                measured_fraction(transfer.done, transfer.total),
-                                |content, fraction| content.child(progress_track(fraction)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_5()
-                            .child(source_metric(
-                                "Загрузка",
-                                &transfer
-                                    .download_bps
-                                    .map(|n| format!("{}/с", bytes(n)))
-                                    .unwrap_or_else(|| "Неизвестно".into()),
-                            ))
-                            .child(source_metric(
-                                "Отдача",
-                                &transfer
-                                    .upload_bps
-                                    .map(|n| format!("{}/с", bytes(n)))
-                                    .unwrap_or_else(|| "Неизвестно".into()),
-                            ))
-                            .child(source_metric(
-                                "Пиры",
-                                &transfer
-                                    .peers
-                                    .map(|n| n.to_string())
-                                    .unwrap_or_else(|| "Неизвестно".into()),
-                            )),
-                    )
-                    .child(
-                        column()
-                            .gap_2()
-                            .pt_4()
-                            .border_t_1()
-                            .border_color(rgb(BORDER))
-                            .child(body(format!(
-                                "Проверенные данные выбранного файла: {}",
-                                transfer
-                                    .buffered
-                                    .map(bytes)
-                                    .unwrap_or_else(|| "неизвестно".into())
-                            )))
-                            .child(body(format!("Сохранение: {}", transfer.saving))),
-                    ),
+                    .when_some(transfer.torrent.as_ref(), |panel, torrent| {
+                        let remaining = transfer.remaining().map_or_else(|| "—".into(), bytes);
+                        panel
+                            .child(
+                                column()
+                                    .gap_2()
+                                    .child(body(format!("{progress} · Осталось: {remaining}")))
+                                    .when_some(
+                                        measured_fraction(transfer.done, transfer.total),
+                                        |content, fraction| content.child(progress_track(fraction)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_5()
+                                    .child(source_metric(
+                                        "Сиды по индексу",
+                                        &metric(torrent.indexed_seeds),
+                                    ))
+                                    .child(source_metric(
+                                        "Подключённые пиры",
+                                        &metric(torrent.peers),
+                                    ))
+                                    .child(source_metric(
+                                        "Загрузка",
+                                        &rate_metric(torrent.download_bps),
+                                    ))
+                                    .child(source_metric(
+                                        "Отдача",
+                                        &rate_metric(torrent.upload_bps),
+                                    )),
+                            )
+                    })
+                    .when(!transfer.saving.is_empty(), |panel| {
+                        panel.child(body(transfer.saving.clone()))
+                    }),
             );
         }
         if self.show_state(Section::Transfers, self.model.transfer.is_some()) {
@@ -743,6 +730,14 @@ fn field(label: &'static str, input: Entity<TextInput>) -> Div {
         .child(input)
 }
 
+pub(super) fn metric(value: Option<impl ToString>) -> String {
+    value.map_or_else(|| "—".into(), |value| value.to_string())
+}
+
+pub(super) fn rate_metric(bps: Option<u64>) -> String {
+    bps.map_or_else(|| "—".into(), |bps| format!("{}/с", bytes(bps)))
+}
+
 fn source_metric(label: &'static str, value: &str) -> Div {
     column().gap_1().min_w(px(100.)).child(body(label)).child(
         div()
@@ -771,7 +766,7 @@ fn progress_track(fraction: f32) -> Div {
         .child(div().h_full().w(gpui::relative(fraction)).bg(rgb(ACCENT)))
 }
 
-fn bytes(value: u64) -> String {
+pub(super) fn bytes(value: u64) -> String {
     for (scale, suffix) in [(1_u64 << 30, "ГиБ"), (1 << 20, "МиБ"), (1 << 10, "КиБ")] {
         if value >= scale {
             return format!("{:.1} {suffix}", value as f64 / scale as f64);

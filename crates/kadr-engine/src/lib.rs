@@ -82,13 +82,22 @@ pub struct FileChoice {
 
 pub struct TransferStatus {
     pub stage: String,
-    pub download_bps: Option<u64>,
-    pub upload_bps: Option<u64>,
-    pub peers: Option<usize>,
+    /// False when playback has exited but an explicit save still needs the stream.
+    pub viewing: bool,
+    pub torrent: Option<TorrentTransferStatus>,
+    /// Verified bytes and size of the selected video file.
     pub done: Option<u64>,
     pub total: Option<u64>,
     pub buffered: Option<u64>,
     pub saving: String,
+}
+
+pub struct TorrentTransferStatus {
+    /// Reported by the discovery provider when the release was selected.
+    pub indexed_seeds: Option<u32>,
+    pub download_bps: Option<u64>,
+    pub upload_bps: Option<u64>,
+    pub peers: Option<usize>,
 }
 
 pub enum Event {
@@ -104,6 +113,8 @@ pub enum Event {
     SidebarCollapsed(bool),
     Status(Level, String),
     PlaybackActive(bool),
+    PlaybackFailed(String),
+    PlaybackStopped,
     /// A requested release needs a file choice, login, or another source.
     MovieWatchNeedsInput(DiscoveryStamp),
     BrowseState(AsyncState<BrowseCatalog>),
@@ -155,6 +166,7 @@ pub enum Event {
     LibraryOpened {
         source_available: bool,
     },
+    LibraryPreparationFinished(DiscoveryStamp),
     Transfer(Option<TransferStatus>),
     CacheUsage(CacheUsage),
 }
@@ -175,6 +187,7 @@ pub enum Command {
     },
     CatalogGenres(catalog::MediaKind),
     Search(String),
+    CancelSearch,
     /// Supply a local Trakt card to command-boundary tests without API credentials.
     #[cfg(test)]
     OpenFixtureMovie(Box<kadr_core::catalog::Media>),
@@ -233,6 +246,7 @@ pub enum Command {
     },
     OpenLibrary(String),
     OpenDesktopLibrary(String),
+    PrepareLibraryPlayback(String),
     UpdateSettings(Settings),
     SetSidebarCollapsed(bool),
     SetSourcePreferences(SourcePreferences),
@@ -411,6 +425,10 @@ impl Engine {
                 self.catalog_stop = self.shutdown.child_token();
                 self.catalog_stop.clone()
             }
+            Command::CancelSearch => {
+                self.catalog_stop.cancel();
+                self.shutdown.child_token()
+            }
             Command::SelectSource(_)
             | Command::ImportSource { .. }
             | Command::ChooseSource(_)
@@ -428,7 +446,12 @@ impl Engine {
             | Command::PlayWithPreferences { .. }
             | Command::WatchRelease(_)
             | Command::WatchRecommended { .. }
-            | Command::WatchSource { .. } => {
+            | Command::WatchSource { .. }
+            | Command::PrepareLibraryPlayback(_) => {
+                if matches!(&command, Command::PrepareLibraryPlayback(_)) {
+                    self.catalog_stop.cancel();
+                    self.source_stop.cancel();
+                }
                 self.playback_stop.cancel();
                 self.playback_stop = self.shutdown.child_token();
                 self.playback_stop.clone()

@@ -99,6 +99,10 @@ pub enum SourceKind {
 }
 
 impl SourceKind {
+    pub fn is_torrent(self) -> bool {
+        matches!(self, Self::Magnet | Self::TorrentFile)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Http => "HTTP(S)",
@@ -382,16 +386,32 @@ impl LibraryRow {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TransferView {
     pub stage: String,
-    pub download_bps: Option<u64>,
-    pub upload_bps: Option<u64>,
-    pub peers: Option<usize>,
+    pub viewing: bool,
+    pub torrent: Option<TorrentTransferView>,
     pub done: Option<u64>,
     pub total: Option<u64>,
     pub buffered: Option<u64>,
     pub saving: String,
+}
+
+impl TransferView {
+    pub fn remaining(&self) -> Option<u64> {
+        self.torrent.as_ref()?;
+        self.total
+            .zip(self.done)
+            .map(|(total, done)| total.saturating_sub(done))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TorrentTransferView {
+    pub indexed_seeds: Option<u32>,
+    pub download_bps: Option<u64>,
+    pub upload_bps: Option<u64>,
+    pub peers: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -456,6 +476,7 @@ pub(crate) struct ShellModel {
     pub playback_available: bool,
     pub playback_active: bool,
     pub preparing: bool,
+    pub session_stopping: bool,
     pub status: UiStatus,
     pub preferences_status: String,
     pub results: Vec<MediaCard>,
@@ -501,6 +522,7 @@ impl Default for ShellModel {
             playback_available: false,
             playback_active: false,
             preparing: false,
+            session_stopping: false,
             status: UiStatus::info("Откройте источник или найдите фильм в каталоге."),
             preferences_status: "Изменения применяются после сохранения.".into(),
             results: Vec::new(),
@@ -541,8 +563,18 @@ impl ShellModel {
         self.source_discovery_starting || self.source_discovery.is_some()
     }
 
+    pub(super) fn session_visible(&self) -> bool {
+        self.preparing
+            || (self.playback_active
+                && self
+                    .transfer
+                    .as_ref()
+                    .is_none_or(|transfer| transfer.viewing))
+    }
+
     pub(super) fn can_open_media(&self, id: &str, in_catalog: impl FnOnce() -> bool) -> bool {
         !self.playback_active
+            && !self.preparing
             && (self
                 .results
                 .iter()
@@ -557,7 +589,7 @@ impl ShellModel {
     pub fn accepts(&self, event: &UiEvent) -> bool {
         match event {
             UiEvent::Play | UiEvent::PlayFromStart => self.can_play(),
-            UiEvent::Stop => self.playback_active || self.preparing,
+            UiEvent::Stop => (self.playback_active || self.preparing) && !self.session_stopping,
             UiEvent::PasteSource | UiEvent::OpenTorrent | UiEvent::ImportSource { .. } => {
                 !self.playback_active
                     && !self.preparing
@@ -585,10 +617,14 @@ impl ShellModel {
             UiEvent::ChooseTorrentFile(index) => {
                 self.files.iter().any(|row| row.index == *index)
                     && !self.playback_active
+                    && !self.preparing
                     && !self.movie_watch_pending
             }
             UiEvent::AssignEpisode { .. } => {
-                self.selected_file.is_some() && !self.movie_watch_pending
+                self.selected_file.is_some()
+                    && !self.playback_active
+                    && !self.preparing
+                    && !self.movie_watch_pending
             }
             UiEvent::WatchMovie => {
                 self.media
@@ -605,6 +641,7 @@ impl ShellModel {
             UiEvent::ToggleFavorite => self.media.is_some(),
             UiEvent::SelectEpisode { season, number } => {
                 !self.playback_active
+                    && !self.preparing
                     && self.media.as_ref().is_some_and(|media| {
                         media
                             .episodes
@@ -615,12 +652,24 @@ impl ShellModel {
             UiEvent::OpenMedia(id) => self.can_open_media(id, || false),
             UiEvent::Browse => !matches!(self.browse_state, SectionState::Loading(_)),
             UiEvent::OpenLibrary(id) | UiEvent::ResumeLibrary(id) => {
-                !self.playback_active && self.library.iter().any(|row| row.id == *id)
+                !self.playback_active
+                    && !self.preparing
+                    && self.library.iter().any(|row| row.id == *id)
             }
             UiEvent::SetFavorite { id, .. } => self.library.iter().any(|row| row.id == *id),
-            UiEvent::UnlinkMedia => self.media.is_some() && !self.movie_watch_pending,
+            UiEvent::UnlinkMedia => {
+                self.media.is_some()
+                    && !self.playback_active
+                    && !self.preparing
+                    && !self.movie_watch_pending
+            }
             UiEvent::SetDefaultPlayer(_) => !self.movie_watch_pending,
-            UiEvent::Save | UiEvent::OpenIn(_) => self.source.is_some() && self.playback_active,
+            UiEvent::Save | UiEvent::OpenIn(_) => {
+                self.source.is_some()
+                    && self.playback_active
+                    && !self.preparing
+                    && !self.session_stopping
+            }
             UiEvent::Search(query) => !query.trim().is_empty(),
             _ => true,
         }

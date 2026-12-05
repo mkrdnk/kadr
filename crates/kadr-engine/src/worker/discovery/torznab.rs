@@ -191,6 +191,7 @@ impl Worker {
                         kind: SourceKind::TorrentFile,
                     },
                     file_id: None,
+                    indexed_seeds: offer.seeds,
                     title: "Torznab · BitTorrent".into(),
                     filename: "video.mp4".into(),
                     target: None,
