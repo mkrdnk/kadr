@@ -46,14 +46,12 @@ pub(super) enum MovieChoice {
     #[default]
     None,
     Explicit,
-    Launching {
-        navigation: u64,
-    },
+    Launching,
 }
 
 impl MovieChoice {
     pub(super) fn is_watching_release(self) -> bool {
-        matches!(self, Self::Launching { .. })
+        matches!(self, Self::Launching)
     }
 }
 

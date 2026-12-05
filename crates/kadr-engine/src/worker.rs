@@ -35,7 +35,7 @@ use tokio_util::sync::CancellationToken;
 use super::playback::{Stream, engine_options};
 use super::{
     AsyncState, BrowseCatalog, Command, Event, FileChoice, Level, PlaybackPreferences, Request,
-    TransferStatus, catalog,
+    TorrentTransferStatus, TransferStatus, catalog,
 };
 
 mod discovery;
@@ -80,6 +80,7 @@ impl Origin {
 struct Selection {
     origin: Origin,
     file_id: Option<usize>,
+    indexed_seeds: Option<u32>,
     title: String,
     filename: String,
     target: Option<PlaybackTarget>,
@@ -152,6 +153,7 @@ impl Selection {
 
 struct Active {
     stream: Stream,
+    indexed_seeds: Option<u32>,
     player: Option<PlayerSession>,
     browser: bool,
     stop: CancellationToken,
@@ -397,6 +399,11 @@ impl Worker {
         self.status(level, message);
     }
 
+    fn playback_failed(&self, message: &str) {
+        self.send(Event::PlaybackFailed(message.into()));
+        self.status(Level::Error, message);
+    }
+
     fn idle(&self) -> bool {
         if self.active.is_some() {
             self.status(
@@ -412,6 +419,18 @@ impl Worker {
     async fn command(&mut self, request: Request) {
         let cancel = request.cancel;
         if cancel.is_cancelled() {
+            if self.active.is_none()
+                && matches!(
+                    request.command,
+                    Command::Play { .. }
+                        | Command::PlayWithPreferences { .. }
+                        | Command::WatchRelease(_)
+                        | Command::WatchRecommended { .. }
+                        | Command::WatchSource { .. }
+                )
+            {
+                self.send(Event::PlaybackActive(false));
+            }
             return;
         }
         match request.command {
@@ -472,6 +491,9 @@ impl Worker {
                         answer: CatalogAnswer::Search(result),
                     });
                 });
+            }
+            Command::CancelSearch => {
+                self.send(Event::SearchState(AsyncState::Ready(Vec::new())));
             }
             #[cfg(test)]
             Command::OpenFixtureMovie(media) => {
@@ -551,13 +573,17 @@ impl Worker {
                         Origin::Manual {
                             source,
                             prepared: None,
-                        } if source.http_url().is_none() => {
-                            Some((source.clone(), selection.file_id, selection.target.clone()))
-                        }
+                        } if source.http_url().is_none() => Some((
+                            source.clone(),
+                            selection.file_id,
+                            selection.target.clone(),
+                            selection.indexed_seeds,
+                        )),
                         _ => None,
                     });
-                if let Some((source, file_id, target)) = retry {
-                    self.select_source(source, file_id, target, cancel).await;
+                if let Some((source, file_id, target, indexed_seeds)) = retry {
+                    self.select_source(source, file_id, target, indexed_seeds, cancel)
+                        .await;
                 } else {
                     self.resolve_sources(cancel, true);
                 }
@@ -604,13 +630,13 @@ impl Worker {
                             episode: None,
                         });
                     }
-                    self.select_source(source, None, None, cancel).await;
+                    self.select_source(source, None, None, None, cancel).await;
                 }
             }
             Command::SelectSource(source) => {
                 if self.idle() {
                     self.reset_tracker_prompt();
-                    self.select_source(source, None, None, cancel).await;
+                    self.select_source(source, None, None, None, cancel).await;
                 }
             }
             Command::ChooseSource(index) => {
@@ -715,12 +741,21 @@ impl Worker {
             }
             Command::Stop => {
                 self.close_active("Сессия остановлена.").await;
+                self.send(Event::PlaybackStopped);
             }
             Command::SaveTo(path) => self.save_to(path, cancel).await,
             Command::SetFavorite { media_id, favorite } => self.favorite(media_id, favorite),
             Command::OpenDesktopLibrary(id) => {
                 if self.idle() {
                     self.open_library(&id, cancel, true).await;
+                }
+            }
+            Command::PrepareLibraryPlayback(id) => {
+                if self.idle() {
+                    self.open_library(&id, cancel.clone(), true).await;
+                    self.send(Event::LibraryPreparationFinished(super::DiscoveryStamp(
+                        cancel,
+                    )));
                 }
             }
             Command::OpenLibrary(id) => {
@@ -956,6 +991,7 @@ impl Worker {
         source: ManualSource,
         file_id: Option<usize>,
         target: Option<PlaybackTarget>,
+        indexed_seeds: Option<u32>,
         cancel: CancellationToken,
     ) {
         self.selection = Some(Selection {
@@ -964,6 +1000,7 @@ impl Worker {
                 prepared: None,
             },
             file_id,
+            indexed_seeds,
             target: target.clone(),
             title: "Метаданные не получены".into(),
             filename: "video.mp4".into(),
@@ -1041,6 +1078,7 @@ impl Worker {
         self.finish_selection(Selection {
             origin: Origin::Manual { source, prepared },
             file_id,
+            indexed_seeds,
             title,
             filename,
             target,
@@ -1267,7 +1305,7 @@ impl Worker {
     ) {
         if let Err(error) = super::playback::validate_preferences(&preferences) {
             self.send(Event::PlaybackActive(false));
-            self.status(Level::Error, &error.to_string());
+            self.playback_failed(&error.to_string());
             return;
         }
         if self.active.is_some() {
@@ -1283,21 +1321,18 @@ impl Worker {
             Ok(active) => self.active = Some(active),
             Err(error) => {
                 self.send(Event::PlaybackActive(false));
-                self.status(
-                    if cancel.is_cancelled() {
-                        Level::Info
-                    } else {
-                        Level::Error
-                    },
-                    &error.to_string(),
-                );
+                if !cancel.is_cancelled() {
+                    self.playback_failed(&error.to_string());
+                }
                 return;
             }
         }
         self.status(Level::Info, "Открываем плеер…");
         if let Err(error) = self.launch_player(player, resume, &preferences).await {
             self.close_active("").await;
-            self.status(Level::Error, &error.to_string());
+            if !cancel.is_cancelled() {
+                self.playback_failed(&error.to_string());
+            }
         } else {
             self.send(Event::PlaybackActive(true));
             self.publish_transfer();
@@ -1395,6 +1430,7 @@ impl Worker {
         }
         Ok(Active {
             stream,
+            indexed_seeds: selection.indexed_seeds,
             player: None,
             browser: false,
             stop: cancel,
@@ -1523,8 +1559,14 @@ impl Worker {
             .launch_player(preference, true, &PlaybackPreferences::default())
             .await
         {
-            self.status(Level::Error, &error.to_string());
-            // Keep the source/cache available for another explicit player choice.
+            let cancelled = self
+                .active
+                .as_ref()
+                .is_some_and(|active| active.stop.is_cancelled());
+            self.close_active("").await;
+            if !cancelled {
+                self.playback_failed(&error.to_string());
+            }
         }
         self.publish_transfer();
     }
@@ -1582,7 +1624,23 @@ impl Worker {
                 Err(_) => exited = Some(false),
             }
         }
-        if let Some(success) = exited {
+        if active.stop.is_cancelled() {
+            return;
+        }
+        let torrent_failed = active.stream.torrent.as_ref().is_some_and(|torrent| {
+            matches!(
+                torrent.stats().state,
+                EngineState::Error | EngineState::Stopped
+            )
+        });
+        if exited == Some(false) || torrent_failed {
+            self.close_active("").await;
+            self.playback_failed(if torrent_failed {
+                "Торрент остановился с ошибкой. Выберите другой источник."
+            } else {
+                "Плеер или связь IPC завершились с ошибкой. Выберите другой источник или плеер."
+            });
+        } else if exited == Some(true) {
             if self.save.is_some() {
                 if let Some(active) = &mut self.active
                     && let Some(mut player) = active.player.take()
@@ -1594,12 +1652,7 @@ impl Worker {
                     "Плеер завершён; сохранение файла продолжается. «Стоп» отменит его.",
                 );
             } else {
-                self.close_active(if success {
-                    "Плеер завершил работу."
-                } else {
-                    "Плеер или связь IPC завершились с ошибкой; выберите другой источник/плеер."
-                })
-                .await;
+                self.close_active("Плеер завершил работу.").await;
             }
         }
         self.publish_transfer();
@@ -1745,7 +1798,6 @@ impl Worker {
         }
         self.save_generation = self.save_generation.wrapping_add(1);
         let Some(mut active) = self.active.take() else {
-            self.send(Event::PlaybackActive(false));
             return;
         };
         if let Some(mut player) = active.player.take() {
@@ -1809,51 +1861,53 @@ impl Worker {
         let Some(active) = &self.active else {
             return;
         };
-        let (stage, down, up, peers, done, total, buffered) =
-            if let Some(torrent) = &active.stream.torrent {
-                let stats = torrent.stats();
-                (
-                    match stats.state {
-                        EngineState::Initializing => "Проверка и подключение к пирам",
-                        EngineState::Downloading if stats.peers == 0 => {
-                            "Нет пиров — ожидание подключения"
-                        }
-                        EngineState::Downloading => "Буферизация / загрузка",
-                        EngineState::Ready => "Файл загружен и проверен",
-                        EngineState::Paused => "Сеть приостановлена",
-                        EngineState::Stopped => "Торрент остановлен",
-                        EngineState::Error => "Ошибка торрента",
-                    },
-                    Some(stats.download_bps),
-                    Some(stats.upload_bps),
-                    Some(stats.peers),
-                    Some(stats.selected_file_bytes),
-                    active.stream.total,
-                    Some(stats.selected_file_bytes),
-                )
-            } else {
-                (
-                    if active.browser {
-                        "Локальный поток открыт в браузере"
-                    } else {
-                        "Воспроизведение HTTP / локального файла"
-                    },
-                    None,
-                    None,
-                    None,
-                    None,
-                    active.stream.total,
-                    None,
-                )
+        let viewing = active.player.is_some() || active.browser;
+        let (stage, torrent, done) = if let Some(torrent) = &active.stream.torrent {
+            let stats = torrent.stats();
+            let stage = match stats.state {
+                EngineState::Initializing => "Проверка файла и подключение к пирам",
+                EngineState::Downloading if stats.peers == 0 => "Ожидание пиров",
+                EngineState::Downloading => "Загрузка файла",
+                EngineState::Ready => "Файл загружен",
+                EngineState::Paused => "Загрузка приостановлена",
+                EngineState::Stopped => "Торрент остановлен",
+                EngineState::Error => "Ошибка торрента",
             };
+            let initialized =
+                !matches!(stats.state, EngineState::Initializing | EngineState::Error);
+            (
+                stage,
+                Some(TorrentTransferStatus {
+                    indexed_seeds: active.indexed_seeds,
+                    download_bps: initialized.then_some(stats.download_bps),
+                    upload_bps: initialized.then_some(stats.upload_bps),
+                    peers: initialized.then_some(stats.peers),
+                }),
+                initialized.then_some(stats.selected_file_bytes),
+            )
+        } else {
+            (
+                if active.browser {
+                    "Воспроизведение в браузере"
+                } else {
+                    "Воспроизведение"
+                },
+                None,
+                None,
+            )
+        };
         self.send(Event::Transfer(Some(TransferStatus {
-            stage: stage.into(),
-            download_bps: down,
-            upload_bps: up,
-            peers,
+            stage: if viewing {
+                stage
+            } else {
+                "Сохранение файла"
+            }
+            .into(),
+            viewing,
+            torrent,
             done,
-            total,
-            buffered,
+            total: active.stream.total,
+            buffered: done,
             saving: self.saving.clone(),
         })));
     }
@@ -2031,6 +2085,7 @@ impl Worker {
                     source_id,
                 },
                 file_id: None,
+                indexed_seeds: None,
                 title: filename.clone(),
                 filename,
                 target: Some(target),
@@ -2053,7 +2108,7 @@ impl Worker {
             let file_id = descriptor.file_id();
             match descriptor.manual_source() {
                 Ok(source) => {
-                    self.select_source(source, file_id, Some(target), cancel)
+                    self.select_source(source, file_id, Some(target), None, cancel)
                         .await
                 }
                 Err(_) => self.source_error(

@@ -146,6 +146,7 @@ pub(super) struct SelectionRequest {
     topic_id: u64,
     magnet: Option<String>,
     restore: Option<Restore>,
+    indexed_seeds: Option<u32>,
 }
 
 #[derive(Clone)]
@@ -161,6 +162,7 @@ impl SelectionRequest {
             topic_id,
             magnet: None,
             restore: None,
+            indexed_seeds: None,
         }
     }
 
@@ -169,6 +171,11 @@ impl SelectionRequest {
             magnet: Some(magnet),
             ..Self::new(topic_id)
         }
+    }
+
+    pub(super) fn with_indexed_seeds(mut self, indexed_seeds: Option<u32>) -> Self {
+        self.indexed_seeds = indexed_seeds;
+        self
     }
 
     pub(super) fn restore(
@@ -180,6 +187,7 @@ impl SelectionRequest {
         Self {
             topic_id,
             magnet: None,
+            indexed_seeds: None,
             restore: Some(Restore {
                 info_hash,
                 file_id,
@@ -363,6 +371,7 @@ impl Worker {
                         prepared,
                     },
                     file_id,
+                    indexed_seeds: request.indexed_seeds,
                     title: "RuTracker · BitTorrent".into(),
                     filename: "video.mp4".into(),
                     target,

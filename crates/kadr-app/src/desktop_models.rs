@@ -8,7 +8,7 @@ use kadr_engine::{
 };
 use kadr_ui::{
     EpisodeRow, LibraryRow, MediaCard, PlayerChoice, PreferencesDraft, RateLimit as UiRateLimit,
-    SourceKind as UiSourceKind, SourceRow, TorrentFileRow, TransferView,
+    SourceKind as UiSourceKind, SourceRow, TorrentFileRow, TorrentTransferView, TransferView,
 };
 
 pub(super) fn catalog_kind(kind: kadr_ui::MediaKind) -> MediaKind {
@@ -270,9 +270,13 @@ pub(super) fn torrent_file(file: FileChoice) -> TorrentFileRow {
 pub(super) fn transfer_view(transfer: TransferStatus) -> TransferView {
     TransferView {
         stage: transfer.stage,
-        download_bps: transfer.download_bps,
-        upload_bps: transfer.upload_bps,
-        peers: transfer.peers,
+        viewing: transfer.viewing,
+        torrent: transfer.torrent.map(|torrent| TorrentTransferView {
+            indexed_seeds: torrent.indexed_seeds,
+            download_bps: torrent.download_bps,
+            upload_bps: torrent.upload_bps,
+            peers: torrent.peers,
+        }),
         done: transfer.done,
         total: transfer.total,
         buffered: transfer.buffered,
@@ -668,16 +672,23 @@ mod tests {
         assert_eq!(seconds(61.9), Some(61));
         let transfer = transfer_view(TransferStatus {
             stage: "Получение метаданных".into(),
-            download_bps: None,
-            upload_bps: None,
-            peers: None,
+            viewing: true,
+            torrent: Some(kadr_engine::TorrentTransferStatus {
+                indexed_seeds: Some(23),
+                download_bps: None,
+                upload_bps: None,
+                peers: None,
+            }),
             done: None,
             total: None,
             buffered: None,
             saving: String::new(),
         });
-        assert_eq!(transfer.download_bps, None);
-        assert_eq!(transfer.peers, None);
+        assert_eq!(transfer.remaining(), None);
+        let torrent = transfer.torrent.unwrap();
+        assert_eq!(torrent.indexed_seeds, Some(23));
+        assert_eq!(torrent.download_bps, None);
+        assert_eq!(torrent.peers, None);
         assert_eq!(transfer.total, None);
     }
 
