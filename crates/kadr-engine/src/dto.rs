@@ -93,6 +93,7 @@ pub struct Settings {
     pub catalog_enabled: bool,
     /// Explicit proxy endpoint for catalog requests and artwork, not playback.
     pub catalog_proxy: Option<String>,
+    pub trakt_client_id: Option<String>,
     /// Persisting this does not move files. None uses the default cache directory.
     pub cache_directory: Option<PathBuf>,
     pub sidebar_collapsed: bool,
@@ -118,6 +119,7 @@ impl Settings {
             cache_limit_bytes: value.cache_limit_bytes,
             catalog_enabled: value.catalog_enabled,
             catalog_proxy: value.catalog_proxy,
+            trakt_client_id: value.trakt_client_id,
             cache_directory: value.cache_directory,
             sidebar_collapsed: value.sidebar_collapsed,
         }
@@ -130,6 +132,7 @@ impl Settings {
             cache_limit_bytes: self.cache_limit_bytes,
             catalog_enabled: self.catalog_enabled,
             catalog_proxy: self.catalog_proxy,
+            trakt_client_id: self.trakt_client_id,
             cache_directory: self.cache_directory,
             sidebar_collapsed: self.sidebar_collapsed,
         }
@@ -378,6 +381,7 @@ mod tests {
                                 },
                                 cache_limit_bytes: 123_456_789,
                                 catalog_enabled: !enabled,
+                                trakt_client_id: Some("example-id".into()),
                                 catalog_proxy: enabled.then(|| "socks5h://127.0.0.1:1080".into()),
                                 cache_directory: directory,
                                 sidebar_collapsed: enabled,

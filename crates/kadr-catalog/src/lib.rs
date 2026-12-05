@@ -1,6 +1,5 @@
 //! Explicit, read-only Trakt metadata requests. No automatic media sources.
-//! Configure the public app Client ID through `KADR_TRAKT_CLIENT_ID` at runtime,
-//! or at compile time for standalone distributions. No OAuth or secret is used.
+//! The desktop supplies the public application Client ID from local preferences.
 //! Construction is offline; missing/invalid configuration is reported only after
 //! the caller's consent and cancellation gates, on an explicit request.
 //!
@@ -72,7 +71,7 @@ impl fmt::Display for Error {
             Self::Disabled => f.write_str("Включите онлайн-каталог в настройках."),
             Self::Cancelled => f.write_str("Запрос к каталогу отменён."),
             Self::MissingClientId => f.write_str(
-                "Каталог Trakt не настроен. Укажите публичный Client ID приложения в KADR_TRAKT_CLIENT_ID и перезапустите kadr. [TRAKT_MISSING_CLIENT_ID]",
+                "Каталог Trakt не настроен. Укажите публичный Client ID приложения в настройках Kadr. [TRAKT_MISSING_CLIENT_ID]",
             ),
             Self::InvalidQuery => f.write_str("Введите название длиной от 1 до 200 символов."),
             Self::InvalidCatalogQuery => f.write_str("Каталог не поддерживает выбранные фильтры или номер страницы."),
@@ -89,7 +88,7 @@ impl fmt::Display for Error {
             }
             Self::Http(status @ (401 | 403)) => write!(
                 f,
-                "Trakt отклонил запрос (HTTP {status}). Проверьте KADR_TRAKT_CLIENT_ID и перезапустите kadr."
+                "Trakt отклонил запрос (HTTP {status}). Проверьте Client ID в настройках Kadr."
             ),
             Self::Http(status) => write!(f, "Каталог вернул ошибку HTTP {status}. Попробуйте позже."),
             Self::TooLarge => f.write_str("Ответ каталога слишком большой. Попробуйте уточнить запрос."),
@@ -120,8 +119,6 @@ impl fmt::Debug for Client {
 
 impl Client {
     /// No network activity. A missing or invalid Client ID does not prevent startup.
-    /// A runtime override takes precedence even if invalid; it never silently uses
-    /// the distributor's compiled ID instead of the user's explicit configuration.
     pub fn new(options: Options) -> Result<Self, Error> {
         Self::new_with_proxy(options, None)
     }
@@ -130,6 +127,14 @@ impl Client {
     /// `None` retains reqwest's implicit proxy defaults. An explicit proxy
     /// replaces those defaults, with no direct fallback if it fails.
     pub fn new_with_proxy(options: Options, proxy: Option<&str>) -> Result<Self, Error> {
+        Self::with_settings(options, proxy, None)
+    }
+
+    pub fn with_settings(
+        options: Options,
+        proxy: Option<&str>,
+        trakt_client_id: Option<&str>,
+    ) -> Result<Self, Error> {
         let mut http = reqwest::Client::builder()
             .user_agent("kadr/0.1 (desktop catalog; explicit user requests)")
             .connect_timeout(Duration::from_secs(5))
@@ -142,13 +147,7 @@ impl Client {
         Ok(Self {
             http,
             options,
-            client_id: match std::env::var("KADR_TRAKT_CLIENT_ID") {
-                Ok(raw) => configured_client_id(Some(&raw), option_env!("KADR_TRAKT_CLIENT_ID")),
-                Err(std::env::VarError::NotPresent) => {
-                    configured_client_id(None, option_env!("KADR_TRAKT_CLIENT_ID"))
-                }
-                Err(std::env::VarError::NotUnicode(_)) => None,
-            },
+            client_id: trakt_client_id.and_then(client_id),
             #[cfg(test)]
             fixture_origin: None,
         })
@@ -289,17 +288,8 @@ fn explicit_proxy(endpoint: &str) -> Result<reqwest::Proxy, Error> {
     reqwest::Proxy::all(endpoint).map_err(|_| Error::Network)
 }
 
-fn configured_client_id(runtime: Option<&str>, compiled: Option<&str>) -> Option<HeaderValue> {
-    runtime.or(compiled).and_then(client_id)
-}
-
 fn client_id(raw: &str) -> Option<HeaderValue> {
-    if raw.is_empty()
-        || raw.len() > 256
-        || !raw
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-    {
+    if !kadr_core::catalog::valid_trakt_client_id(raw) {
         return None;
     }
     let mut header = HeaderValue::from_str(raw).ok()?;

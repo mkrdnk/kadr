@@ -10,7 +10,7 @@ use crate::{
     snapshots::link_source_row,
 };
 
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 13;
 
 /// Synchronous connection, intended to be owned by one background worker.
 /// No raw connection is exposed, so writes always pass validation.
@@ -69,7 +69,7 @@ impl Storage {
         let settings = self.connection.query_row(
             "SELECT player, torrents_enabled, download_kind, download_bytes,
                     upload_kind, upload_bytes, max_connections, cache_limit_bytes,
-                    catalog_enabled, cache_directory, catalog_proxy, sidebar_collapsed
+                    catalog_enabled, cache_directory, catalog_proxy, sidebar_collapsed, trakt_client_id
              FROM settings WHERE singleton = 1",
             [],
             |row| {
@@ -86,6 +86,7 @@ impl Storage {
                     row.get::<_, Option<Vec<u8>>>(9)?,
                     row.get::<_, Option<String>>(10)?,
                     row.get::<_, i64>(11)?,
+                    row.get::<_, Option<String>>(12)?,
                 ))
             },
         )?;
@@ -102,6 +103,7 @@ impl Storage {
             cache_directory,
             catalog_proxy,
             sidebar_collapsed,
+            trakt_client_id,
         ) = settings;
         let settings = Settings {
             default_player: match player.as_str() {
@@ -132,6 +134,7 @@ impl Storage {
             },
             cache_directory: cache_directory.map(decode_path).transpose()?,
             catalog_proxy,
+            trakt_client_id,
             sidebar_collapsed: match sidebar_collapsed {
                 0 => false,
                 1 => true,
@@ -470,8 +473,8 @@ fn write_settings(connection: &Connection, settings: &Settings) -> Result<()> {
         "INSERT INTO settings
          (singleton, player, torrents_enabled, download_kind, download_bytes,
           upload_kind, upload_bytes, max_connections, cache_limit_bytes,
-          catalog_enabled, cache_directory, catalog_proxy, sidebar_collapsed)
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+          catalog_enabled, cache_directory, catalog_proxy, sidebar_collapsed, trakt_client_id)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(singleton) DO UPDATE SET
              player = excluded.player,
              torrents_enabled = excluded.torrents_enabled,
@@ -484,7 +487,8 @@ fn write_settings(connection: &Connection, settings: &Settings) -> Result<()> {
              catalog_enabled = excluded.catalog_enabled,
              cache_directory = excluded.cache_directory,
              catalog_proxy = excluded.catalog_proxy,
-             sidebar_collapsed = excluded.sidebar_collapsed",
+             sidebar_collapsed = excluded.sidebar_collapsed,
+             trakt_client_id = excluded.trakt_client_id",
         params![
             match settings.default_player {
                 PlayerPreference::Mpv => "mpv",
@@ -502,6 +506,7 @@ fn write_settings(connection: &Connection, settings: &Settings) -> Result<()> {
             settings.cache_directory.as_deref().map(encode_path),
             settings.catalog_proxy.as_deref(),
             settings.sidebar_collapsed,
+            settings.trakt_client_id.as_deref(),
         ],
     )?;
     Ok(())
@@ -715,6 +720,12 @@ fn migrate(connection: &mut Connection) -> Result<()> {
                  CHECK(auto_discover IN (0, 1));",
         )?;
         transaction.pragma_update(None, "user_version", 11)?;
+    }
+    // Some desktop builds used version 12 for Popcorn mirrors. Both layouts
+    // have the same settings columns; leave their source data intact.
+    if version < 13 {
+        transaction.execute_batch("ALTER TABLE settings ADD COLUMN trakt_client_id TEXT;")?;
+        transaction.pragma_update(None, "user_version", 13)?;
     }
     if version < 1 {
         write_settings(&transaction, &Settings::default())?;

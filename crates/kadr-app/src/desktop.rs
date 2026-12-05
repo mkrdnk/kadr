@@ -653,7 +653,7 @@ pub fn attach(
             }
             let Ok(()) = view.update(cx, |view, cx| {
                 let browse = !smoke_ui
-                    && matches!(&event, Event::Ready { settings, .. } if settings.catalog_enabled);
+                    && matches!(&event, Event::Ready { settings, .. } if settings.catalog_enabled && settings.trakt_client_id.is_some());
                 let mut desktop = state.borrow_mut();
                 apply_event(&mut desktop, view, event, cx);
                 if browse && desktop.dispatch(Command::Browse, view, cx) {
@@ -725,14 +725,24 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             }) {
                 state.requested_settings = None;
             }
-            if !settings.catalog_enabled {
+            let catalog_changed = state.settings.as_ref().is_some_and(|old| {
+                settings.trakt_client_id != old.trakt_client_id
+                    || settings.catalog_enabled != old.catalog_enabled
+            });
+            if catalog_changed || !settings.catalog_enabled {
                 state.catalog_requests = std::array::from_fn(|_| None);
                 state.genre_requested = [false; 2];
-                if state.sources.discovering() {
-                    state.invalidate_source(view, cx);
-                }
+            }
+            if !settings.catalog_enabled && state.sources.discovering() {
+                state.invalidate_source(view, cx);
             }
             publish_settings(view, &settings, cx);
+            if catalog_changed
+                && settings.catalog_enabled
+                && state.dispatch(Command::Browse, view, cx)
+            {
+                view.set_browse_state(SectionState::Loading("Загружаем подборки…".into()), cx);
+            }
             state.settings = Some(settings);
             if state.pending_discovery.take() == Some(view.navigation_revision())
                 && state

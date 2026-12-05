@@ -11,6 +11,7 @@ pub(super) struct Inputs {
     upload: Entity<TextInput>,
     peers: Entity<TextInput>,
     catalog_proxy: Entity<TextInput>,
+    trakt_client_id: Entity<TextInput>,
     pub season: Entity<TextInput>,
     pub episode: Entity<TextInput>,
 }
@@ -23,7 +24,7 @@ fn rate_text(rate: RateLimit) -> String {
     }
 }
 
-fn proxy_value(value: &str) -> Option<String> {
+fn optional_text(value: &str) -> Option<String> {
     let value = value.trim();
     (!value.is_empty()).then(|| value.to_owned())
 }
@@ -47,8 +48,13 @@ impl Inputs {
             search: cx.new(|cx| TextInput::new("", "Найти фильм или сериал", cx)),
             cache_limit: cx
                 .new(|cx| TextInput::new(preferences.cache_limit_bytes.to_string(), "Байты", cx)),
-            cache_directory: cx
-                .new(|cx| TextInput::new(preferences.cache_directory.clone(), "Каталог кэша", cx)),
+            cache_directory: cx.new(|cx| {
+                TextInput::new(
+                    preferences.cache_directory.clone(),
+                    "Системный каталог кэша",
+                    cx,
+                )
+            }),
             download: cx.new(|cx| {
                 TextInput::new(
                     rate_text(preferences.download_limit),
@@ -72,6 +78,13 @@ impl Inputs {
                     cx,
                 )
             }),
+            trakt_client_id: cx.new(|cx| {
+                TextInput::new(
+                    preferences.trakt_client_id.clone().unwrap_or_default(),
+                    "Client ID вашего приложения Trakt",
+                    cx,
+                )
+            }),
             season: cx.new(|cx| TextInput::new("", "Сезон", cx)),
             episode: cx.new(|cx| TextInput::new("", "Эпизод", cx)),
         }
@@ -79,6 +92,10 @@ impl Inputs {
 
     pub fn set_preferences(&self, value: &PreferencesDraft, cx: &mut Context<KadrView>) {
         for (input, value) in [
+            (
+                &self.trakt_client_id,
+                value.trakt_client_id.clone().unwrap_or_default(),
+            ),
             (&self.cache_limit, value.cache_limit_bytes.to_string()),
             (&self.cache_directory, value.cache_directory.clone()),
             (&self.download, rate_text(value.download_limit)),
@@ -115,10 +132,9 @@ impl Inputs {
             .filter(|n| *n > 0)
             .ok_or("Число пиров должно быть положительным целым.")?;
         let cache_directory = self.cache_directory.read(cx).value().trim().to_string();
-        if cache_directory.is_empty() {
-            return Err("Укажите каталог кэша или выберите его кнопкой.");
-        }
+        let trakt_client_id = optional_text(self.trakt_client_id.read(cx).value());
         Ok(PreferencesDraft {
+            trakt_client_id,
             cache_limit_bytes,
             peer_limit,
             cache_directory,
@@ -126,7 +142,7 @@ impl Inputs {
             upload_limit: parse_rate(self.upload.read(cx).value())?,
             torrents_enabled: current.torrents_enabled,
             catalog_enabled: current.catalog_enabled,
-            catalog_proxy: proxy_value(self.catalog_proxy.read(cx).value()),
+            catalog_proxy: optional_text(self.catalog_proxy.read(cx).value()),
         })
     }
 }
@@ -678,8 +694,10 @@ impl KadrView {
         let inputs = self.inputs.as_ref().expect("inputs initialized");
         column().gap_5()
             .child(panel().gap_4()
-                .child(eyebrow("О ПРИЛОЖЕНИИ И ИСТОЧНИКАХ ДАННЫХ"))
-                .child(div().text_size(px(28.)).font_weight(gpui::FontWeight::SEMIBOLD).child("KADR"))
+                .child(eyebrow("КАТАЛОГ TRAKT"))
+                .child(field("Trakt Client ID", inputs.trakt_client_id.clone()))
+                .child(body("Скопируйте Client ID своего приложения в разделе My Apps на trakt.tv."))
+                .child(div().flex().child(self.button("save-trakt-preferences", "Сохранить настройки", Command::SavePreferences, true, true, cx)))
                 .child(div().text_sm().child("Метаданные фильмов и сериалов, рейтинги и ссылки на изображения — Trakt. Не источник видео."))
                 .child(div().text_sm().text_color(rgb(TEXT))
                     .child("kadr uses Trakt but is not endorsed or certified by Trakt."))
@@ -788,7 +806,7 @@ mod tests {
     fn proxy_field_normalizes_only_whitespace_and_leaves_validation_to_storage() {
         assert_eq!(PreferencesDraft::default().catalog_proxy, None);
         for value in ["", " \n\t "] {
-            assert_eq!(proxy_value(value), None);
+            assert_eq!(optional_text(value), None);
         }
         for value in [
             "http://proxy.example:8080",
@@ -797,7 +815,7 @@ mod tests {
             "socks5h://127.0.0.1:1080",
             "not a proxy",
         ] {
-            assert_eq!(proxy_value(&format!("  {value}\t")), Some(value.into()));
+            assert_eq!(optional_text(&format!("  {value}\t")), Some(value.into()));
         }
     }
 

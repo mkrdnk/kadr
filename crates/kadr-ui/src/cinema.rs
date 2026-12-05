@@ -7,7 +7,7 @@ use gpui::{
 
 use super::{
     ACCENT, BACKGROUND, BORDER, Command, KadrView, LibraryRow, MUTED, MediaCard, MediaKind, PANEL,
-    Section, SectionState, TEXT, UiEvent, cards::poster_title, icon,
+    Section, SectionState, TEXT, UiEvent, body, cards::poster_title, icon,
 };
 
 impl KadrView {
@@ -287,6 +287,28 @@ impl KadrView {
     }
 
     fn cinema_browse_state(&self, cx: &mut Context<Self>) -> Div {
+        if self.preferences_loaded
+            && self.model.preferences.catalog_enabled
+            && self.model.preferences.trakt_client_id.is_none()
+        {
+            return div()
+                .mt_6()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_3()
+                .child(body(
+                    "Для поиска фильмов и сериалов укажите Client ID своего приложения Trakt.",
+                ))
+                .child(self.button(
+                    "configure-trakt",
+                    "Настроить Trakt",
+                    Command::Navigate(Section::Settings),
+                    true,
+                    true,
+                    cx,
+                ));
+        }
         let loading = matches!(self.model.browse_state, SectionState::Loading(_));
         div()
             .mt_6()

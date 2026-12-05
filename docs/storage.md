@@ -188,6 +188,10 @@ The public connection is opaque; callers cannot bypass validation via it.
 11. Persist `sidebar_collapsed` and the separate `auto_discover` permission.
     Both default to false; no existing provider permission is expanded.
 
+Version 12 was used by desktop profiles that stored Popcorn mirrors. Version 13
+adds the nullable `settings.trakt_client_id` column to older profiles, including
+those at version 12. New and upgraded profiles start with an empty Client ID.
+
 Opening uses `BEGIN IMMEDIATE`, checks the version, applies the entire missing
 migration chain and updates `user_version` in **one transaction**. Any failure
 rolls back DDL, data and version changes. Existing settings survive upgrades.

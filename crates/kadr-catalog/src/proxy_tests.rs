@@ -117,8 +117,12 @@ fn proxy_construction_is_offline_and_invalid_endpoints_are_redacted() {
 async fn trakt_uses_explicit_connect_and_remote_dns_socks_without_fallback() {
     for socks in [false, true] {
         let proxy = RejectingProxy::start(socks).await;
-        let mut client = Client::new_with_proxy(Options::default(), Some(&proxy.endpoint)).unwrap();
-        client.client_id = client_id("offline-fixture");
+        let client = Client::with_settings(
+            Options::default(),
+            Some(&proxy.endpoint),
+            Some("offline-fixture"),
+        )
+        .unwrap();
         let result = tokio::time::timeout(
             Duration::from_secs(2),
             client.details("trakt:movie:42", &CancellationToken::new()),
