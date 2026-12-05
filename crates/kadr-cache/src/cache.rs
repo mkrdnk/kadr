@@ -332,7 +332,6 @@ impl State {
                 .values()
                 .map(|entry| entry.outstanding)
                 .sum::<u128>();
-            needed += u128::from(self.policy.headroom());
         }
         Ok(needed)
     }
@@ -646,10 +645,9 @@ impl CacheManager {
             .map_err(legacy_error)
     }
 
-    /// On the cache volume, preserve the active policy's physical headroom and
-    /// outstanding writes alongside the permanent copy. The application must
-    /// serialize saves and exclude new cache writes beyond existing coverage
-    /// until the copy completes.
+    /// Check the free space for a permanent copy and outstanding cache writes
+    /// on the destination volume. The application must serialize saves and
+    /// exclude new cache writes beyond existing coverage until the copy completes.
     pub fn check_save_capacity(&self, destination_parent: &Path, total_bytes: u64) -> Result<()> {
         let destination = fs::absolute_dir(destination_parent, false)?;
         let state = self.lock()?;
