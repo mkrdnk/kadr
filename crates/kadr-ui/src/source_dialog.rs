@@ -118,10 +118,12 @@ impl KadrView {
         let content = div()
             .id("source-picker-body")
             .overflow_y_scroll()
-            .p(px(16.))
+            .px(px(20.))
+            .pt(px(6.))
+            .pb(px(20.))
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(px(14.))
             .when_some(self.source_search_notice(), |content, notice| {
                 content.child(body(notice)).child(self.button(
                     "allow-discovery",
@@ -149,11 +151,17 @@ impl KadrView {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(5.))
+                            .gap(px(4.))
                             .when(group == SourceGroup::Possible, |group| {
-                                group.child(eyebrow("ВОЗМОЖНЫЕ СОВПАДЕНИЯ")).child(body(
-                                    "Проверьте название, год и выпуск перед просмотром.",
-                                ))
+                                group.mt_3().child(
+                                    column()
+                                        .gap_1()
+                                        .pb_2()
+                                        .child(section_heading("Возможные совпадения"))
+                                        .child(body(
+                                            "Проверьте название, год и выпуск перед просмотром.",
+                                        )),
+                                )
                             })
                             .children(rows.into_iter().map(|row| self.compact_source_row(row, cx)))
                     }),
@@ -163,7 +171,9 @@ impl KadrView {
                     "Нет источников с выбранным качеством. Выберите «Все».",
                 ))
             })
-            .child(self.torrent_files(cx))
+            .when(!self.model.files.is_empty(), |content| {
+                content.child(self.torrent_files(cx))
+            })
             .when(self.model.source.is_some(), |content| {
                 content.child(body(if self.player_retry_available() {
                     "Источник готов к повторному запуску."
@@ -179,7 +189,7 @@ impl KadrView {
                 content.child(browser_warning())
             });
         let footer = self
-            .source_footer(cx)
+            .source_footer()
             .child(
                 self.button(
                     "import-manual-source",
@@ -265,9 +275,7 @@ impl KadrView {
             .items_center()
             .gap(px(12.))
             .px(px(20.))
-            .py(px(15.))
-            .border_b_1()
-            .border_color(rgb(BORDER))
+            .py(px(18.))
             .child(
                 div()
                     .flex_1()
@@ -276,7 +284,7 @@ impl KadrView {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(19.))
+                            .text_size(px(21.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(public_label(title)),
                     )
@@ -291,7 +299,7 @@ impl KadrView {
                     }),
             )
             .child(
-                self.button(
+                self.choice(
                     "close-source-dialog",
                     "Esc · Закрыть",
                     Command::CloseOverlay,
@@ -303,15 +311,14 @@ impl KadrView {
             )
     }
 
-    fn source_footer(&self, _cx: &mut Context<Self>) -> Div {
+    fn source_footer(&self) -> Div {
         div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(8.))
-            .p(px(14.))
-            .border_t_1()
-            .border_color(rgb(BORDER))
+            .px(px(20.))
+            .py(px(14.))
             .bg(rgb(PANEL))
     }
 
@@ -429,7 +436,7 @@ impl KadrView {
                     .enumerate()
                     .map(|(index, player)| {
                         let selected = self.model.default_player == player;
-                        self.button(
+                        self.choice(
                             ("source-retry-player", index),
                             player.label(),
                             Command::Emit(UiEvent::SetDefaultPlayer(player)),
@@ -452,7 +459,7 @@ impl KadrView {
                     .into_iter()
                     .enumerate()
                     .map(|(i, quality)| {
-                        self.button(
+                        self.choice(
                             ("picker-quality", i),
                             quality.label(),
                             Command::SourceQuality(quality),
@@ -466,7 +473,7 @@ impl KadrView {
                     }),
             )
             .child(
-                self.button(
+                self.choice(
                     "picker-source-order",
                     if self.source_order_seeds {
                         "По сидам ↓"
@@ -474,7 +481,7 @@ impl KadrView {
                         "Порядок Popcorn"
                     },
                     Command::ToggleSourceOrder,
-                    false,
+                    self.source_order_seeds,
                     true,
                     cx,
                 )
@@ -487,11 +494,10 @@ impl KadrView {
     fn compact_source_row(&self, row: &SourceRow, cx: &mut Context<Self>) -> Div {
         let selected = self.source_dialog.selected == Some(row.index);
         let expanded = self.source_dialog.expanded == Some(row.index);
+        let enabled = self.model.accepts(&UiEvent::WatchSource(row.index));
         div()
             .rounded(px(5.))
-            .border_1()
-            .border_color(rgb(if selected { ACCENT } else { BORDER }))
-            .bg(rgb(if selected { ELEVATED } else { PANEL }))
+            .when(selected, |row| row.bg(rgb(SELECTED)))
             .child(
                 div()
                     .flex()
@@ -501,7 +507,7 @@ impl KadrView {
                         self.action(
                             ("picker-source", row.index),
                             Command::SourceDialog(SourceDialogCommand::Select(row.index)),
-                            self.model.accepts(&UiEvent::WatchSource(row.index)),
+                            enabled,
                             cx,
                         )
                         .flex_1()
@@ -511,7 +517,10 @@ impl KadrView {
                         .items_center()
                         .gap(px(10.))
                         .p(px(11.))
-                        .child(icon("play", 15., ACCENT))
+                        .when(enabled, |row| {
+                            row.hover(|style| style.bg(rgb(if selected { SELECTED_HOVER } else { HOVER })))
+                        })
+                        .child(icon(if selected { "check" } else { "play" }, 15., if selected { ACCENT } else { MUTED }))
                         .child(metric(row.quality.as_deref().unwrap_or("Качество —"), TEXT))
                         .when_some(row.video_codec.as_deref(), |line, codec| line.child(metric(codec, MUTED)))
                         .child(metric(row.language.as_deref().unwrap_or("Язык —"), MUTED))
@@ -524,11 +533,11 @@ impl KadrView {
                         .when(row.recommended, |row| row.child(metric("Рекомендуемый", ACCENT))),
                     )
                     .child(
-                        self.button(
+                        self.choice(
                             ("picker-source-details", row.index),
                             if expanded { "Свернуть" } else { "Детали" },
                             Command::SourceDialog(SourceDialogCommand::ToggleDetails(row.index)),
-                            false, true, cx,
+                            expanded, true, cx,
                         ).h(px(29.)).px(px(8.)).mr(px(8.)).text_size(px(10.)),
                     ),
             )
@@ -568,7 +577,7 @@ impl KadrView {
                 content
                     .child(eyebrow("ПРИВЯЗКА"))
                     .child(body(public_label(target)))
-                    .child(self.button(
+                    .child(self.choice(
                         "import-attachment",
                         if self.source_dialog.attach { "● К этой карточке" } else { "○ Без привязки к карточке" },
                         Command::SourceDialog(SourceDialogCommand::ToggleAttach),
@@ -604,7 +613,10 @@ impl KadrView {
             })
             .when(self.model.source.is_some(), |content| {
                 // SourcePreview.title may be derived from a private locator.
-                content.child(body("Источник добавлен.")).child(self.torrent_files(cx))
+                content.child(body("Источник добавлен."))
+                    .when(!self.model.files.is_empty(), |content| {
+                        content.child(self.torrent_files(cx))
+                    })
                     .when(self.model.accepts(&UiEvent::UnlinkMedia), |content| content.child(
                         div().flex().child(self.button(
                             "import-unlink", "Снять привязку", Command::Emit(UiEvent::UnlinkMedia),
@@ -616,7 +628,7 @@ impl KadrView {
                 content.child(browser_warning())
             });
         let footer = self
-            .source_footer(cx)
+            .source_footer()
             .when(!self.model.sources.is_empty(), |footer| {
                 footer.child(self.button(
                     "import-back",

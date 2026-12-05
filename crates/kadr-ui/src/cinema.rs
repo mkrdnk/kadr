@@ -7,7 +7,8 @@ use gpui::{
 
 use super::{
     ACCENT, BACKGROUND, BORDER, Command, KadrView, LibraryRow, MUTED, MediaCard, MediaKind, PANEL,
-    Section, SectionState, TEXT, UiEvent, body, cards::poster_title, icon,
+    Section, SectionState, TEXT, UiEvent, body, cards::poster_title, icon, section_heading,
+    tonal_panel,
 };
 
 impl KadrView {
@@ -310,26 +311,11 @@ impl KadrView {
                 ));
         }
         let loading = matches!(self.model.browse_state, SectionState::Loading(_));
-        div()
+        tonal_panel()
             .mt_6()
-            .p_5()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(BORDER))
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .child(self.model.browse_state.heading()),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(MUTED))
-                    .child(self.model.browse_state.message().to_owned()),
-            )
+            .items_start()
+            .child(section_heading(self.model.browse_state.heading()))
+            .child(body(self.model.browse_state.message()))
             .child(
                 div()
                     .flex()
@@ -416,16 +402,6 @@ fn kicker(text: impl Into<String>) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(MUTED))
         .child(text.into())
-}
-
-pub(super) fn page_heading(eyebrow: &'static str, title: &str) -> Div {
-    div().mb_5().child(kicker(eyebrow)).child(
-        div()
-            .mt_1()
-            .text_size(px(27.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(title.to_owned()),
-    )
 }
 
 fn kind_label(kind: MediaKind) -> &'static str {

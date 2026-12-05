@@ -154,7 +154,7 @@ impl TextInput {
         let content = value.into();
         let end = content.len();
         Self {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_index(0).tab_stop(true),
             content,
             mode: InputMode::Plain,
             placeholder: placeholder.into(),
@@ -672,7 +672,6 @@ impl Render for TextInput {
             .id("text-input")
             .key_context("KadrInput")
             .track_focus(&self.focus)
-            .tab_index(0)
             .cursor(CursorStyle::IBeam)
             .w_full()
             .min_w_0()

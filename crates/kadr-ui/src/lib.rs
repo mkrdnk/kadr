@@ -25,7 +25,7 @@ pub use model::*;
 
 use gpui::{
     Context, Div, ElementId, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ScrollHandle,
-    Stateful, Window, div, prelude::*, px, rgb,
+    Stateful, Window, div, prelude::*, px, rgb, rgba,
 };
 use icons::icon;
 use model::ShellModel;
@@ -35,6 +35,8 @@ const SIDEBAR: u32 = 0x19191c;
 const PANEL: u32 = 0x202023;
 const ELEVATED: u32 = 0x28282c;
 const HOVER: u32 = 0x303034;
+const SELECTED: u32 = 0x343d24;
+const SELECTED_HOVER: u32 = 0x424e2d;
 const BORDER: u32 = 0x343438;
 const TEXT: u32 = 0xf4f4f4;
 const MUTED: u32 = 0xa1a1aa;
@@ -880,7 +882,56 @@ impl KadrView {
         id: impl Into<ElementId>,
         label: impl Into<String>,
         command: Command,
+        primary: bool,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.labeled_action(id, label, command, enabled, cx)
+            .bg(rgb(if primary { ACCENT } else { ELEVATED }))
+            .text_color(rgb(if primary { BACKGROUND } else { TEXT }))
+            .when(enabled, |button| {
+                button.hover(|style| style.bg(rgb(if primary { 0xe0ff8d } else { HOVER })))
+            })
+            .when(primary && enabled, |button| {
+                button.focus(|style| {
+                    style
+                        .border_color(rgb(BACKGROUND))
+                        .shadow(vec![gpui::BoxShadow {
+                            color: rgb(ACCENT).into(),
+                            offset: gpui::point(px(0.), px(0.)),
+                            blur_radius: px(1.),
+                            spread_radius: px(2.),
+                        }])
+                })
+            })
+    }
+
+    fn choice(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<String>,
+        command: Command,
         selected: bool,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.labeled_action(id, label, command, enabled, cx)
+            .when(selected, |button| button.bg(rgb(SELECTED)))
+            .text_color(rgb(if selected { ACCENT } else { MUTED }))
+            .when(enabled, |button| {
+                button.hover(|style| {
+                    style
+                        .bg(rgb(if selected { SELECTED_HOVER } else { HOVER }))
+                        .text_color(rgb(if selected { ACCENT } else { TEXT }))
+                })
+            })
+    }
+
+    fn labeled_action(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<String>,
+        command: Command,
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -890,17 +941,9 @@ impl KadrView {
             .justify_center()
             .h(px(38.))
             .px(px(16.))
-            .rounded(px(5.))
-            .border_1()
-            .border_color(rgb(if selected { ACCENT } else { BORDER }))
-            .bg(rgb(if selected { ACCENT } else { ELEVATED }))
             .text_size(px(13.))
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(rgb(if selected { BACKGROUND } else { TEXT }))
             .child(label.into())
-            .when(enabled, |button| {
-                button.hover(|style| style.bg(rgb(if selected { 0xe0ff8d } else { HOVER })))
-            })
     }
 
     fn action(
@@ -913,14 +956,21 @@ impl KadrView {
         let keyboard_command = command.clone();
         div()
             .id(id)
+            .rounded(px(5.))
+            .border_1()
+            .border_color(rgba(0))
             .when(!enabled, |button| button.opacity(0.45))
             .when(enabled, |button| {
                 button
                     .tab_index(0)
                     .cursor_pointer()
                     .focus(|style| style.border_color(rgb(ACCENT)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.run_command(&command, cx);
+                    .on_click(cx.listener(move |this, event, _, cx| {
+                        // GPUI also synthesizes a click on Enter/Space key-up.
+                        // Handle those keys below so they take priority over shell shortcuts.
+                        if matches!(event, gpui::ClickEvent::Mouse(_)) {
+                            this.run_command(&command, cx);
+                        }
                     }))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                         if matches!(event.keystroke.key.as_str(), "enter" | "space")
@@ -940,7 +990,8 @@ impl KadrView {
             SectionState::Loading(_) => ACCENT,
             _ => MUTED,
         };
-        panel()
+        tonal_panel()
+            .items_start()
             .child(
                 div()
                     .text_lg()
@@ -1019,13 +1070,15 @@ impl KadrView {
 
     fn settings(&self, cx: &mut Context<Self>) -> Div {
         column()
+            .gap_8()
+            .max_w(px(760.))
             .child(
-                panel()
-                    .child(eyebrow("ВОСПРОИЗВЕДЕНИЕ"))
-                    .child(div().text_lg().child("Плеер по умолчанию"))
+                column()
+                    .gap_3()
+                    .child(section_heading("Плеер по умолчанию"))
                     .child(div().flex().flex_wrap().gap_2().children(
                         PlayerChoice::ALL.into_iter().map(|player| {
-                            self.button(
+                            self.choice(
                                 player.id(),
                                 player.label(),
                                 Command::Emit(UiEvent::SetDefaultPlayer(player)),
@@ -1039,11 +1092,13 @@ impl KadrView {
                         "Выбор не означает, что плеер установлен. Доступность проверяется \
                          приложением при запуске; kadr не устанавливает плееры.",
                     ))
-                    .child(body(self.model.preferences_status.clone())),
-            )
-            .when(
-                self.model.default_player == PlayerChoice::Browser,
-                |content| content.child(browser_warning()),
+                    .when(!self.model.preferences_status.is_empty(), |content| {
+                        content.child(body(self.model.preferences_status.clone()))
+                    })
+                    .when(
+                        self.model.default_player == PlayerChoice::Browser,
+                        |content| content.child(browser_warning()),
+                    ),
             )
             .child(self.preference_fields(cx))
             .when(
@@ -1051,8 +1106,8 @@ impl KadrView {
                 |content| content.child(self.state_card(Section::Settings, cx)),
             )
             .child(
-                panel()
-                    .child(eyebrow("ЛОКАЛЬНО И БЕЗ СЕРВЕРА KADR"))
+                column()
+                    .gap_2()
                     .child(body(
                         "Аудиодорожки и субтитры выбираются во внешнем плеере.",
                     ))
@@ -1247,30 +1302,38 @@ fn utility_page(section: Section, content: Div) -> Div {
         .px(px(30.))
         .pt(px(28.))
         .pb(px(48.))
-        .child(
-            div().child(eyebrow("KADR")).child(
-                div()
-                    .mt(px(3.))
-                    .text_size(px(27.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(section.title()),
-            ),
-        )
+        .child(page_title(section.title()))
         .child(content)
+}
+
+fn page_title(text: &'static str) -> Div {
+    div()
+        .text_size(px(27.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(text)
+}
+
+fn section_heading(text: &'static str) -> Div {
+    div()
+        .text_size(px(17.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(text)
 }
 
 fn column() -> Div {
     div().flex().flex_col().gap_4().w_full()
 }
 
-fn panel() -> Div {
+fn tonal_panel() -> Div {
     column()
         .p(px(16.))
         .gap(px(10.))
         .rounded(px(7.))
         .bg(rgb(PANEL))
-        .border_1()
-        .border_color(rgb(BORDER))
+}
+
+fn panel() -> Div {
+    tonal_panel().border_1().border_color(rgb(BORDER))
 }
 
 fn eyebrow(text: &'static str) -> Div {
@@ -1295,8 +1358,8 @@ fn source_disclosure() -> Div {
 }
 
 fn browser_warning() -> Div {
-    panel()
-        .border_color(rgb(0x79633f))
+    tonal_panel()
+        .bg(rgb(0x30271c))
         .child(
             div()
                 .text_sm()
