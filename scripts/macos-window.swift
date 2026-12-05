@@ -7,6 +7,7 @@ import Darwin
 // applications' names, titles, or window list. No permission prompts are issued.
 enum ProbeError: Error {
     case failed(String)
+    case notPainted(String)
 }
 
 func emit(_ result: [String: Any]) throws {
@@ -87,7 +88,7 @@ func checkImage(path: String) throws {
                     }
                 }
                 guard painted else {
-                    throw ProbeError.failed("App content did not fill the window at \(xPercent)%, \(yPercent)%")
+                    throw ProbeError.notPainted("App content did not fill the window at \(xPercent)%, \(yPercent)%")
                 }
             }
         }
@@ -102,7 +103,7 @@ func checkImage(path: String) throws {
         return colors.count
     }
     guard colorCount > 16 else {
-        throw ProbeError.failed("Window screenshot has at most 16 visible RGB colors")
+        throw ProbeError.notPainted("Window screenshot has at most 16 visible RGB colors")
     }
     try emit([
         "width": width, "height": height,
@@ -128,11 +129,18 @@ do {
     }
 } catch {
     let message: String
-    if case ProbeError.failed(let detail) = error {
+    let code: Int32
+    switch error {
+    case ProbeError.failed(let detail):
         message = detail
-    } else {
+        code = 2
+    case ProbeError.notPainted(let detail):
+        message = detail
+        code = 3
+    default:
         message = "Window probe failed"
+        code = 2
     }
     FileHandle.standardError.write(Data((message + "\n").utf8))
-    exit(2)
+    exit(code)
 }

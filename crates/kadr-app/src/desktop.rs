@@ -4,14 +4,19 @@
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use futures_util::StreamExt;
-use gpui::{App, Context, Entity, PathPromptOptions};
-use kadr_engine::{AsyncState, Command, Engine, Event, Level, Settings, source::ManualSource};
+use gpui::{AnyWindowHandle, App, Context, Entity, PathPromptOptions, WeakEntity};
+use kadr_engine::{
+    AppStatePatch, AsyncState, Command, Engine, Event, Level, PlaybackOverrides, SettingsState,
+    source::ManualSource,
+};
 use kadr_ui::{KadrView, Section, SectionState, SourceDiscovery, SourcePreview, UiEvent, UiStatus};
 
 use crate::posters::PosterPolicy;
 
 #[path = "desktop_models.rs"]
 mod models;
+#[path = "desktop_settings.rs"]
+mod settings;
 #[path = "desktop_sources.rs"]
 mod sources;
 use sources::{CardOpenRequest, MovieChoice, SourcePresentation, SourceRequests};
@@ -20,14 +25,15 @@ pub struct Desktop {
     backend: Engine,
     ready: bool,
     closed: bool,
+    quitting: bool,
+    quit_waiter: Option<tokio::sync::oneshot::Sender<()>>,
     active: bool,
     playable: bool,
-    /// Last backend-confirmed settings. The view only displays acknowledged values.
-    settings: Option<Settings>,
-    /// Preserve consecutive edits while persistence acknowledgments are in flight.
-    requested_settings: Option<Settings>,
+    preferences: settings::SettingsController,
+    smoke_ui: bool,
+    main: WeakEntity<KadrView>,
+    main_window: AnyWindowHandle,
     source_requests: SourceRequests,
-    cache_requests: SourceRequests,
     suggested_filename: String,
     last_search: String,
     media_id: Option<String>,
@@ -39,9 +45,35 @@ pub struct Desktop {
     watch_resume: bool,
     catalog_requests: [Option<kadr_ui::CatalogRequest>; 2],
     genre_requested: [bool; 2],
-    pending_discovery: Option<u64>,
     resuming_library: bool,
     source_input_invalid: bool,
+    next_episode: NextEpisodeTransition,
+}
+
+#[derive(Default, PartialEq, Eq, Debug)]
+enum NextEpisodeTransition {
+    #[default]
+    Idle,
+    Requested(String),
+    Switching {
+        source_available: Option<bool>,
+    },
+}
+
+impl NextEpisodeTransition {
+    fn acknowledge(&mut self, id: &str, accepted: bool) -> bool {
+        if !matches!(self, Self::Requested(requested) if requested == id) {
+            return false;
+        }
+        *self = if accepted {
+            Self::Switching {
+                source_available: None,
+            }
+        } else {
+            Self::Idle
+        };
+        true
+    }
 }
 
 impl Desktop {
@@ -72,7 +104,7 @@ impl Desktop {
         view: &mut KadrView,
         cx: &mut Context<KadrView>,
     ) -> bool {
-        if self.ready && !self.closed && self.backend.dispatch(command) {
+        if self.ready && !self.closed && !self.quitting && self.backend.dispatch(command) {
             true
         } else {
             view.set_status(
@@ -83,23 +115,70 @@ impl Desktop {
         }
     }
 
-    fn update_settings(
+    fn catalog_enabled(&self) -> bool {
+        self.preferences
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.catalog_available && snapshot.settings.catalog_enabled)
+    }
+
+    fn network_discovery_enabled(&self) -> bool {
+        self.preferences.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.settings.catalog_enabled && snapshot.settings.network.torrents_enabled
+        })
+    }
+
+    fn publish_settings(
         &mut self,
-        settings: Settings,
+        snapshot: &SettingsState,
         view: &mut KadrView,
         cx: &mut Context<KadrView>,
     ) {
-        if self.dispatch(Command::UpdateSettings(settings.clone()), view, cx) {
-            self.requested_settings = Some(settings);
-            view.set_preferences_status("Сохранение настроек…", cx);
+        let catalog_enabled = snapshot.catalog_available && snapshot.settings.catalog_enabled;
+        let catalog_changed = self.preferences.snapshot.as_ref().is_none_or(|old| {
+            old.catalog_available != snapshot.catalog_available
+                || old.settings.catalog_enabled != snapshot.settings.catalog_enabled
+                || old.settings.catalog_proxy != snapshot.settings.catalog_proxy
+        });
+        if catalog_changed {
+            self.catalog_requests = std::array::from_fn(|_| None);
+            self.genre_requested = [false; 2];
+        }
+        let discovery_enabled =
+            snapshot.settings.catalog_enabled && snapshot.settings.network.torrents_enabled;
+        if discovery_enabled
+            && !self.network_discovery_enabled()
+            && !self.active
+            && view.source_picker_visible()
+            && self.movie_choice == MovieChoice::None
+        {
+            self.discover(false, view, cx);
+        }
+        if !discovery_enabled && self.sources.discovering() {
+            self.invalidate_source(view, cx);
+        }
+        view.set_settings(
+            snapshot.catalog_available,
+            settings::values(&snapshot.settings),
+            cx,
+        );
+        if catalog_changed
+            && catalog_enabled
+            && !self.smoke_ui
+            && self.dispatch(Command::Browse, view, cx)
+        {
+            view.set_browse_state(SectionState::Loading("Загружаем подборки…".into()), cx);
         }
     }
 
-    fn editable_settings(&self) -> Option<Settings> {
-        self.requested_settings
-            .as_ref()
-            .or(self.settings.as_ref())
-            .cloned()
+    pub fn shutdown(&mut self, cx: &mut App) {
+        settings::close(self, cx);
+        self.closed = true;
+        self.backend.cancel();
+    }
+
+    fn playback_busy(&self, view: &KadrView) -> bool {
+        self.active || view.is_preparing() || view.is_session_stopping()
     }
 
     fn invalidate_source(&mut self, view: &mut KadrView, cx: &mut Context<KadrView>) {
@@ -154,7 +233,7 @@ impl Desktop {
     fn watch(
         &mut self,
         resume: bool,
-        preferences: kadr_engine::PlaybackPreferences,
+        overrides: PlaybackOverrides,
         view: &mut KadrView,
         cx: &mut Context<KadrView>,
     ) {
@@ -166,27 +245,29 @@ impl Desktop {
         if self.movie_choice == MovieChoice::Explicit {
             view.set_movie_watch_pending(false, cx);
             if self.playback_available() {
-                self.launch(
-                    Command::PlayWithPreferences {
-                        resume,
-                        preferences,
-                    },
-                    view,
-                    cx,
-                );
+                self.launch(Command::PlayWithOverrides { resume, overrides }, view, cx);
             } else {
                 view.show_source_overlay(cx);
             }
             return;
         }
         view.show_source_overlay(cx);
+        if self.sources.complete {
+            self.recommend_for_title(view);
+        }
         if !self.sources.discovering()
             && !self.movie_choice.is_watching_release()
-            && self.settings.as_ref().is_some_and(|settings| {
-                settings.catalog_enabled && settings.network.torrents_enabled
-            })
+            && self.network_discovery_enabled()
         {
             self.discover(false, view, cx);
+        }
+    }
+
+    fn recommend_for_title(&mut self, view: &KadrView) {
+        let overrides = models::playback_overrides(view.playback_options());
+        if overrides.preferred_resolution.is_some() || overrides.preferred_language.is_some() {
+            self.backend
+                .dispatch(Command::RecommendPlaybackWithOverrides(overrides));
         }
     }
 
@@ -198,7 +279,7 @@ impl Desktop {
     ) -> bool {
         self.source_requests.begin();
         let release = match &command {
-            Command::WatchSource { index, .. } => Some(*index),
+            Command::WatchSourceWithOverrides { index, .. } => Some(*index),
             _ => None,
         };
         // Stop must work during metadata resolution and process launch, not just
@@ -213,6 +294,38 @@ impl Desktop {
         view.begin_session_preparation("Подготовка видео…", release, cx);
         view.set_status(UiStatus::info("Подготавливаем видео…"), cx);
         true
+    }
+
+    fn request_next_episode(&mut self, id: &str, view: &mut KadrView, cx: &mut Context<KadrView>) {
+        if self.next_episode == NextEpisodeTransition::Idle
+            && view.can_play_next_episode(id)
+            && self.dispatch(Command::PlayNextEpisode(id.to_owned()), view, cx)
+        {
+            self.source_requests.begin();
+            self.next_episode = NextEpisodeTransition::Requested(id.to_owned());
+            view.set_preparing(true, cx);
+        }
+    }
+
+    fn acknowledge_next_episode(
+        &mut self,
+        id: &str,
+        accepted: bool,
+        view: &mut KadrView,
+        cx: &mut Context<KadrView>,
+    ) {
+        if !self.next_episode.acknowledge(id, accepted) {
+            return;
+        }
+        if accepted {
+            self.invalidate_source(view, cx);
+            self.requested_media = None;
+            self.watch_resume = false;
+            self.sources.prepare();
+            view.begin_session_preparation("Переходим к следующей серии…", None, cx);
+        } else {
+            view.set_preparing(false, cx);
+        }
     }
 
     fn show_source_preparation(
@@ -238,8 +351,57 @@ impl Desktop {
     }
 }
 
+pub fn open_settings(state: &Rc<RefCell<Desktop>>, cx: &mut App) {
+    // Defer until GPUI returns the currently dispatching window to the app.
+    let state = Rc::downgrade(state);
+    cx.defer(move |cx| {
+        if let Some(state) = state.upgrade() {
+            let main = state.borrow().main.upgrade();
+            if let Some(main) = main {
+                settings::open(&state, &main, None, cx);
+            }
+        }
+    });
+}
+
+/// Close settings first so its latest native bounds enter the same worker queue as settings edits.
+pub fn request_quit(state: Rc<RefCell<Desktop>>, cx: &App) {
+    {
+        let mut desktop = state.borrow_mut();
+        if desktop.quitting {
+            return;
+        }
+        desktop.quitting = true;
+    }
+    cx.spawn(async move |cx| {
+        let pending = cx
+            .update(|cx| {
+                let mut desktop = state.borrow_mut();
+                settings::close(&mut desktop, cx);
+                if desktop.preferences.has_pending_writes() {
+                    let (done, pending) = tokio::sync::oneshot::channel();
+                    desktop.quit_waiter = Some(done);
+                    let deadline = cx
+                        .background_executor()
+                        .timer(std::time::Duration::from_millis(500));
+                    Some((pending, deadline))
+                } else {
+                    None
+                }
+            })
+            .ok()
+            .flatten();
+        if let Some((pending, deadline)) = pending {
+            let _ = futures_util::future::select(Box::pin(pending), Box::pin(deadline)).await;
+        }
+        let _ = cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
 pub fn attach(
     view: &Entity<KadrView>,
+    main_window: AnyWindowHandle,
     poster_policy: PosterPolicy,
     smoke_ui: bool,
     cx: &mut App,
@@ -249,12 +411,15 @@ pub fn attach(
         backend,
         ready: false,
         closed: false,
+        quitting: false,
+        quit_waiter: None,
         active: false,
         playable: false,
-        settings: None,
-        requested_settings: None,
+        preferences: settings::SettingsController::default(),
+        smoke_ui,
+        main: view.downgrade(),
+        main_window,
         source_requests: SourceRequests::default(),
-        cache_requests: SourceRequests::default(),
         suggested_filename: String::new(),
         last_search: String::new(),
         media_id: None,
@@ -266,9 +431,9 @@ pub fn attach(
         watch_resume: true,
         catalog_requests: std::array::from_fn(|_| None),
         genre_requested: [false; 2],
-        pending_discovery: None,
         resuming_library: false,
         source_input_invalid: false,
+        next_episode: NextEpisodeTransition::Idle,
     }));
     let state = desktop.clone();
     cx.subscribe(view, move |view, event, cx| match event {
@@ -290,7 +455,7 @@ pub fn attach(
             open_torrent(&state, &view, attach, cx);
         }
         UiEvent::Save => save_to(&state, &view, cx),
-        UiEvent::ChooseCacheDirectory => choose_cache_directory(&state, &view, cx),
+        UiEvent::OpenSettings(section) => settings::open(&state, &view, *section, cx),
         _ => view.update(cx, |view, cx| {
             let mut state = state.borrow_mut();
             match event {
@@ -300,7 +465,7 @@ pub fn attach(
                     state.dispatch(Command::Search(query.clone()), view, cx);
                 }
                 UiEvent::Browse => {
-                    if state.dispatch(Command::Browse, view, cx) {
+                    if state.catalog_enabled() && state.dispatch(Command::Browse, view, cx) {
                         view.set_browse_state(
                             SectionState::Loading("Загружаем каталог…".into()),
                             cx,
@@ -388,7 +553,8 @@ pub fn attach(
                     if !state.active {
                         state.watch_resume = true;
                         view.show_source_overlay(cx);
-                        if !state.sources.discovering()
+                        if state.network_discovery_enabled()
+                            && !state.sources.discovering()
                             && state.movie_choice != MovieChoice::Explicit
                             && !state.movie_choice.is_watching_release()
                         {
@@ -396,8 +562,10 @@ pub fn attach(
                         }
                     }
                 }
+                UiEvent::PlayNextEpisode(id) => state.request_next_episode(id, view, cx),
                 UiEvent::DiscoverSources => {
                     if !state.active
+                        && state.network_discovery_enabled()
                         && (!state.sources.discovering() || state.sources.complete)
                         && state.movie_choice != MovieChoice::Explicit
                     {
@@ -408,7 +576,7 @@ pub fn attach(
                 UiEvent::WatchMovie => {
                     state.watch(
                         true,
-                        models::playback_preferences(view.playback_options()),
+                        models::playback_overrides(view.playback_options()),
                         view,
                         cx,
                     );
@@ -419,7 +587,7 @@ pub fn attach(
                 } => {
                     state.watch(
                         *resume,
-                        models::playback_preferences(preferences.clone()),
+                        models::playback_overrides(preferences.clone()),
                         view,
                         cx,
                     );
@@ -428,9 +596,9 @@ pub fn attach(
                     let resume = state.watch_resume;
                     if !state.active
                         && state.start_player(
-                            Command::WatchSource {
+                            Command::WatchSourceWithOverrides {
                                 index: *index,
-                                preferences: models::playback_preferences(view.playback_options()),
+                                overrides: models::playback_overrides(view.playback_options()),
                                 resume,
                             },
                             view,
@@ -512,9 +680,9 @@ pub fn attach(
                 UiEvent::Play | UiEvent::PlayFromStart => {
                     let resume = matches!(event, UiEvent::Play) && state.watch_resume;
                     state.launch(
-                        Command::PlayWithPreferences {
+                        Command::PlayWithOverrides {
                             resume,
-                            preferences: models::playback_preferences(view.playback_options()),
+                            overrides: models::playback_overrides(view.playback_options()),
                         },
                         view,
                         cx,
@@ -552,6 +720,7 @@ pub fn attach(
                         );
                     }
                     if state.dispatch(Command::Stop, view, cx) {
+                        state.next_episode = NextEpisodeTransition::Idle;
                         view.set_session_stopping(cx);
                         view.set_status(UiStatus::info("Остановка сессии…"), cx);
                     } else if !state.active {
@@ -589,39 +758,22 @@ pub fn attach(
                     // errors when a card is simply dismissed.
                     state.backend.dispatch(Command::CancelMoviePrefetch);
                 }
-                UiEvent::SetDefaultPlayer(player) => {
-                    if let Some(mut settings) = state.editable_settings() {
-                        settings.default_player = models::preference(*player);
-                        state.update_settings(settings, view, cx);
-                    }
-                }
                 UiEvent::SetSidebarCollapsed(collapsed) => {
-                    state.dispatch(Command::SetSidebarCollapsed(*collapsed), view, cx);
-                }
-                UiEvent::SavePreferences(draft) => {
-                    if let Some(settings) = state.editable_settings() {
-                        match models::settings_from_draft(settings, draft) {
-                            Ok(settings) => state.update_settings(settings, view, cx),
-                            Err(message) => {
-                                view.set_preferences_status(message, cx);
-                                view.set_status(UiStatus::error(message), cx);
-                            }
+                    if state.ready && !state.closed && !state.quitting {
+                        let Desktop {
+                            preferences,
+                            backend,
+                            ..
+                        } = &mut *state;
+                        if !preferences
+                            .patch_app_state(AppStatePatch::SidebarCollapsed(*collapsed), backend)
+                        {
+                            view.set_status(
+                                UiStatus::error("Не удалось сохранить состояние боковой панели."),
+                                cx,
+                            );
                         }
                     }
-                }
-                UiEvent::AllowPlaybackDiscovery => {
-                    if let Some(mut settings) = state.editable_settings() {
-                        settings.catalog_enabled = true;
-                        settings.network.torrents_enabled = true;
-                        state.pending_discovery = Some(view.navigation_revision());
-                        state.update_settings(settings, view, cx);
-                    }
-                }
-                UiEvent::ClearCache => {
-                    state.dispatch(Command::ClearCache, view, cx);
-                }
-                UiEvent::ClearHistory => {
-                    state.dispatch(Command::ClearHistory, view, cx);
                 }
                 UiEvent::SetResumeHidden { media_id, hidden } => {
                     state.dispatch(
@@ -673,11 +825,6 @@ pub fn attach(
                         }
                     }
                     Section::Transfers => state.launch(Command::Play { resume: true }, view, cx),
-                    Section::Settings => {
-                        if let Some(settings) = state.editable_settings() {
-                            state.update_settings(settings, view, cx);
-                        }
-                    }
                     _ => view.set_status(
                         UiStatus::info("Повторите действие в соответствующем разделе."),
                         cx,
@@ -687,17 +834,19 @@ pub fn attach(
                 | UiEvent::PasteSource
                 | UiEvent::OpenTorrent
                 | UiEvent::Save
-                | UiEvent::ChooseCacheDirectory => unreachable!(),
+                | UiEvent::OpenSettings(_) => unreachable!(),
             }
+            let busy = state.playback_busy(view);
+            state.preferences.refresh(busy, cx);
         }),
     })
     .detach();
 
     let state = desktop.clone();
     let quit_poster_policy = poster_policy.clone();
-    cx.on_app_quit(move |_| {
+    cx.on_app_quit(move |cx| {
         quit_poster_policy.set_enabled(false);
-        state.borrow().backend.cancel();
+        state.borrow_mut().shutdown(cx);
         async {}
     })
     .detach();
@@ -711,17 +860,30 @@ pub fn attach(
             if smoke_ui && matches!(&event, Event::Ready { .. }) {
                 eprintln!("kadr-ui-smoke: backend-ready");
             }
-            let Ok(()) = view.update(cx, |view, cx| {
-                let browse = !smoke_ui
-                    && matches!(&event, Event::Ready { settings, .. } if settings.catalog_enabled && settings.trakt_client_id.is_some());
+            let Ok(open_settings) = view.update(cx, |view, cx| {
                 let mut desktop = state.borrow_mut();
+                let app_state_event = matches!(event, Event::AppState(_));
                 apply_event(&mut desktop, view, event, cx);
-                if browse && desktop.dispatch(Command::Browse, view, cx) {
-                    view.set_browse_state(SectionState::Loading("Загружаем подборки…".into()), cx);
+                let busy = desktop.playback_busy(view);
+                desktop.preferences.refresh(busy, cx);
+                if !desktop.preferences.has_pending_writes()
+                    && let Some(done) = desktop.quit_waiter.take()
+                {
+                    let _ = done.send(());
                 }
+                app_state_event
+                    .then(|| desktop.preferences.open_when_ready())
+                    .flatten()
             }) else {
                 break;
             };
+            if let Some(section) = open_settings {
+                let _ = cx.update(|cx| {
+                    if let Some(main) = view.upgrade() {
+                        settings::open(&state, &main, section, cx);
+                    }
+                });
+            }
         }
         poster_policy.set_enabled(false);
         // EOF is terminal: never leave usable launch controls after a worker
@@ -731,15 +893,17 @@ pub fn attach(
         state.ready = false;
         state.active = false;
         state.playable = false;
+        state.quit_waiter.take();
         state.sources.clear();
         state.source_requests.begin();
-        state.cache_requests.begin();
         let _ = view.update(cx, |view, cx| {
+            state.preferences.disconnect(cx);
             view.set_source_discovery(None, cx);
             view.set_movie_watch_pending(false, cx);
             view.set_preparing(false, cx);
             view.set_playback_available(false, cx);
             view.set_playback_active(false, cx);
+            view.set_next_episode(None, cx);
             view.set_transfer(None, cx);
             view.set_status(
                 UiStatus::error("Медиаядро завершило работу. Перезапустите приложение."),
@@ -753,86 +917,35 @@ pub fn attach(
 
 fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut Context<KadrView>) {
     match event {
-        Event::Ready { settings, cache } => {
+        Event::Ready { cache, .. } => {
             if state.closed {
                 return;
             }
             state.ready = true;
-            view.set_sidebar_collapsed(settings.sidebar_collapsed, cx);
+            state.preferences.cache = cache;
             view.set_catalog_years((1888..=models::current_year()).rev().collect(), cx);
-            publish_settings(view, &settings, cx);
-            state.settings = Some(settings);
-            view.set_preferences_status("Настройки загружены из локального хранилища.", cx);
-            view.set_section_state(
-                Section::Settings,
-                cache.map_or_else(
-                    || SectionState::Unavailable("Объём кэша пока неизвестен.".into()),
-                    |usage| SectionState::Empty(models::cache_usage(&usage)),
-                ),
-                cx,
-            );
             view.set_status(
                 UiStatus::info("Готово. Найдите видео или откройте свой источник."),
                 cx,
             );
             view.set_playback_available(state.playback_available(), cx);
         }
-        Event::PreferencesSaved(settings) => {
-            if state.requested_settings.as_ref().is_some_and(|requested| {
-                let mut requested = requested.clone();
-                requested.sidebar_collapsed = settings.sidebar_collapsed;
-                requested == settings
-            }) {
-                state.requested_settings = None;
-            }
-            let catalog_changed = state.settings.as_ref().is_some_and(|old| {
-                settings.trakt_client_id != old.trakt_client_id
-                    || settings.catalog_enabled != old.catalog_enabled
-            });
-            if catalog_changed || !settings.catalog_enabled {
-                state.catalog_requests = std::array::from_fn(|_| None);
-                state.genre_requested = [false; 2];
-            }
-            if !settings.catalog_enabled && state.sources.discovering() {
-                state.invalidate_source(view, cx);
-            }
-            publish_settings(view, &settings, cx);
-            if catalog_changed
-                && settings.catalog_enabled
-                && state.dispatch(Command::Browse, view, cx)
-            {
-                view.set_browse_state(SectionState::Loading("Загружаем подборки…".into()), cx);
-            }
-            state.settings = Some(settings);
-            if state.pending_discovery.take() == Some(view.navigation_revision())
-                && state
-                    .settings
-                    .as_ref()
-                    .is_some_and(|s| s.catalog_enabled && s.network.torrents_enabled)
-            {
-                state.discover(false, view, cx);
-            }
-            view.set_preferences_status(
-                if state.requested_settings.is_some() {
-                    "Предыдущие настройки сохранены. Ожидается подтверждение последних изменений…"
-                } else {
-                    "Настройки сохранены. Плеер применяется при следующем запуске."
-                },
-                cx,
-            );
+        Event::PreferencesSaved(_)
+        | Event::PreferencesRejected { .. }
+        | Event::SourcePreferences(_) => {}
+        Event::SettingsState(snapshot) => {
+            state.publish_settings(&snapshot, view, cx);
+            state.preferences.snapshot = Some(snapshot);
         }
-        Event::PreferencesRejected { settings, message } => {
-            state.pending_discovery = None;
-            state.requested_settings = None;
-            publish_settings(view, &settings, cx);
-            state.settings = Some(settings);
-            view.set_preferences_status(
-                "Изменение не применено; сохранённые настройки оставлены.",
-                cx,
-            );
-            view.set_status(UiStatus::error(message), cx);
+        Event::SettingsResult(result) => {
+            state.publish_settings(&result.state, view, cx);
+            let busy = state.playback_busy(view);
+            state.preferences.finish(result, busy, cx);
         }
-        Event::SourcePreferences(_) => {}
+        Event::AppState(app_state) => {
+            state.preferences.acknowledge_app_state(app_state);
+            view.set_sidebar_collapsed(app_state.sidebar_collapsed, cx);
+        }
         Event::Status(level, message) => {
             view.set_status(
                 match level {
@@ -843,23 +956,35 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 cx,
             );
         }
-        Event::SidebarCollapsed(collapsed) => {
-            if let Some(settings) = &mut state.settings {
-                settings.sidebar_collapsed = collapsed;
-            }
-            view.set_sidebar_collapsed(collapsed, cx);
-        }
+        Event::SidebarCollapsed(_) => {}
         Event::PlaybackActive(active) => {
             if !view.is_session_stopping() {
-                state.set_playback_active(active, view, cx);
+                if !active && state.next_episode != NextEpisodeTransition::Idle {
+                    // This may be the previous player exiting before the handoff completes.
+                    state.active = false;
+                    view.set_playback_active(false, cx);
+                } else {
+                    state.next_episode = NextEpisodeTransition::Idle;
+                    state.set_playback_active(active, view, cx);
+                }
             }
         }
-        Event::PlaybackStopped => state.set_playback_active(false, view, cx),
+        Event::PlaybackStopped => {
+            state.next_episode = NextEpisodeTransition::Idle;
+            view.set_next_episode(None, cx);
+            state.set_playback_active(false, view, cx);
+        }
+        Event::NextEpisode(offer) => view.set_next_episode(offer.map(models::next_episode), cx),
+        Event::NextEpisodeTransition { id, accepted } => {
+            state.acknowledge_next_episode(&id, accepted, view, cx);
+        }
         Event::PlaybackFailed(_) if view.is_session_stopping() => {}
         Event::PlaybackFailed(message) => {
             state.movie_choice = MovieChoice::Explicit;
             view.set_playback_error(message, cx);
-            view.show_source_overlay(cx);
+            if !matches!(state.next_episode, NextEpisodeTransition::Switching { .. }) {
+                view.show_source_overlay(cx);
+            }
         }
         Event::MovieWatchNeedsInput(stamp) => {
             if stamp.is_current() && state.movie_choice.is_watching_release() {
@@ -934,11 +1059,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             }
         }
         Event::CatalogGenres { kind, result } => {
-            if state
-                .settings
-                .as_ref()
-                .is_some_and(|settings| settings.catalog_enabled)
-            {
+            if state.catalog_enabled() {
                 let kind = models::ui_kind(kind);
                 state.genre_requested[usize::from(kind == kadr_ui::MediaKind::Series)] =
                     result.is_ok();
@@ -986,6 +1107,9 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             state.episode = episode;
             view.set_media_detail(media.map(|media| models::media_card(*media)), cx);
             view.set_catalog_episode(episode, cx);
+            if matches!(state.next_episode, NextEpisodeTransition::Switching { .. }) {
+                view.remember_selected_episode();
+            }
             view.set_media_favorite(favorite, cx);
             if opened_card.is_some()
                 && view.detail_visible()
@@ -1029,12 +1153,18 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             );
             state.sources.complete = pending == 0;
             if pending == 0 {
+                state.recommend_for_title(view);
                 view.set_section_state(
                     Section::Sources,
                     SectionState::Empty("Поиск завершён.".into()),
                     cx,
                 );
             }
+        }
+        Event::PlaybackRecommendation { stamp, index }
+            if stamp.is_current() && state.sources.discovering() && state.sources.complete =>
+        {
+            view.set_source_recommendation(index, cx);
         }
         Event::PlaybackRecommendation { .. } | Event::RuTrackerLogin { .. } => {}
         // Cancellation and queued metadata events must not erase a local
@@ -1163,6 +1293,16 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             );
         }
         Event::LibraryOpened { source_available } => {
+            if let NextEpisodeTransition::Switching {
+                source_available: available,
+            } = &mut state.next_episode
+            {
+                *available = Some(source_available);
+                if source_available {
+                    state.movie_choice = MovieChoice::Explicit;
+                }
+                return;
+            }
             let library_intent = state.library_intent.take();
             if state.resuming_library {
                 if source_available {
@@ -1184,7 +1324,17 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             }
         }
         Event::LibraryPreparationFinished(stamp) => {
-            if stamp.is_current() && std::mem::take(&mut state.resuming_library) {
+            if !stamp.is_current() {
+                return;
+            }
+            if let NextEpisodeTransition::Switching { source_available } = state.next_episode {
+                state.next_episode = NextEpisodeTransition::Idle;
+                state.set_playback_active(false, view, cx);
+                view.show_next_episode_sources(cx);
+                if source_available == Some(false) && state.network_discovery_enabled() {
+                    state.discover(false, view, cx);
+                }
+            } else if std::mem::take(&mut state.resuming_library) {
                 view.set_preparing(false, cx);
                 view.set_transfer(None, cx);
                 view.show_source_overlay(cx);
@@ -1201,7 +1351,9 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
         }
         Event::Transfer(transfer) => {
             let active = transfer.is_some();
-            view.set_transfer(transfer.map(models::transfer_view), cx);
+            if active || !matches!(state.next_episode, NextEpisodeTransition::Switching { .. }) {
+                view.set_transfer(transfer.map(models::transfer_view), cx);
+            }
             view.set_section_state(
                 Section::Transfers,
                 SectionState::Empty(
@@ -1215,19 +1367,8 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 cx,
             );
         }
-        Event::CacheUsage(usage) => {
-            view.set_section_state(
-                Section::Settings,
-                SectionState::Empty(models::cache_usage(&usage)),
-                cx,
-            );
-        }
+        Event::CacheUsage(usage) => state.preferences.cache = Some(usage),
     }
-}
-
-fn publish_settings(view: &mut KadrView, settings: &Settings, cx: &mut Context<KadrView>) {
-    view.set_default_player(models::choice(settings.default_player), cx);
-    view.set_preferences(models::preferences_draft(settings), cx);
 }
 
 fn select_source(
@@ -1356,46 +1497,6 @@ fn save_to(state: &Rc<RefCell<Desktop>>, view: &Entity<KadrView>, cx: &mut App) 
     .detach();
 }
 
-fn choose_cache_directory(state: &Rc<RefCell<Desktop>>, view: &Entity<KadrView>, cx: &mut App) {
-    if !state.borrow().ready {
-        return;
-    }
-    let revision = state.borrow_mut().cache_requests.begin();
-    let paths = cx.prompt_for_paths(PathPromptOptions {
-        files: false,
-        directories: true,
-        multiple: false,
-        prompt: Some("Каталог временного видеокэша".into()),
-    });
-    let state = state.clone();
-    let view = view.downgrade();
-    cx.spawn(async move |cx| {
-        let result = paths.await;
-        let _ = view.update(cx, |view, cx| {
-            let mut state = state.borrow_mut();
-            if !state.ready || state.closed || !state.cache_requests.is_current(revision) {
-                return;
-            }
-            match result {
-                Ok(Ok(Some(paths))) => {
-                    if let Some(path) = paths.into_iter().next()
-                        && let Some(mut settings) = state.editable_settings()
-                    {
-                        settings.cache_directory = Some(path);
-                        state.update_settings(settings, view, cx);
-                    }
-                }
-                Ok(Ok(None)) => {}
-                _ => view.set_status(
-                    UiStatus::error("Не удалось открыть диалог выбора каталога."),
-                    cx,
-                ),
-            }
-        });
-    })
-    .detach();
-}
-
 fn home_directory() -> PathBuf {
     // Environment lookup is not filesystem IO. Never canonicalize or inspect
     // the destination here; the native dialog and worker handle it.
@@ -1407,7 +1508,29 @@ fn home_directory() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::SourceRequests;
+    use super::{NextEpisodeTransition, SourceRequests};
+
+    #[test]
+    fn next_episode_acknowledgement_is_correlated_and_duplicate_rejection_is_ignored() {
+        let mut transition = NextEpisodeTransition::Requested("episode".into());
+        assert!(!transition.acknowledge("stale-id", false));
+        assert_eq!(
+            transition,
+            NextEpisodeTransition::Requested("episode".into())
+        );
+        assert!(transition.acknowledge("episode", true));
+        assert!(!transition.acknowledge("episode", false));
+        assert_eq!(
+            transition,
+            NextEpisodeTransition::Switching {
+                source_available: None
+            }
+        );
+
+        let mut transition = NextEpisodeTransition::Requested("episode".into());
+        assert!(transition.acknowledge("episode", false));
+        assert_eq!(transition, NextEpisodeTransition::Idle);
+    }
 
     #[test]
     fn old_picker_results_and_errors_cannot_replace_newer_paste_or_launch() {

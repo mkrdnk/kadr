@@ -18,17 +18,17 @@ shared concurrently, and transactions do not span UI/network/player work.
 
 ```rust
 use kadr_storage::{
-    AppPaths, MediaId, PlaybackProgress, PlaybackTarget, ProgressOrigin,
-    StoredSource, Storage,
+    AppPaths, CacheLimit, MediaId, PlaybackProgress, PlaybackTarget, ProgressOrigin,
+    SettingsFile, SettingsPatch, StoredSource, Storage,
 };
 
 // Run this entire block on the storage worker, not inside a GPUI callback.
 fn worker_example() -> kadr_storage::Result<()> {
     let paths = AppPaths::discover()?;
     let mut storage = Storage::open_default(&paths)?;
-    let mut settings = storage.load_settings()?;
-    settings.cache_limit_bytes = 2 * 1024 * 1024 * 1024;
-    storage.save_settings(&settings)?;
+    let file = SettingsFile::new(&paths);
+    file.load_or_migrate(&mut storage)?;
+    file.patch(&mut storage, SettingsPatch::CacheLimit(CacheLimit::Fixed(2 << 30)))?;
 
     // Source descriptors are sensitive user-approved inputs, not log messages.
     let descriptor = StoredSource::Link("https://example.org/video.mp4".into());
@@ -87,16 +87,17 @@ vault (macOS Keychain or Linux Secret Service), never SQLite.
 | Linux | `$XDG_DATA_HOME/kadr`, fallback `~/.local/share/kadr` | `$XDG_CONFIG_HOME/kadr`, fallback `~/.config/kadr` | `$XDG_CACHE_HOME/kadr`, fallback `~/.cache/kadr` |
 | macOS | `~/Library/Application Support/kadr` | `~/Library/Application Support/kadr` | `~/Library/Caches/kadr` |
 
-SQLite is `kadr.sqlite3` in the data directory. Settings are in SQLite, not a
-second configuration file; the configuration directory is reserved for future
-file-based configuration. Video bytes never belong in SQLite.
+SQLite uses `kadr.sqlite3` in the data directory. The configuration directory
+contains the user-editable `settings.toml`. Sidebar state, Settings window
+bounds and its last section are persisted through `AppState` in SQLite.
+Video payload and its cache index live in the cache directory.
 
 Discovery does not create directories. `Storage::open_default(&paths)` creates
 the app directories and opens the DB. `Storage::open(&absolute_path)` opens a
 specific DB but requires its parent to exist.
 `AppPaths::from_roots(data, config, cache)` accepts explicit app-specific
 absolute roots; it rejects relative paths, parent traversal and NULs. This is
-the integration point for explicit roots. `Settings::cache_directory` separately
+the integration point for explicit roots. `UserSettings::cache_directory`
 persists an optional absolute cache override; `None` means `AppPaths::cache_dir()`.
 The cache adapter must select that root, create it privately and implement any
 relocation policy. Saving settings neither creates an override nor moves files.
@@ -109,35 +110,43 @@ here extracts torrent files, copies media, or creates saved-media destinations.
 
 ## Settings and validation
 
-`Settings` has public editable fields and `validate()`. `save_settings` validates
-before an atomic singleton write; `load_settings` validates persisted values.
-Invalid/corrupt values produce errors rather than silently resetting defaults.
+The desktop calls `SettingsFile::load_or_migrate` and applies individual
+`SettingsPatch` values on its worker. A patch rereads the file, validates it
+and atomically replaces the affected values while preserving unrelated keys
+and comments. The engine applies the requested fields to its runtime settings.
+Unrelated manual edits take effect on restart, when the valid file is read in full.
 
-| Setting | Default | Accepted values |
+| TOML key | New profile | Accepted values |
 |---|---|---|
-| `default_player` | `PlayerPreference::Mpv` | `Mpv`, `Vlc`, `Browser` |
-| `sidebar_collapsed` | `false` | bool; persists the compact sidebar without changing playback or network settings |
-| `network.torrents_enabled` | `false` | explicit bool |
-| `network.download` | 10 MiB/s | `Paused`, `BytesPerSecond(1..=i64::MAX)`, `Unlimited` |
-| `network.upload` | `Paused` | same explicit rate-limit enum |
+| `playback.player` | `"auto"` | `"auto"`, `"mpv"`, `"vlc"`, `"browser"` |
+| `playback.resolution` | `"auto"` | `"auto"` or a positive pixel height up to 16,384 |
+| `playback.language` | `"auto"` | `"auto"` or a language tag accepted by the application |
+| `playback.subtitles` | `"player-default"` | `"player-default"` or `"off"` |
+| `playback.prefetch_next_episode` | `true` | boolean |
+| `catalog.enabled` | `true` | boolean |
+| `network.torrents_enabled` | `false` | boolean |
+| `network.download` | 10 MiB/s | `"paused"`, `"unlimited"`, or integer bytes/s |
+| `network.upload` | `"paused"` | same values as download |
 | `network.max_connections` | 64 | 1..=4096 |
-| `cache_limit_bytes` | 10 GiB | 1 MiB..=i64::MAX bytes |
-| `catalog_enabled` | `true` | explicit bool; permits user-initiated catalog actions only |
-| `cache_directory` | `None` | platform cache default, or absolute user-selected path without `..` or NUL |
+| `network.catalog_proxy` | omitted | HTTP(S) or SOCKS5 endpoint without credentials |
+| `cache.limit` | `"auto"` | `"auto"` or a fixed size in bytes from 1 MiB to `i64::MAX` |
+| `cache.directory` | omitted | absolute user-selected path without `..` or NUL |
 
-These are conservative, **provisional policy defaults**, not measured capacities,
-performance SLOs, or enforcement by this crate. BitTorrent remains disabled until
-the application explains peer uploading and the user enables it. An eventual
-engine must honor explicit pause/limit/unlimited semantics (zero must not turn
-into unlimited). No telemetry, network request, source resolution, or background
-download is started by opening storage.
-Catalog enabled does not authorize startup/background fetching: the application
-must issue a request only after a user action. Source-provider preferences never
-override the catalog or BitTorrent permission. The separate `auto_discover`
-source preference is off by default, including after migration, and permits
-card-scoped source lookup but not automatic playback. Settings writes
-preserve all fields in one atomic singleton
-upsert; editors should load, clone/edit, and save the full snapshot.
+The engine additionally restricts numeric rates to 16 KiB/s through
+`u32::MAX` bytes/s. A migrated non-UTF-8 path is represented using a tagged
+native encoding in TOML. The Trakt application ID is supplied at build time.
+The SQLite source-provider preferences and discovery records remain available
+to engine clients. Provider choices remain subject to the catalog and BitTorrent
+permissions. Opening storage performs no network operations.
+
+For a legacy profile with no TOML, migration copies the existing player as an
+explicit choice and the cache limit as a fixed size. It also brings over the
+cache path, catalog and network preferences, consent, proxy and valid playback
+preferences. A new profile gets Auto for player and cache. SQLite marks TOML
+authoritative after a valid file exists. A malformed file or a file missing after
+migration leaves the local library available with safe settings and network
+access disabled. The user can fix the file and restart, or explicitly reset
+the file from the Settings window. Reset writes the normal defaults.
 
 ## Schema, migrations and failure behavior
 
@@ -195,6 +204,11 @@ those at version 12. New and upgraded profiles start with an empty Client ID.
 Version 14 adds `resume_hidden` for titles hidden from Continue Watching,
 `series_episodes` for known season and episode numbers, and `resume_eof` for
 confirmed playback endings. Hiding a title preserves its history and progress.
+
+Version 15 adds `app_state` for the settings-file migration marker, window
+bounds and last Settings section. Sidebar state remains in its existing SQLite
+slot. The old settings row remains available to migration and compatibility
+callers.
 
 Opening uses `BEGIN IMMEDIATE`, checks the version, applies the entire missing
 migration chain and updates `user_version` in **one transaction**. Any failure
@@ -375,7 +389,8 @@ query tokens), full magnets (including private trackers/display names), private
 necessary for restart/resume; SPEC's prohibition on logging URLs is not a
 prohibition on explicitly retaining user-approved source input.
 
-The database is plaintext, not encrypted. New DB files use 0600 on Unix and app
+The database and settings document are plaintext. New DB and settings files
+use 0600 on Unix and app
 directories 0700; existing permissions are not silently changed. OS access
 controls, backups and filesystem snapshots still matter. `Debug` redacts source
 descriptors, media snapshots, saved files, settings, directories, handles and
@@ -396,7 +411,9 @@ CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0 \
 cargo fmt -p kadr-storage -- --check
 ```
 
-The crate tests use temporary databases: reopen/settings persistence, invalid
+The crate tests use temporary profiles. `tests/settings_file.rs` exercises fresh
+defaults, legacy migration, atomic patches, restart, invalid or missing files
+and explicit reset. Database tests cover settings compatibility, invalid
 writes, corrupt reads, successful genuine v1/v2 upgrades, full-chain/v1/v2
 migration rollback,
 future-version byte preservation, favorites/history independence, movie/episode/

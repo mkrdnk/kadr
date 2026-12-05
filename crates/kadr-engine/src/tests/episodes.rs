@@ -4,6 +4,8 @@
 
 use super::*;
 
+mod next;
+
 fn consent(app: &mut App) {
     let mut settings = app.ready();
     settings.network.torrents_enabled = true;

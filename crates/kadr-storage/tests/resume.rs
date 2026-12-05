@@ -71,7 +71,8 @@ fn v13_resume_migration_and_dismissal_preserve_library_data_through_restart() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "DROP TABLE resume_hidden;
+            "DROP TABLE app_state;
+         DROP TABLE resume_hidden;
          DROP TABLE resume_eof;
          DROP TABLE series_episodes;
          PRAGMA user_version = 13;",
@@ -730,5 +731,5 @@ fn v3_late_migration_failure_rolls_back_the_entire_new_database_chain() {
             .unwrap(),
         "preserve"
     );
-    assert_eq!(SCHEMA_VERSION, 14);
+    assert_eq!(SCHEMA_VERSION, 15);
 }

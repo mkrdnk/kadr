@@ -3,7 +3,8 @@ use gpui::{FontWeight, MouseButton, rgba};
 use super::*;
 use crate::screens::{bytes, metric, rate_metric};
 
-pub(super) const SESSION_CLEARANCE: f32 = 88.;
+pub(super) const SESSION_HEIGHT: f32 = 72.;
+pub(super) const NEXT_EPISODE_HEIGHT: f32 = 44.;
 
 impl KadrView {
     pub(super) fn run_search(&mut self, open_result: bool, cx: &mut Context<Self>) {
@@ -213,7 +214,31 @@ impl KadrView {
         modal::surface(width, height, 640., 480., header, content, footer)
     }
 
-    pub(super) fn session_bar(&self, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn playback_panel(
+        &self,
+        width: f32,
+        session_visible: bool,
+        next_episode: Option<&NextEpisode>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .absolute()
+            .right(px(12.))
+            .bottom(px(10.))
+            .w(px((width - 24.).clamp(0., 500.)))
+            .rounded(px(7.))
+            .bg(rgb(ELEVATED))
+            .shadow_md()
+            .occlude()
+            .when(session_visible, |panel| panel.child(self.session_bar(cx)))
+            .when_some(next_episode, |panel, episode| {
+                panel.child(self.next_episode_row(episode, session_visible, cx))
+            })
+    }
+
+    fn session_bar(&self, cx: &mut Context<Self>) -> Div {
         let transfer = self.model.transfer.as_ref();
         let stage = if self.model.session_stopping {
             "Останавливаем сеанс…"
@@ -231,19 +256,11 @@ impl KadrView {
             _ => stage.to_owned(),
         };
         div()
-            .absolute()
-            .right(px(12.))
-            .bottom(px(10.))
-            .w(px((width - 24.).clamp(0., 500.)))
-            .h(px(72.))
+            .h(px(SESSION_HEIGHT))
             .px(px(12.))
             .flex()
             .items_center()
             .gap(px(10.))
-            .rounded(px(7.))
-            .bg(rgb(ELEVATED))
-            .shadow_md()
-            .occlude()
             .child(
                 column()
                     .min_w_0()
@@ -281,6 +298,56 @@ impl KadrView {
                 .h(px(32.)),
             )
     }
+
+    fn next_episode_row(
+        &self,
+        episode: &NextEpisode,
+        session_visible: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .h(px(NEXT_EPISODE_HEIGHT))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .when(session_visible, |row| {
+                row.border_t_1().border_color(rgb(BORDER))
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .child(next_episode_text(episode)),
+            )
+            .when(!self.model.playback_active, |row| {
+                let event = UiEvent::PlayNextEpisode(episode.id.clone());
+                let enabled = self.model.accepts(&event);
+                row.child(
+                    self.button(
+                        "play-next-episode",
+                        "Следующая серия",
+                        Command::Emit(event),
+                        true,
+                        enabled,
+                        cx,
+                    )
+                    .flex_shrink_0()
+                    .h(px(30.)),
+                )
+            })
+    }
+}
+
+fn next_episode_text(episode: &NextEpisode) -> String {
+    let mut label = format!("S{:02}E{:02}", episode.season, episode.number);
+    label.push_str(match episode.state {
+        NextEpisodeState::Available => "",
+        NextEpisodeState::Preparing => " · Готовится",
+        NextEpisodeState::Ready => " · Готова",
+    });
+    label
 }
 
 fn session_metrics(transfer: &TransferView) -> Option<[String; 4]> {
@@ -321,6 +388,21 @@ fn hint(key: &'static str, label: &'static str) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_episode_row_shows_only_confirmed_preparation_status() {
+        let mut offer = NextEpisode {
+            id: "known-target".into(),
+            season: 2,
+            number: 1,
+            state: NextEpisodeState::Preparing,
+        };
+        assert_eq!(next_episode_text(&offer), "S02E01 · Готовится");
+        offer.state = NextEpisodeState::Ready;
+        assert_eq!(next_episode_text(&offer), "S02E01 · Готова");
+        offer.state = NextEpisodeState::Available;
+        assert_eq!(next_episode_text(&offer), "S02E01");
+    }
 
     #[test]
     fn session_metrics_distinguish_indexed_seeds_live_peers_and_selected_file_bytes() {

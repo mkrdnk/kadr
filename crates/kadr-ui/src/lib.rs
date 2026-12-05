@@ -16,6 +16,7 @@ mod modal;
 mod model;
 mod navigation;
 mod screens;
+pub mod settings_window;
 mod source_dialog;
 
 pub use catalog_page::{CatalogGenre, CatalogPage, CatalogRequest, CatalogSort};
@@ -29,6 +30,11 @@ use gpui::{
 };
 use icons::icon;
 use model::ShellModel;
+
+use settings_window::{SettingsPlayer, SettingsSection, SettingsValues};
+
+const CATALOG_UNAVAILABLE: &str =
+    "В этой сборке каталог Trakt недоступен. Можно открыть свой источник или локальную библиотеку.";
 
 const BACKGROUND: u32 = 0x141416;
 const SIDEBAR: u32 = 0x19191c;
@@ -56,8 +62,8 @@ pub struct KadrView {
     focus: Option<FocusHandle>,
     inputs: Option<screens::Inputs>,
     library_filter: screens::LibraryFilter,
-    preferences_loaded: bool,
-    applied_catalog_enabled: bool,
+    settings: Option<SettingsValues>,
+    catalog_available: bool,
     detail_open: bool,
     detail_from: Section,
     detail_from_search: bool,
@@ -100,17 +106,14 @@ enum Command {
     SelectDetailSeason(u16),
     ToggleDetailSeasons,
     TogglePlaybackOptions,
-    SetDetailResolution(Option<String>),
-    SetDetailLanguage(Option<String>),
-    SetDetailSubtitlesOff(bool),
+    SetDetailResolution(Option<Option<String>>),
+    SetDetailLanguage(Option<Option<String>>),
+    SetDetailSubtitlesOff(Option<bool>),
     WatchDetail,
     WatchDetailFromStart,
     SourceQuality(SourceQuality),
     ToggleSourceOrder,
-    SavePreferences,
     AssignEpisode,
-    ToggleTorrents,
-    ToggleCatalog,
     FilterLibrary(screens::LibraryFilter),
     ScrollResume(i8),
     BackToResults,
@@ -244,8 +247,7 @@ impl KadrView {
         PlaybackOptions {
             preferred_resolution: self.detail.preferred_resolution.clone(),
             preferred_language: self.detail.preferred_language.clone(),
-            subtitles_off: self.detail.subtitles_off
-                && self.model.default_player != PlayerChoice::Browser,
+            subtitles_off: self.detail.subtitles_off,
         }
     }
 
@@ -288,6 +290,15 @@ impl KadrView {
             self.model.session_stopping = false;
         }
         cx.notify();
+    }
+
+    pub fn set_next_episode(&mut self, episode: Option<NextEpisode>, cx: &mut Context<Self>) {
+        self.model.next_episode = episode;
+        cx.notify();
+    }
+
+    pub fn can_play_next_episode(&self, id: &str) -> bool {
+        self.model.can_play_next_episode(id)
     }
 
     pub fn begin_session_preparation(
@@ -382,11 +393,6 @@ impl KadrView {
             self.model.source_discovery_starting = false;
         }
         self.model.states[section.index()] = state;
-        cx.notify();
-    }
-
-    pub fn set_preferences_status(&mut self, status: impl Into<String>, cx: &mut Context<Self>) {
-        self.model.preferences_status = status.into();
         cx.notify();
     }
 
@@ -498,6 +504,11 @@ impl KadrView {
         cx.notify();
     }
 
+    pub fn show_next_episode_sources(&mut self, cx: &mut Context<Self>) {
+        self.show_source_overlay(cx);
+        self.source_dialog.attach_episode_on_import();
+    }
+
     fn close_source_after_launch(&mut self, cx: &mut Context<Self>) {
         if self.model.section == Section::Sources
             && let Some(section) = self.modal_from.take()
@@ -567,6 +578,12 @@ impl KadrView {
         }
         self.refresh_detail_progress();
         cx.notify();
+    }
+
+    pub fn remember_selected_episode(&mut self) {
+        if let (Some(media), Some(episode)) = (&self.model.media, self.model.selected_episode) {
+            self.remembered_episodes.insert(media.id.clone(), episode);
+        }
     }
 
     /// Prefer an explicit previous selection, then measured history, then a
@@ -650,18 +667,15 @@ impl KadrView {
             .collect();
     }
 
-    pub fn set_cache_directory(&mut self, directory: String, cx: &mut Context<Self>) {
-        self.model.preferences.cache_directory = directory.clone();
-        if let Some(inputs) = &self.inputs {
-            inputs
-                .cache_directory
-                .update(cx, |input, cx| input.set_value(directory, cx));
-        }
+    pub fn set_sources(&mut self, rows: Vec<SourceRow>, cx: &mut Context<Self>) {
+        self.model.sources = rows;
         cx.notify();
     }
 
-    pub fn set_sources(&mut self, rows: Vec<SourceRow>, cx: &mut Context<Self>) {
-        self.model.sources = rows;
+    pub fn set_source_recommendation(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        for row in &mut self.model.sources {
+            row.recommended = Some(row.index) == index && !row.possible_match;
+        }
         cx.notify();
     }
 
@@ -750,28 +764,55 @@ impl KadrView {
         cx.notify();
     }
 
-    pub fn set_preferences(&mut self, preferences: PreferencesDraft, cx: &mut Context<Self>) {
-        if let Some(inputs) = &self.inputs {
-            inputs.set_preferences(&preferences, cx);
-        }
-        if !preferences.catalog_enabled
-            || preferences.trakt_client_id != self.model.preferences.trakt_client_id
-        {
+    fn catalog_enabled(&self) -> bool {
+        self.catalog_available
+            && self
+                .settings
+                .as_ref()
+                .is_some_and(|settings| settings.catalog_enabled)
+    }
+
+    pub fn set_settings(
+        &mut self,
+        catalog_available: bool,
+        settings: SettingsValues,
+        cx: &mut Context<Self>,
+    ) {
+        let catalog_changed = self.catalog_available != catalog_available
+            || self.settings.as_ref().is_none_or(|old| {
+                old.catalog_enabled != settings.catalog_enabled || old.proxy != settings.proxy
+            });
+        self.catalog_available = catalog_available;
+        self.set_default_player(
+            match settings.player {
+                SettingsPlayer::Auto | SettingsPlayer::Mpv => PlayerChoice::Mpv,
+                SettingsPlayer::Vlc => PlayerChoice::Vlc,
+                SettingsPlayer::Browser => PlayerChoice::Browser,
+            },
+            cx,
+        );
+        self.settings = Some(settings);
+        if catalog_changed {
             self.catalogs.reset();
             self.model.movies.clear();
             self.model.shows.clear();
             self.model.results.clear();
-            self.model.browse_state = if preferences.catalog_enabled {
+            self.model.browse_state = if !catalog_available {
+                SectionState::Unavailable(CATALOG_UNAVAILABLE.into())
+            } else if self.catalog_enabled() {
                 SectionState::Empty("Каталог ещё не загружен.".into())
             } else {
                 SectionState::Unavailable("Сетевой каталог отключён.".into())
             };
-        } else if !self.applied_catalog_enabled {
-            self.model.browse_state = SectionState::Empty("Каталог ещё не загружен.".into());
+            if self.catalog_enabled()
+                && let Some(kind) = catalog_kind(self.page())
+            {
+                if let Some(request) = self.catalogs.ensure(kind) {
+                    cx.emit(UiEvent::CatalogPage(request));
+                }
+                cx.emit(UiEvent::CatalogGenres(kind));
+            }
         }
-        self.applied_catalog_enabled = preferences.catalog_enabled;
-        self.model.preferences = preferences;
-        self.preferences_loaded = true;
         cx.notify();
     }
 
@@ -801,8 +842,7 @@ impl KadrView {
             }
             Command::Navigate(section) => {
                 self.show_section(*section, cx);
-                if self.applied_catalog_enabled
-                    && self.model.preferences.catalog_enabled
+                if self.catalog_enabled()
                     && let Some(kind) = catalog_kind(*section)
                 {
                     if let Some(request) = self.catalogs.ensure(kind) {
@@ -822,8 +862,7 @@ impl KadrView {
                 self.dismiss_overlay(cx);
             }
             Command::Catalog(kind, action) => {
-                if self.applied_catalog_enabled
-                    && self.model.preferences.catalog_enabled
+                if self.catalog_enabled()
                     && let Some(request) = self.catalogs.dispatch(*kind, action.clone())
                 {
                     cx.emit(UiEvent::CatalogPage(request));
@@ -921,11 +960,8 @@ impl KadrView {
                     }
                     UiEvent::SelectEpisode { season, number } => {
                         self.model.movie_watch_pending = false;
-                        if let Some(media) = &self.model.media {
-                            self.remembered_episodes
-                                .insert(media.id.clone(), (*season, *number));
-                        }
                         self.set_catalog_episode(Some((*season, *number)), cx);
+                        self.remember_selected_episode();
                     }
                     UiEvent::ChooseTorrentFile(index) => {
                         self.model.selected_file = Some(*index);
@@ -954,16 +990,7 @@ impl KadrView {
             }
             Command::Emit(_) => {}
             Command::Search => self.run_search(false, cx),
-            Command::SavePreferences => self.submit_preferences(cx),
             Command::AssignEpisode => self.submit_episode(cx),
-            Command::ToggleTorrents => {
-                self.model.preferences.torrents_enabled = !self.model.preferences.torrents_enabled;
-                cx.notify();
-            }
-            Command::ToggleCatalog => {
-                self.model.preferences.catalog_enabled = !self.model.preferences.catalog_enabled;
-                cx.notify();
-            }
             Command::FilterLibrary(filter) => {
                 self.library_filter = *filter;
                 cx.notify();
@@ -1114,7 +1141,7 @@ impl KadrView {
             .when(
                 section == Section::Sources && !matches!(state, SectionState::Loading(_)),
                 |card| {
-                    card.when_some(self.source_search_notice(), |card, notice| {
+                    card.when_some(self.source_search_notice(), |card, (notice, _)| {
                         card.child(body(notice))
                     })
                 },
@@ -1179,63 +1206,13 @@ impl KadrView {
             })
             .collect()
     }
-
-    fn settings(&self, cx: &mut Context<Self>) -> Div {
-        column()
-            .gap_8()
-            .max_w(px(760.))
-            .child(
-                column()
-                    .gap_3()
-                    .child(section_heading("Плеер по умолчанию"))
-                    .child(div().flex().flex_wrap().gap_2().children(
-                        PlayerChoice::ALL.into_iter().map(|player| {
-                            self.choice(
-                                player.id(),
-                                player.label(),
-                                Command::Emit(UiEvent::SetDefaultPlayer(player)),
-                                self.model.default_player == player,
-                                true,
-                                cx,
-                            )
-                        }),
-                    ))
-                    .child(body(
-                        "Выбор не означает, что плеер установлен. Доступность проверяется \
-                         приложением при запуске; kadr не устанавливает плееры.",
-                    ))
-                    .when(!self.model.preferences_status.is_empty(), |content| {
-                        content.child(body(self.model.preferences_status.clone()))
-                    })
-                    .when(
-                        self.model.default_player == PlayerChoice::Browser,
-                        |content| content.child(browser_warning()),
-                    ),
-            )
-            .child(self.preference_fields(cx))
-            .when(
-                self.show_state(Section::Settings, self.preferences_loaded),
-                |content| content.child(self.state_card(Section::Settings, cx)),
-            )
-            .child(
-                column()
-                    .gap_2()
-                    .child(body(
-                        "Аудиодорожки и субтитры выбираются во внешнем плеере.",
-                    ))
-                    .child(body(
-                        "Сворачивание не останавливает воспроизведение. \
-                         Для остановки используйте кнопку «Остановить» или выход из kadr.",
-                    )),
-            )
-    }
 }
 
 impl Render for KadrView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.inputs.is_none() {
             input::init(cx);
-            self.inputs = Some(screens::Inputs::new(&self.model.preferences, cx));
+            self.inputs = Some(screens::Inputs::new(cx));
         }
         // Establish the root keyboard focus once. Subsequent renders preserve
         // the user's focused control. This is GPUI state, not platform IO.
@@ -1304,7 +1281,6 @@ impl Render for KadrView {
                 }
                 Section::Library | Section::History => utility_page(section, self.library(cx)),
                 Section::Transfers => utility_page(section, self.transfers(cx)),
-                Section::Settings => utility_page(section, self.settings(cx)),
             }
         };
         let status_color = match self.model.status.level {
@@ -1314,8 +1290,19 @@ impl Render for KadrView {
         };
 
         let session_visible = self.model.session_visible();
-        let clearance = if session_visible {
-            dialogs::SESSION_CLEARANCE
+        let next_episode = self.model.next_episode.as_ref().filter(|episode| {
+            !self.model.playback_active || episode.state != NextEpisodeState::Available
+        });
+        let clearance = if session_visible || next_episode.is_some() {
+            16. + if session_visible {
+                dialogs::SESSION_HEIGHT
+            } else {
+                0.
+            } + if next_episode.is_some() {
+                dialogs::NEXT_EPISODE_HEIGHT
+            } else {
+                0.
+            }
         } else {
             0.
         };
@@ -1418,14 +1405,14 @@ impl Render for KadrView {
                                 },
                             ),
                     )
-                    .when(session_visible, |layout| layout.pb(px(clearance))),
+                    .pb(px(clearance)),
             )
             .when(session_visible, |root| {
                 root.child(div().absolute().inset_0().bg(gpui::rgba(0x08080a18)))
             })
             .when_some(overlay, |root, layer| root.child(layer))
-            .when(session_visible, |root| {
-                root.child(self.session_bar(width, cx))
+            .when(clearance > 0., |root| {
+                root.child(self.playback_panel(width, session_visible, next_episode, cx))
             })
     }
 }
@@ -1493,12 +1480,6 @@ fn body(text: impl Into<String>) -> Div {
         .text_size(px(12.))
         .text_color(rgb(MUTED))
         .child(text.into())
-}
-
-fn source_disclosure() -> Div {
-    body(
-        "Trakt предоставляет каталог. При поиске раздач kadr передаёт Popcorn идентификатор IMDb выбранного фильма или сериала.",
-    )
 }
 
 fn browser_warning() -> Div {
@@ -1822,7 +1803,7 @@ mod shell_tests {
         assert!(!view.source_work_active());
         view.detail_open = false;
         view.model.section = Section::Home;
-        assert_eq!(view.source_exit_event(Section::Settings), None);
+        assert_eq!(view.source_exit_event(Section::History), None);
     }
 
     #[test]
@@ -1928,7 +1909,7 @@ mod shell_tests {
             "do not discard a prepared manual source"
         );
         view.model.section = Section::Home;
-        assert_eq!(view.source_exit_event(Section::Settings), None);
+        assert_eq!(view.source_exit_event(Section::History), None);
     }
 
     #[test]

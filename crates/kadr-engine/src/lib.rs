@@ -10,6 +10,7 @@
 mod dto;
 mod playback;
 mod resolver;
+mod settings;
 #[cfg(test)]
 mod tests;
 mod worker;
@@ -20,7 +21,14 @@ pub use dto::{
 };
 pub use kadr_catalog::BrowseCatalog;
 pub use kadr_core::source;
-pub use kadr_storage::{ResumeAction, SourcePreferences, TorznabConfig};
+pub use kadr_storage::{
+    AppState, AppStatePatch, ResumeAction, SettingsSection, SourcePreferences, TorznabConfig,
+    WindowBounds,
+};
+pub use settings::{
+    CacheLimit, PlaybackOverrides, PlayerChoice, SettingsPatch, SettingsResult, SettingsState,
+    SubtitlePreference, UserSettings,
+};
 
 /// Provider-neutral metadata, without actionable source descriptors.
 ///
@@ -100,6 +108,23 @@ pub struct TorrentTransferStatus {
     pub peers: Option<usize>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NextEpisode {
+    /// Opaque target ID to pass to `Command::PlayNextEpisode`.
+    pub id: String,
+    pub episode: LibraryEpisode,
+    pub state: NextEpisodeState,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NextEpisodeState {
+    /// Selection can proceed through the regular source picker.
+    Available,
+    Preparing,
+    /// The startup buffer is verified, or a permanent copy is available.
+    Ready,
+}
+
 pub enum Event {
     Ready {
         settings: Settings,
@@ -110,11 +135,22 @@ pub enum Event {
         settings: Settings,
         message: String,
     },
+    /// Startup state and later changes in effective settings after playback.
+    SettingsState(SettingsState),
+    /// Acknowledgement of a typed patch or explicit reset.
+    SettingsResult(SettingsResult),
+    AppState(AppState),
     SidebarCollapsed(bool),
     Status(Level, String),
     PlaybackActive(bool),
     PlaybackFailed(String),
     PlaybackStopped,
+    NextEpisode(Option<NextEpisode>),
+    /// Acknowledges a requested handoff before the current playback is changed.
+    NextEpisodeTransition {
+        id: String,
+        accepted: bool,
+    },
     /// A requested release needs a file choice, login, or another source.
     MovieWatchNeedsInput(DiscoveryStamp),
     BrowseState(AsyncState<BrowseCatalog>),
@@ -227,6 +263,17 @@ pub enum Command {
         preferences: PlaybackPreferences,
         resume: bool,
     },
+    RecommendPlaybackWithOverrides(PlaybackOverrides),
+    WatchRecommendedWithOverrides {
+        index: usize,
+        overrides: PlaybackOverrides,
+        resume: bool,
+    },
+    WatchSourceWithOverrides {
+        index: usize,
+        overrides: PlaybackOverrides,
+        resume: bool,
+    },
     /// Submit the user's own credentials. The command intentionally has no Debug.
     SignInRuTracker {
         username: String,
@@ -242,6 +289,10 @@ pub enum Command {
         resume: bool,
         preferences: PlaybackPreferences,
     },
+    PlayWithOverrides {
+        resume: bool,
+        overrides: PlaybackOverrides,
+    },
     Stop,
     OpenIn(PlayerPreference),
     SaveTo(PathBuf),
@@ -253,15 +304,32 @@ pub enum Command {
     OpenDesktopLibrary(String),
     PrepareLibraryPlayback(String),
     OpenNextEpisode(String),
+    /// Explicit action on the latest next-episode offer from playback.
+    PlayNextEpisode(String),
     SetResumeHidden {
         media_id: String,
         hidden: bool,
     },
+    /// Compatibility for older clients. Changed fields are saved together.
     UpdateSettings(Settings),
+    PatchSettings {
+        request: u64,
+        patch: SettingsPatch,
+    },
+    ResetSettingsFile {
+        request: u64,
+    },
+    PatchAppState(AppStatePatch),
     SetSidebarCollapsed(bool),
     SetSourcePreferences(SourcePreferences),
     ClearCache,
     ClearHistory,
+    ClearSettingsCache {
+        request: u64,
+    },
+    ClearSettingsHistory {
+        request: u64,
+    },
     UnlinkMedia,
     CancelSources,
     Cancel,
@@ -283,6 +351,7 @@ pub struct Engine {
     movie_prefetch_stop: CancellationToken,
     source_stop: CancellationToken,
     playback_stop: CancellationToken,
+    next_episode_stop: CancellationToken,
     save_stop: CancellationToken,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -364,6 +433,7 @@ impl Engine {
                 catalog_stop,
                 source_stop: shutdown.child_token(),
                 playback_stop: shutdown.child_token(),
+                next_episode_stop: shutdown.child_token(),
                 save_stop: shutdown.child_token(),
                 shutdown,
                 thread: Some(thread),
@@ -455,17 +525,27 @@ impl Engine {
             }
             Command::Play { .. }
             | Command::PlayWithPreferences { .. }
+            | Command::PlayWithOverrides { .. }
             | Command::WatchRelease(_)
             | Command::WatchRecommended { .. }
+            | Command::WatchRecommendedWithOverrides { .. }
             | Command::WatchSource { .. }
+            | Command::WatchSourceWithOverrides { .. }
             | Command::PrepareLibraryPlayback(_) => {
                 if matches!(&command, Command::PrepareLibraryPlayback(_)) {
                     self.catalog_stop.cancel();
                     self.source_stop.cancel();
                 }
                 self.playback_stop.cancel();
+                self.next_episode_stop.cancel();
                 self.playback_stop = self.shutdown.child_token();
                 self.playback_stop.clone()
+            }
+            Command::PlayNextEpisode(_) => {
+                if self.next_episode_stop.is_cancelled() {
+                    self.next_episode_stop = self.shutdown.child_token();
+                }
+                self.next_episode_stop.clone()
             }
             Command::OpenIn(_) => {
                 if self.playback_stop.is_cancelled() {
@@ -482,6 +562,7 @@ impl Engine {
                 self.catalog_stop.cancel();
                 self.source_stop.cancel();
                 self.playback_stop.cancel();
+                self.next_episode_stop.cancel();
                 self.save_stop.cancel();
                 self.shutdown.child_token()
             }
@@ -499,20 +580,6 @@ impl Engine {
             Command::SetSourcePreferences(_) => {
                 self.catalog_stop.cancel();
                 self.source_stop.cancel();
-                self.shutdown.child_token()
-            }
-            Command::UpdateSettings(settings) => {
-                if !settings.catalog_enabled {
-                    self.browse_stop.cancel();
-                    for stop in &self.catalog_pages {
-                        stop.cancel();
-                    }
-                    self.genre_stop.cancel();
-                    self.catalog_stop.cancel();
-                }
-                if !settings.network.torrents_enabled {
-                    self.source_stop.cancel();
-                }
                 self.shutdown.child_token()
             }
             _ => self.shutdown.child_token(),

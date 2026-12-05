@@ -14,6 +14,9 @@ mod popcorn;
 mod recommendation;
 mod torznab;
 
+pub(super) use popcorn::unique_video_hint;
+pub(super) use recommendation::playback_preference_rank;
+
 #[cfg(test)]
 mod tests;
 
@@ -128,6 +131,11 @@ impl Discovery {
         self.cancel_movie_prefetch();
     }
 
+    pub(super) fn update_playback_preferences(&mut self, prefs: &super::super::SourcePreferences) {
+        self.playback_request = None;
+        self.rank(prefs);
+    }
+
     fn rank(&mut self, prefs: &super::super::SourcePreferences) {
         self.rank_preferences = rank_preferences(prefs);
         let Some(state) = &mut self.current else {
@@ -188,9 +196,25 @@ impl Discovery {
         self.recommendation(
             self.playback_request
                 .as_ref()
-                .unwrap_or(&crate::PlaybackPreferences::default()),
+                .unwrap_or(&self.global_playback_preferences()),
             |_| true,
         )
+    }
+
+    fn global_playback_preferences(&self) -> crate::PlaybackPreferences {
+        crate::PlaybackPreferences {
+            preferred_resolution: self
+                .rank_preferences
+                .resolutions
+                .first()
+                .map(|height| format!("{height}p")),
+            preferred_language: self.rank_preferences.languages.first().cloned(),
+            subtitles_off: false,
+        }
+    }
+
+    pub(super) fn playback_request(&self) -> Option<&crate::PlaybackPreferences> {
+        self.playback_request.as_ref()
     }
 
     fn snapshot(&self, token: &CancellationToken) -> Option<Event> {
@@ -618,9 +642,11 @@ impl Worker {
         if !missing.is_empty() {
             let cancel = self.tracker_search.clone();
             let output = self.catalog_results.clone();
+            let revision = self.catalog_revision;
             self.catalog_jobs.spawn(async move {
                 SourceResolver::search(query, missing, cancel.clone(), |result| {
                     let _ = output.send(CatalogResult {
+                        revision,
                         cancel: cancel.clone(),
                         answer: CatalogAnswer::Sources(result),
                     });
@@ -630,7 +656,7 @@ impl Worker {
         }
     }
 
-    fn publish_discovery(&self) {
+    pub(super) fn publish_discovery(&self) {
         if let Some(event) = self.discovery.snapshot(&self.tracker_search) {
             self.send(event);
         }
@@ -673,16 +699,24 @@ impl Worker {
         }
     }
 
-    pub(super) fn set_source_preferences(&mut self, preferences: crate::SourcePreferences) {
+    pub(super) fn set_source_preferences(&mut self, mut preferences: crate::SourcePreferences) {
         self.tracker_search.cancel();
         self.discovery.clear();
         self.reset_tracker_prompt();
         self.publish_source_offers();
-        if self.storage.save_source_preferences(&preferences).is_ok() {
+        // These two legacy columns are migration inputs. Provider writes keep
+        // them unchanged while TOML owns the live playback preferences.
+        let saved = self.storage.load_source_preferences().and_then(|stored| {
+            preferences.preferred_resolution = stored.preferred_resolution;
+            preferences.preferred_language = stored.preferred_language;
+            self.storage.save_source_preferences(&preferences)
+        });
+        if saved.is_ok() {
+            settings::apply_playback_preferences(&self.settings, &mut preferences);
             self.source_preferences = preferences;
             self.status(Level::Info, "Настройки источников сохранены.");
         } else {
-            self.status(Level::Error, "Настройки источников не сохранены. Проверьте адреса, названия, язык, разрешение и имена переменных API-ключей.");
+            self.status(Level::Error, "Настройки источников не сохранены. Проверьте адреса, названия и имена переменных API-ключей.");
         }
         self.send(Event::SourcePreferences(self.source_preferences.clone()));
     }

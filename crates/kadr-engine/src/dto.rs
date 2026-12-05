@@ -93,6 +93,8 @@ pub struct Settings {
     pub catalog_enabled: bool,
     /// Explicit proxy endpoint for catalog requests and artwork, not playback.
     pub catalog_proxy: Option<String>,
+    /// Retained for snapshot compatibility. The desktop reports build
+    /// availability through `SettingsState` and rejects runtime IDs.
     pub trakt_client_id: Option<String>,
     /// Persisting this does not move files. None uses the default cache directory.
     pub cache_directory: Option<PathBuf>,
@@ -150,9 +152,13 @@ pub struct PlaybackPreferences {
 /// Logical bytes, not filesystem allocation. Reservations include absent bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CacheUsage {
+    pub policy: crate::CacheLimit,
     pub limit_bytes: u64,
     pub reserved_bytes: u64,
     pub actual_bytes: u64,
+    pub occupied_bytes: u64,
+    pub outstanding_bytes: u64,
+    pub available_bytes: u64,
     pub active_entries: u64,
     pub active_leases: u64,
 }
@@ -160,9 +166,16 @@ pub struct CacheUsage {
 impl CacheUsage {
     pub(crate) fn from_cache(value: kadr_cache::CacheUsage) -> Self {
         Self {
+            policy: match value.policy {
+                kadr_cache::CachePolicy::Auto => crate::CacheLimit::Auto,
+                kadr_cache::CachePolicy::Fixed(bytes) => crate::CacheLimit::Fixed(bytes),
+            },
             limit_bytes: value.limit_bytes,
             reserved_bytes: value.reserved_bytes,
             actual_bytes: value.actual_bytes,
+            occupied_bytes: value.occupied_bytes,
+            outstanding_bytes: value.outstanding_bytes,
+            available_bytes: value.available_bytes,
             active_entries: value.active_entries,
             active_leases: value.active_leases,
         }
@@ -334,7 +347,7 @@ impl From<kadr_storage::EpisodeKey> for LibraryEpisode {
     }
 }
 
-fn library_target_id(target: &kadr_storage::PlaybackTarget) -> String {
+pub(crate) fn library_target_id(target: &kadr_storage::PlaybackTarget) -> String {
     let id = target.media_id.as_str();
     match target.episode {
         Some(episode) => format!("{id}@{}:{}", episode.season, episode.episode),
@@ -481,18 +494,26 @@ mod tests {
     #[test]
     fn cache_usage_preserves_every_counter() {
         let usage = CacheUsage::from_cache(kadr_cache::CacheUsage {
+            policy: kadr_cache::CachePolicy::Auto,
             limit_bytes: u64::MAX,
             reserved_bytes: 123,
             actual_bytes: 456,
+            occupied_bytes: 256,
+            outstanding_bytes: 78,
+            available_bytes: 1024,
             active_entries: 7,
             active_leases: 8,
         });
         assert_eq!(
             usage,
             CacheUsage {
+                policy: crate::CacheLimit::Auto,
                 limit_bytes: u64::MAX,
                 reserved_bytes: 123,
                 actual_bytes: 456,
+                occupied_bytes: 256,
+                outstanding_bytes: 78,
+                available_bytes: 1024,
                 active_entries: 7,
                 active_leases: 8,
             }

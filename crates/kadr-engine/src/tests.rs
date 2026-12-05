@@ -256,6 +256,7 @@ fn browse_cancellation_is_independent_from_search_and_source_discovery() {
         catalog_stop,
         source_stop: shutdown.child_token(),
         playback_stop: shutdown.child_token(),
+        next_episode_stop: shutdown.child_token(),
         save_stop: shutdown.child_token(),
         shutdown,
         thread: None,
@@ -315,8 +316,8 @@ fn browse_cancellation_is_independent_from_search_and_source_discovery() {
     })));
     receiver.try_recv().unwrap();
     assert!(
-        browse.is_cancelled(),
-        "disabling the catalog cancels Browse"
+        !browse.is_cancelled(),
+        "catalog settings are applied only after successful persistence"
     );
     assert!(engine.dispatch(Command::Browse));
     let browse = receiver.try_recv().unwrap().cancel;
@@ -363,24 +364,18 @@ fn settings_round_trip_rejects_invalid_updates_and_unusable_cache_without_reset(
     app.wait("unusable cache rejected", |event| {
         matches!(event, Event::Status(Level::Error, _))
     });
-    let connection = rusqlite::Connection::open(paths.database_path()).unwrap();
-    connection
-        .execute_batch(
-            "CREATE TRIGGER acceptance_refuse_settings BEFORE INSERT ON settings
-         BEGIN SELECT RAISE(FAIL, 'acceptance injected write failure'); END;",
-        )
-        .unwrap();
+    let file = kadr_storage::SettingsFile::new(&paths);
+    let valid_contents = fs::read(file.path()).unwrap();
+    let invalid_contents = b"[playback]\nplayer = invalid TOML\n";
+    fs::write(file.path(), invalid_contents).unwrap();
     let mut unwritable = changed.clone();
     unwritable.default_player = PlayerPreference::Vlc;
     app.command(Command::UpdateSettings(unwritable));
     app.wait(
-        "SQLite write failure reported without acknowledgement",
-        |event| matches!(event, Event::Status(Level::Error, _)),
+        "malformed edit rejected without acknowledgement",
+        |event| matches!(event, Event::PreferencesRejected { settings, .. } if settings == &changed),
     );
-    connection
-        .execute_batch("DROP TRIGGER acceptance_refuse_settings;")
-        .unwrap();
-    drop(connection);
+    assert_eq!(fs::read(file.path()).unwrap(), invalid_contents);
     app.finish();
 
     assert_eq!(
@@ -390,10 +385,10 @@ fn settings_round_trip_rejects_invalid_updates_and_unusable_cache_without_reset(
     let storage = Storage::open(&paths.database_path()).unwrap();
     assert_eq!(
         storage.load_settings().unwrap(),
-        changed.clone().into_storage(),
-        "failed edits must not persist"
+        kadr_storage::Settings::default()
     );
     drop(storage);
+    fs::write(file.path(), valid_contents).unwrap();
     let mut restarted = App::start(&paths);
     assert_eq!(
         restarted.ready(),
@@ -472,32 +467,153 @@ fn future_schema_and_failed_migration_have_no_ready_and_preserve_schema() {
 }
 
 #[test]
-fn corrupt_settings_have_no_ready_and_are_not_replaced_with_defaults() {
+fn malformed_settings_leave_a_usable_library_until_an_explicit_reset() {
     let directory = tempfile::tempdir().unwrap();
     let paths = paths(directory.path());
-    drop(Storage::open_default(&paths).unwrap());
-    let connection = rusqlite::Connection::open(paths.database_path()).unwrap();
-    connection
-        .execute_batch(
-            "PRAGMA ignore_check_constraints=ON;
-         UPDATE settings SET max_connections=0 WHERE singleton=1;",
-        )
+    let mut storage = Storage::open_default(&paths).unwrap();
+    let mut legacy = storage.load_settings().unwrap();
+    legacy.network.torrents_enabled = true;
+    storage.save_settings(&legacy).unwrap();
+    let media_id = MediaId::new("trakt:movie:42").unwrap();
+    storage
+        .upsert_media(&kadr_storage::MediaRecord {
+            id: media_id.clone(),
+            title: "Локальная запись".into(),
+            original_title: None,
+            year: None,
+            kind: kadr_storage::MediaKind::Movie,
+            description: String::new(),
+            poster_url: None,
+            attribution: String::new(),
+        })
         .unwrap();
-    drop(connection);
+    storage.set_favorite(&media_id, true).unwrap();
+    drop(storage);
+    let file = kadr_storage::SettingsFile::new(&paths);
+    fs::create_dir_all(paths.config_dir()).unwrap();
+    let malformed = b"[network]\ntorrents_enabled = !!\n";
+    fs::write(file.path(), malformed).unwrap();
+
     let mut app = App::start(&paths);
-    app.startup_failed();
-    let connection = rusqlite::Connection::open(paths.database_path()).unwrap();
-    let connections: i64 = connection
-        .query_row(
-            "SELECT max_connections FROM settings WHERE singleton=1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        connections, 0,
-        "corruption must remain diagnosable, not silently reset"
+    let legacy = app.ready();
+    assert!(!legacy.catalog_enabled && !legacy.network.torrents_enabled);
+    app.wait("settings recovery state", |event| {
+        matches!(event, Event::SettingsState(state)
+        if state.file_error.is_some() && !state.settings.prefetch_next_episode)
+    });
+    app.wait("local favourite published", |event| {
+        matches!(event, Event::Library(library)
+        if library.iter().any(|entry| entry.title == "Локальная запись" && entry.favorite))
+    });
+    app.command(Command::Search("offline recovery".into()));
+    app.wait("catalog disabled in recovery", |event| {
+        matches!(event, Event::SearchState(AsyncState::Error(message))
+        if message.contains("Включите"))
+    });
+    app.command(Command::PatchSettings {
+        request: 1,
+        patch: SettingsPatch::CatalogEnabled(true),
+    });
+    app.wait(
+        "ordinary patches cannot replace malformed settings",
+        |event| {
+            matches!(event,
+        Event::SettingsResult(result) if result.request == 1 && result.result.is_err())
+        },
     );
+    assert_eq!(fs::read(file.path()).unwrap(), malformed);
+
+    app.command(Command::ResetSettingsFile { request: 2 });
+    app.wait("explicit reset restores normal defaults", |event| {
+        matches!(event,
+        Event::SettingsResult(result) if result.request == 2 && result.result.is_ok()
+            && result.state.file_error.is_none()
+            && result.state.settings == UserSettings::default())
+    });
+    app.finish();
+    let mut restarted = App::start(&paths);
+    assert_eq!(restarted.ready(), Settings::default());
+    restarted.wait("favourite survived settings reset", |event| {
+        matches!(event, Event::Library(library)
+        if library.iter().any(|entry| entry.title == "Локальная запись" && entry.favorite))
+    });
+}
+
+#[test]
+fn legacy_valid_fields_migrate_once_without_a_runtime_trakt_override() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = paths(directory.path());
+    let mut storage = Storage::open_default(&paths).unwrap();
+    let mut legacy = storage.load_settings().unwrap();
+    legacy.default_player = PlayerPreference::Vlc.into_storage();
+    legacy.network.max_connections = 23;
+    legacy.catalog_enabled = false;
+    legacy.trakt_client_id = Some("legacy-override-fixture".into());
+    storage.save_settings(&legacy).unwrap();
+    storage
+        .save_source_preferences(&SourcePreferences {
+            preferred_resolution: Some("1080p".into()),
+            preferred_language: Some("pt-BR".into()),
+            ..SourcePreferences::default()
+        })
+        .unwrap();
+    let mut app = App::start(&paths);
+    app.ready();
+    app.wait("legacy settings applied", |event| {
+        matches!(event, Event::SettingsState(state)
+        if state.settings.default_player == PlayerChoice::Explicit(PlayerPreference::Vlc)
+            && state.settings.preferred_language.as_deref() == Some("pt-BR")
+            && state.settings.preferred_resolution == Some(1080)
+            && state.settings.network.max_connections == 23
+            && !state.settings.catalog_enabled)
+    });
+    app.finish();
+    let file = kadr_storage::SettingsFile::new(&paths);
+    assert!(
+        !fs::read_to_string(file.path())
+            .unwrap()
+            .contains("legacy-override-fixture")
+    );
+    legacy.catalog_enabled = true;
+    legacy.network.max_connections = 4;
+    storage.save_settings(&legacy).unwrap();
+    let mut restarted = App::start(&paths);
+    let restarted_settings = restarted.ready();
+    assert_eq!(restarted_settings.network.max_connections, 23);
+    assert!(!restarted_settings.catalog_enabled);
+    assert!(restarted_settings.trakt_client_id.is_none());
+}
+
+#[test]
+fn a_blocked_settings_transaction_keeps_dispatch_responsive() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = paths(directory.path());
+    let mut app = App::start(&paths);
+    app.ready();
+    let mut connection = rusqlite::Connection::open(paths.database_path()).unwrap();
+    let lock = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let before = Instant::now();
+    app.command(Command::PatchSettings {
+        request: 1,
+        patch: SettingsPatch::MaxConnections(12),
+    });
+    app.command(Command::PatchSettings {
+        request: 2,
+        patch: SettingsPatch::PrefetchNextEpisode(false),
+    });
+    assert!(
+        before.elapsed() < Duration::from_secs(1),
+        "settings SQLite I/O ran on the client thread"
+    );
+    lock.commit().unwrap();
+    app.wait("worker commits both queued patches", |event| {
+        matches!(event, Event::SettingsResult(result)
+        if result.request == 2 && result.result.is_ok()
+            && result.state.settings.network.max_connections == 12
+            && !result.state.settings.prefetch_next_episode)
+    });
 }
 
 #[test]
@@ -627,7 +743,7 @@ fn torrent_file_choices_are_offline_episode_aware_and_require_consent_to_play() 
 }
 
 #[test]
-fn cache_quota_rejects_whole_torrent_before_network_or_player_launch() {
+fn cache_quota_rejects_selected_file_before_network_or_player_launch() {
     let directory = tempfile::tempdir().unwrap();
     let paths = paths(directory.path());
     let torrent = directory.path().join("oversized.torrent");
@@ -650,7 +766,7 @@ fn cache_quota_rejects_whole_torrent_before_network_or_player_launch() {
     app.selected();
     app.command(Command::Play { resume: false });
     app.wait(
-        "whole torrent reservation rejected before starting payload",
+        "selected file reservation rejected before starting payload",
         |event| matches!(event, Event::Status(Level::Error, message) if message.contains("лимит кэша")),
     );
     app.command(Command::ClearCache);
@@ -660,7 +776,10 @@ fn cache_quota_rejects_whole_torrent_before_network_or_player_launch() {
     });
     app.finish();
     let storage = Storage::open(&paths.database_path()).unwrap();
-    assert_eq!(storage.load_settings().unwrap(), settings.into_storage());
+    assert_eq!(
+        storage.load_settings().unwrap(),
+        kadr_storage::Settings::default()
+    );
     assert!(
         storage.history(10).unwrap().is_empty(),
         "quota failure must not pretend playback started"
@@ -702,10 +821,8 @@ fn browser_rejects_unstable_http_without_opening_system_browser_or_inventing_pro
         storage.history(10).unwrap().is_empty(),
         "failed browser launch is not history"
     );
-    assert_eq!(
-        storage.load_settings().unwrap().default_player,
-        PlayerPreference::Browser.into_storage()
-    );
+    let file = kadr_storage::SettingsFile::new(&paths);
+    assert!(fs::read_to_string(file.path()).unwrap().contains("browser"));
 }
 
 #[test]
@@ -1743,6 +1860,165 @@ fn measured(storage: &Storage, target: &PlaybackTarget, minimum: f64) -> Playbac
 }
 
 #[test]
+fn stale_cache_cleanup_confirmation_preserves_the_newly_effective_cache() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = paths(directory.path());
+    let second = directory.path().join("second");
+    let cache = kadr_cache::CacheManager::open(second.join("torrents-v1"), 1024 * 1024).unwrap();
+    let lease = cache.reserve(&"a".repeat(40), 1024).unwrap();
+    let payload = lease.path().join("payload");
+    fs::write(&payload, b"second cache payload").unwrap();
+    drop((lease, cache));
+
+    let mut app = App::start(&paths);
+    app.ready();
+    app.command(Command::PatchSettings {
+        request: 1,
+        patch: SettingsPatch::CacheDirectory {
+            directory: Some(second.clone()),
+            clear_old: false,
+        },
+    });
+    app.wait("second cache becomes effective", |event| {
+        matches!(event, Event::SettingsResult(result)
+            if result.request == 1 && result.result.is_ok()
+            && result.state.effective.cache_directory.as_ref() == Some(&second))
+    });
+
+    let third = directory.path().join("third");
+    app.command(Command::PatchSettings {
+        request: 2,
+        patch: SettingsPatch::CacheDirectoryWithCleanup {
+            directory: Some(third.clone()),
+            expected_effective_directory: paths.cache_dir().to_owned(),
+        },
+    });
+    app.wait("confirmation from the first cache is rejected", |event| {
+        matches!(event, Event::SettingsResult(result)
+            if result.request == 2 && result.result.is_err()
+            && result.state.settings.cache_directory.as_ref() == Some(&second)
+            && result.state.effective.cache_directory.as_ref() == Some(&second))
+    });
+    assert_eq!(fs::read(payload).unwrap(), b"second cache payload");
+    assert!(!third.exists());
+    app.finish();
+}
+
+#[test]
+#[ignore = "requires installed ffmpeg and mpv; real sessions and cache transitions"]
+fn real_viewing_defers_settings_and_only_clears_the_old_cache_on_request() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = paths(directory.path());
+    let first_root = paths.cache_dir().join("torrents-v1");
+    let first_cache = kadr_cache::CacheManager::open(first_root.clone(), 2 * 1024 * 1024).unwrap();
+    let lease = first_cache.reserve(&"a".repeat(40), 1024).unwrap();
+    let original = lease.path().join("original");
+    fs::write(&original, b"old cache payload").unwrap();
+    drop((lease, first_cache));
+
+    let bytes = generate_video(&directory.path().join("generated.mp4"));
+    let origin = HttpOrigin::new(bytes.clone(), HttpBehavior::Stable);
+    let mut app = App::start(&paths);
+    app.ready();
+    app.command(Command::SelectSource(
+        ManualSource::parse_link(&origin.url()).unwrap(),
+    ));
+    app.selected();
+    app.command(Command::Play { resume: false });
+    app.wait("automatic choice selected installed mpv", |event| {
+        matches!(event,
+        Event::Status(Level::Info, message) if message.starts_with("mpv открыт."))
+    });
+    app.wait("local HTTP opened in mpv", |event| {
+        matches!(event, Event::PlaybackActive(true))
+    });
+    let saved = paths.cache_dir().join("saved.mp4");
+    app.command(Command::SaveTo(saved.clone()));
+    app.until(
+        WAIT,
+        "permanent video saved outside the managed cache",
+        || saved.is_file(),
+    );
+
+    let second = directory.path().join("second");
+    app.command(Command::PatchSettings {
+        request: 1,
+        patch: SettingsPatch::CacheDirectory {
+            directory: Some(second.clone()),
+            clear_old: false,
+        },
+    });
+    app.wait("new cache root deferred", |event| {
+        matches!(event, Event::SettingsResult(result)
+        if result.request == 1 && result.result.is_ok()
+            && result.state.settings.cache_directory.as_ref() == Some(&second)
+            && result.state.effective.cache_directory.is_none())
+    });
+    app.command(Command::PatchSettings {
+        request: 2,
+        patch: SettingsPatch::CacheLimit(CacheLimit::Fixed(2 * 1024 * 1024)),
+    });
+    app.wait("new cache policy deferred", |event| {
+        matches!(event, Event::SettingsResult(result)
+        if result.request == 2 && result.result.is_ok()
+            && result.state.effective.cache_limit == CacheLimit::Auto)
+    });
+    app.command(Command::PatchSettings {
+        request: 3,
+        patch: SettingsPatch::DefaultPlayer(PlayerChoice::Explicit(PlayerPreference::Browser)),
+    });
+    app.wait("next player persisted during mpv playback", |event| matches!(event, Event::SettingsResult(result)
+        if result.request == 3 && result.result.is_ok()
+            && result.state.settings.default_player == PlayerChoice::Explicit(PlayerPreference::Browser)
+            && result.state.effective.default_player == PlayerChoice::Auto));
+    app.command(Command::Stop);
+    app.wait("deferred settings are effective after stopping", |event| matches!(event, Event::SettingsState(state)
+        if state.effective.cache_directory.as_ref() == Some(&second) && state.settings == state.effective));
+    assert!(original.is_file());
+
+    app.command(Command::PatchSettings {
+        request: 4,
+        patch: SettingsPatch::CacheDirectory {
+            directory: None,
+            clear_old: false,
+        },
+    });
+    app.wait("original manager reopened without deleting data", |event| matches!(event, Event::SettingsResult(result)
+        if result.request == 4 && result.result.is_ok() && result.state.effective.cache_directory.is_none()));
+    assert!(original.is_file());
+    app.command(Command::OpenIn(PlayerPreference::Mpv));
+    app.wait("second local viewing session is active", |event| {
+        matches!(event, Event::PlaybackActive(true))
+    });
+    app.command(Command::PatchSettings {
+        request: 5,
+        patch: SettingsPatch::CacheDirectoryWithCleanup {
+            directory: Some(second.clone()),
+            expected_effective_directory: paths.cache_dir().to_owned(),
+        },
+    });
+    app.wait(
+        "explicit cleanup is deferred with the folder switch",
+        |event| {
+            matches!(event, Event::SettingsResult(result)
+                if result.request == 5 && result.result.is_ok()
+                && result.state.settings.cache_directory.as_ref() == Some(&second)
+                && result.state.effective.cache_directory.is_none())
+        },
+    );
+    assert!(original.is_file());
+    app.command(Command::Stop);
+    app.wait("explicit clearing takes effect after the switch", |event| {
+        matches!(event, Event::SettingsState(state)
+            if state.effective.cache_directory.as_ref() == Some(&second))
+    });
+    assert!(!original.exists());
+    assert!(first_root.join("index.json").is_file());
+    assert_eq!(fs::read(saved).unwrap(), bytes);
+    app.finish();
+}
+
+#[test]
 #[ignore = "requires installed ffmpeg and mpv; real MPEG4/AAC HTTP/IPC/SQLite/save/resume acceptance"]
 fn real_http_mpv_atomic_save_clear_cache_library_resume_and_restart() {
     let directory = tempfile::tempdir().unwrap();
@@ -2131,6 +2407,22 @@ fn real_torrent_plays_before_completion_protects_active_cache_and_saves_verified
             episode: 1,
         }),
     };
+    let mut storage = Storage::open_default(&paths).unwrap();
+    storage
+        .upsert_media_with_episodes(
+            &kadr_storage::MediaRecord {
+                id: target.media_id.clone(),
+                title: "Owned series".into(),
+                original_title: None,
+                year: None,
+                kind: kadr_storage::MediaKind::Series,
+                description: String::new(),
+                poster_url: None,
+                attribution: String::new(),
+            },
+            &[target.episode.unwrap(), EpisodeKey::new(1, 2).unwrap()],
+        )
+        .unwrap();
     // Limit only loopback payload. No DHT, trackers, public bootstrap or uploads.
     // This rate intentionally leaves enough time for a real measured position
     // while verified selected-file bytes are still strictly below completion.
@@ -2172,11 +2464,14 @@ fn real_torrent_plays_before_completion_protects_active_cache_and_saves_verified
         "real mpv launched against verified torrent HTTP stream",
         |event| matches!(event, Event::PlaybackActive(true)),
     );
-    let storage = Storage::open(&paths.database_path()).unwrap();
     app.wait_for(
         Duration::from_secs(15),
         "actual mpv progress before selected video completes",
         |event| {
+            assert!(!matches!(
+                event,
+                Event::NextEpisode(Some(episode)) if episode.state == NextEpisodeState::Preparing
+            ));
             let Event::Transfer(Some(transfer)) = event else {
                 return false;
             };
@@ -2233,26 +2528,29 @@ fn real_torrent_plays_before_completion_protects_active_cache_and_saves_verified
         "active torrent must own its reserved payload"
     );
     app.command(Command::ClearCache);
-    app.wait("active reservation survives ClearCache within quota", |event| {
-        matches!(event, Event::CacheUsage(usage) if usage.active_entries == 1
-            && usage.active_leases >= 1 && usage.reserved_bytes == prepared.total_bytes
-            && usage.actual_bytes <= usage.reserved_bytes && usage.reserved_bytes <= usage.limit_bytes)
-    });
+    let selected_bytes = prepared.selected_file_coverage(0).unwrap().payload_bytes();
+    app.wait(
+        "active reservation survives ClearCache within quota",
+        |event| {
+            matches!(event, Event::CacheUsage(usage) if usage.active_entries == 1
+            && usage.active_leases >= 1 && usage.reserved_bytes == selected_bytes
+            && usage.occupied_bytes + usage.outstanding_bytes <= usage.limit_bytes)
+        },
+    );
     assert!(
         cached_video.is_file(),
         "ClearCache must not unlink active payload"
     );
-    let mut forbidden_change = settings.clone();
-    forbidden_change.network.max_connections = 2;
-    app.command(Command::UpdateSettings(forbidden_change));
-    app.wait("active-session network change refused", |event| {
-        matches!(event, Event::Status(Level::Warning, message) if message.contains("Остановите"))
+    app.command(Command::PatchSettings {
+        request: 21,
+        patch: SettingsPatch::MaxConnections(2),
     });
-    assert_eq!(
-        storage.load_settings().unwrap(),
-        settings.clone().into_storage(),
-        "active cache/network policy remains stable"
-    );
+    app.wait("network change acknowledged for future sessions", |event| {
+        matches!(event, Event::SettingsResult(result) if result.request == 21
+            && result.result.is_ok()
+            && result.state.settings.network.max_connections == 2
+            && result.state.effective.network.max_connections == 1)
+    });
 
     let saved = directory.path().join("saved-torrent.mp4");
     app.command(Command::SaveTo(saved.clone()));
@@ -2317,7 +2615,19 @@ fn real_torrent_plays_before_completion_protects_active_cache_and_saves_verified
             }))
         },
     );
-    app.stopped();
+    app.command(Command::PatchSettings {
+        request: 22,
+        patch: SettingsPatch::TorrentsEnabled(false),
+    });
+    app.wait("BitTorrent opt-out stopped the viewing session", |event| {
+        matches!(event, Event::Transfer(None))
+    });
+    app.wait("consent revoked for future sessions", |event| {
+        matches!(event,
+        Event::SettingsResult(result) if result.request == 22 && result.result.is_ok()
+            && !result.state.settings.network.torrents_enabled
+            && !result.state.effective.network.torrents_enabled)
+    });
     app.command(Command::ClearCache);
     app.wait("inactive torrent cache removed", |event| {
         matches!(event, Event::CacheUsage(usage) if usage.active_leases == 0

@@ -378,7 +378,7 @@ fn chosen_offer_and_partial_force_cache_use_only_owned_loopback_data() {
     // before any peer traffic/player launch); it never streams the enclosure.
     app.command(Command::Play { resume: false });
     app.wait(
-        "remote torrent goes through existing whole-torrent reservation",
+        "remote torrent goes through selected-file reservation",
         |event| matches!(event, Event::Status(Level::Error, message) if message.contains("лимит кэша")),
     );
     assert!(

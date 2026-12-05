@@ -13,7 +13,8 @@ use std::collections::HashSet;
 use gpui::{Context, Div, ScrollHandle, div, prelude::*, px, rgb};
 
 use super::{
-    Command, KadrView, MUTED, MediaCard, MediaKind, Section, TEXT, UiEvent,
+    CATALOG_UNAVAILABLE, Command, KadrView, MUTED, MediaCard, MediaKind, Section, SettingsSection,
+    TEXT, UiEvent,
     cinema::{Layout, page},
     page_title, tonal_panel,
 };
@@ -360,7 +361,7 @@ impl KadrView {
         };
         let listing = self.catalogs.listing(kind);
         let layout = Layout::new(width);
-        let enabled = self.applied_catalog_enabled && self.model.preferences.catalog_enabled;
+        let enabled = self.catalog_enabled();
         let genre = listing
             .query
             .genre
@@ -559,13 +560,19 @@ impl KadrView {
             .gap_3()
             .text_size(px(12.))
             .text_color(rgb(MUTED));
+        if self.settings.is_none() {
+            return panel.child("Загружаем настройки…");
+        }
+        if !self.catalog_available {
+            return panel.child(CATALOG_UNAVAILABLE);
+        }
         if !enabled {
             return panel
                 .child("Каталог отключён. Включите его в настройках, чтобы смотреть подборки.")
                 .child(self.button(
                     "catalog-open-settings",
                     "Настройки каталога",
-                    Command::Navigate(Section::Settings),
+                    Command::Emit(UiEvent::OpenSettings(Some(SettingsSection::Catalog))),
                     false,
                     true,
                     cx,
