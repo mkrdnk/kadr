@@ -1,7 +1,7 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
 };
 
@@ -17,9 +17,9 @@ use kadr_engine::{
 use kadr_ui::{
     KadrView, UiStatus,
     settings_window::{
-        SettingsAction, SettingsCacheLimit, SettingsCacheStats, SettingsChange, SettingsField,
-        SettingsIntent, SettingsModel, SettingsPlayer, SettingsProvider, SettingsSection,
-        SettingsStatus, SettingsValues, SettingsWindow,
+        SettingsAction, SettingsCacheFolderChoice, SettingsCacheLimit, SettingsCacheStats,
+        SettingsChange, SettingsField, SettingsIntent, SettingsModel, SettingsPlayer,
+        SettingsProvider, SettingsSection, SettingsStatus, SettingsValues, SettingsWindow,
     },
 };
 
@@ -35,6 +35,14 @@ enum Target {
     Action(SettingsAction),
 }
 
+const CACHE_FOLDER_ACTION: Target = Target::Action(SettingsAction::ChooseCacheFolder);
+
+struct CacheFolderChange {
+    effective: PathBuf,
+    saved: PathBuf,
+    selected: PathBuf,
+}
+
 #[derive(Default)]
 pub(super) struct SettingsController {
     pub snapshot: Option<SettingsState>,
@@ -43,6 +51,7 @@ pub(super) struct SettingsController {
     app_state_writes: VecDeque<AppStatePatch>,
     open_on_ready: Option<Option<SettingsSection>>,
     window: Option<WindowHandle<SettingsWindow>>,
+    cache_folder_change: Option<CacheFolderChange>,
     pending: HashMap<u64, Target>,
     next_request: u64,
     deferred: Vec<SettingsField>,
@@ -348,6 +357,7 @@ pub(super) fn open(
 
 fn forget_window(desktop: &mut Desktop) {
     desktop.preferences.window = None;
+    desktop.preferences.cache_folder_change = None;
     desktop.preferences.model = None;
     desktop.preferences.deferred.clear();
 }
@@ -458,6 +468,7 @@ fn handle_intent(
             }
         }
         SettingsIntent::Action(action) => run_action(&mut desktop, *action, cx),
+        SettingsIntent::CacheFolderChoice(choice) => finish_cache_folder(&mut desktop, *choice, cx),
     }
 }
 
@@ -574,7 +585,6 @@ fn choose_cache_folder(
     window: WindowHandle<SettingsWindow>,
     cx: &mut App,
 ) {
-    let target = Target::Action(SettingsAction::ChooseCacheFolder);
     let paths = cx.prompt_for_paths(PathPromptOptions {
         files: false,
         directories: true,
@@ -591,26 +601,16 @@ fn choose_cache_folder(
                 return;
             }
             match result {
-                Ok(Ok(selection)) => {
-                    if let Some(path) = selection.and_then(|paths| paths.into_iter().next()) {
-                        submit(
-                            &mut desktop,
-                            target,
-                            |request| Command::PatchSettings {
-                                request,
-                                patch: SettingsPatch::CacheDirectory {
-                                    directory: Some(path),
-                                    clear_old: false,
-                                },
-                            },
-                            cx,
-                        );
-                    } else {
-                        desktop.preferences.status(target, SettingsStatus::Idle, cx);
+                Ok(Ok(selection)) => match selection.and_then(|paths| paths.into_iter().next()) {
+                    Some(path) => confirm_cache_folder(&mut desktop, window, path, cx),
+                    None => {
+                        desktop
+                            .preferences
+                            .status(CACHE_FOLDER_ACTION, SettingsStatus::Idle, cx)
                     }
-                }
+                },
                 _ => desktop.preferences.status(
-                    target,
+                    CACHE_FOLDER_ACTION,
                     SettingsStatus::Error("Не удалось открыть диалог выбора каталога.".into()),
                     cx,
                 ),
@@ -618,6 +618,115 @@ fn choose_cache_folder(
         });
     })
     .detach();
+}
+
+fn confirm_cache_folder(
+    desktop: &mut Desktop,
+    window: WindowHandle<SettingsWindow>,
+    selected: PathBuf,
+    cx: &mut App,
+) {
+    let preferences = &mut desktop.preferences;
+    let Some(snapshot) = &preferences.snapshot else {
+        preferences.status(
+            CACHE_FOLDER_ACTION,
+            SettingsStatus::Error(UNAVAILABLE.into()),
+            cx,
+        );
+        return;
+    };
+    let effective = cache_folder(snapshot, &snapshot.effective);
+    let saved = cache_folder(snapshot, &snapshot.settings);
+    if selected == saved {
+        preferences.status(CACHE_FOLDER_ACTION, SettingsStatus::Idle, cx);
+        return;
+    }
+    if selected == effective {
+        let directory = snapshot.effective.cache_directory.clone();
+        submit_cache_folder(
+            desktop,
+            SettingsPatch::CacheDirectory {
+                directory,
+                clear_old: false,
+            },
+            cx,
+        );
+        return;
+    }
+
+    let opened = window.update(cx, |view, window, cx| {
+        view.confirm_cache_folder(
+            effective.to_string_lossy().into_owned(),
+            selected.to_string_lossy().into_owned(),
+            window,
+            cx,
+        )
+    });
+    if matches!(opened, Ok(true)) {
+        preferences.cache_folder_change = Some(CacheFolderChange {
+            effective: effective.to_owned(),
+            saved: saved.to_owned(),
+            selected,
+        });
+    } else {
+        preferences.status(CACHE_FOLDER_ACTION, SettingsStatus::Idle, cx);
+    }
+}
+
+fn finish_cache_folder(desktop: &mut Desktop, choice: SettingsCacheFolderChoice, cx: &mut App) {
+    let preferences = &mut desktop.preferences;
+    let Some(CacheFolderChange {
+        effective,
+        saved,
+        selected,
+    }) = preferences.cache_folder_change.take()
+    else {
+        return;
+    };
+    let Some(patch) = cache_folder_patch(selected, &effective, choice) else {
+        preferences.status(CACHE_FOLDER_ACTION, SettingsStatus::Idle, cx);
+        return;
+    };
+    if !preferences.snapshot.as_ref().is_some_and(|snapshot| {
+        cache_folder(snapshot, &snapshot.effective) == effective
+            && cache_folder(snapshot, &snapshot.settings) == saved
+    }) {
+        preferences.status(
+            CACHE_FOLDER_ACTION,
+            SettingsStatus::Error("Папка кэша изменилась. Выберите папку снова.".into()),
+            cx,
+        );
+        return;
+    }
+    submit_cache_folder(desktop, patch, cx);
+}
+
+fn cache_folder_patch(
+    selected: PathBuf,
+    effective: &Path,
+    choice: SettingsCacheFolderChoice,
+) -> Option<SettingsPatch> {
+    let directory = Some(selected);
+    Some(match choice {
+        SettingsCacheFolderChoice::Keep => SettingsPatch::CacheDirectory {
+            directory,
+            clear_old: false,
+        },
+        SettingsCacheFolderChoice::Clear => SettingsPatch::CacheDirectoryWithCleanup {
+            directory,
+            expected_effective_directory: effective.to_owned(),
+        },
+        SettingsCacheFolderChoice::Cancel => return None,
+    })
+}
+
+fn submit_cache_folder(desktop: &mut Desktop, patch: SettingsPatch, cx: &mut App) {
+    submit(
+        desktop,
+        CACHE_FOLDER_ACTION,
+        |request| Command::PatchSettings { request, patch },
+        cx,
+    );
 }
 
 pub(super) fn values(settings: &UserSettings) -> SettingsValues {
@@ -776,7 +885,38 @@ fn engine_rate(rate: kadr_ui::RateLimit) -> RateLimit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+
+    #[test]
+    fn cache_folder_confirmation_maps_each_choice() {
+        let selected = PathBuf::from("new-cache");
+        let effective = PathBuf::from("active-cache");
+        assert_eq!(
+            cache_folder_patch(
+                selected.clone(),
+                &effective,
+                SettingsCacheFolderChoice::Keep
+            ),
+            Some(SettingsPatch::CacheDirectory {
+                directory: Some(selected.clone()),
+                clear_old: false
+            }),
+        );
+        assert_eq!(
+            cache_folder_patch(
+                selected.clone(),
+                &effective,
+                SettingsCacheFolderChoice::Clear
+            ),
+            Some(SettingsPatch::CacheDirectoryWithCleanup {
+                directory: Some(selected.clone()),
+                expected_effective_directory: effective.clone()
+            }),
+        );
+        assert_eq!(
+            cache_folder_patch(selected, &effective, SettingsCacheFolderChoice::Cancel),
+            None
+        );
+    }
 
     #[test]
     fn cache_folder_display_distinguishes_saved_destination_from_active_base() {

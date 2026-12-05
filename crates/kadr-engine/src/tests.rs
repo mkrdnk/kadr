@@ -1860,6 +1860,51 @@ fn measured(storage: &Storage, target: &PlaybackTarget, minimum: f64) -> Playbac
 }
 
 #[test]
+fn stale_cache_cleanup_confirmation_preserves_the_newly_effective_cache() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = paths(directory.path());
+    let second = directory.path().join("second");
+    let cache = kadr_cache::CacheManager::open(second.join("torrents-v1"), 1024 * 1024).unwrap();
+    let lease = cache.reserve(&"a".repeat(40), 1024).unwrap();
+    let payload = lease.path().join("payload");
+    fs::write(&payload, b"second cache payload").unwrap();
+    drop((lease, cache));
+
+    let mut app = App::start(&paths);
+    app.ready();
+    app.command(Command::PatchSettings {
+        request: 1,
+        patch: SettingsPatch::CacheDirectory {
+            directory: Some(second.clone()),
+            clear_old: false,
+        },
+    });
+    app.wait("second cache becomes effective", |event| {
+        matches!(event, Event::SettingsResult(result)
+            if result.request == 1 && result.result.is_ok()
+            && result.state.effective.cache_directory.as_ref() == Some(&second))
+    });
+
+    let third = directory.path().join("third");
+    app.command(Command::PatchSettings {
+        request: 2,
+        patch: SettingsPatch::CacheDirectoryWithCleanup {
+            directory: Some(third.clone()),
+            expected_effective_directory: paths.cache_dir().to_owned(),
+        },
+    });
+    app.wait("confirmation from the first cache is rejected", |event| {
+        matches!(event, Event::SettingsResult(result)
+            if result.request == 2 && result.result.is_err()
+            && result.state.settings.cache_directory.as_ref() == Some(&second)
+            && result.state.effective.cache_directory.as_ref() == Some(&second))
+    });
+    assert_eq!(fs::read(payload).unwrap(), b"second cache payload");
+    assert!(!third.exists());
+    app.finish();
+}
+
+#[test]
 #[ignore = "requires installed ffmpeg and mpv; real sessions and cache transitions"]
 fn real_viewing_defers_settings_and_only_clears_the_old_cache_on_request() {
     let directory = tempfile::tempdir().unwrap();
@@ -1871,10 +1916,8 @@ fn real_viewing_defers_settings_and_only_clears_the_old_cache_on_request() {
     fs::write(&original, b"old cache payload").unwrap();
     drop((lease, first_cache));
 
-    let origin = HttpOrigin::new(
-        generate_video(&directory.path().join("generated.mp4")),
-        HttpBehavior::Stable,
-    );
+    let bytes = generate_video(&directory.path().join("generated.mp4"));
+    let origin = HttpOrigin::new(bytes.clone(), HttpBehavior::Stable);
     let mut app = App::start(&paths);
     app.ready();
     app.command(Command::SelectSource(
@@ -1889,6 +1932,13 @@ fn real_viewing_defers_settings_and_only_clears_the_old_cache_on_request() {
     app.wait("local HTTP opened in mpv", |event| {
         matches!(event, Event::PlaybackActive(true))
     });
+    let saved = paths.cache_dir().join("saved.mp4");
+    app.command(Command::SaveTo(saved.clone()));
+    app.until(
+        WAIT,
+        "permanent video saved outside the managed cache",
+        || saved.is_file(),
+    );
 
     let second = directory.path().join("second");
     app.command(Command::PatchSettings {
@@ -1936,23 +1986,35 @@ fn real_viewing_defers_settings_and_only_clears_the_old_cache_on_request() {
     app.wait("original manager reopened without deleting data", |event| matches!(event, Event::SettingsResult(result)
         if result.request == 4 && result.result.is_ok() && result.state.effective.cache_directory.is_none()));
     assert!(original.is_file());
+    app.command(Command::OpenIn(PlayerPreference::Mpv));
+    app.wait("second local viewing session is active", |event| {
+        matches!(event, Event::PlaybackActive(true))
+    });
     app.command(Command::PatchSettings {
         request: 5,
-        patch: SettingsPatch::CacheDirectory {
+        patch: SettingsPatch::CacheDirectoryWithCleanup {
             directory: Some(second.clone()),
-            clear_old: true,
+            expected_effective_directory: paths.cache_dir().to_owned(),
         },
     });
     app.wait(
-        "only explicit clearing deletes the old cache's inactive entry",
+        "explicit cleanup is deferred with the folder switch",
         |event| {
             matches!(event, Event::SettingsResult(result)
-        if result.request == 5 && result.result.is_ok()
-            && result.state.effective.cache_directory.as_ref() == Some(&second))
+                if result.request == 5 && result.result.is_ok()
+                && result.state.settings.cache_directory.as_ref() == Some(&second)
+                && result.state.effective.cache_directory.is_none())
         },
     );
+    assert!(original.is_file());
+    app.command(Command::Stop);
+    app.wait("explicit clearing takes effect after the switch", |event| {
+        matches!(event, Event::SettingsState(state)
+            if state.effective.cache_directory.as_ref() == Some(&second))
+    });
     assert!(!original.exists());
     assert!(first_root.join("index.json").is_file());
+    assert_eq!(fs::read(saved).unwrap(), bytes);
     app.finish();
 }
 

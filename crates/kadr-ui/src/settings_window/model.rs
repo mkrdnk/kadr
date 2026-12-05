@@ -244,8 +244,16 @@ pub enum SettingsAction {
 pub enum SettingsIntent {
     Change(SettingsChange),
     Action(SettingsAction),
+    CacheFolderChoice(SettingsCacheFolderChoice),
     SectionSelected(SettingsSection),
     Close,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SettingsCacheFolderChoice {
+    Keep,
+    Clear,
+    Cancel,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
