@@ -14,6 +14,9 @@ mod popcorn;
 mod recommendation;
 mod torznab;
 
+pub(super) use popcorn::unique_video_hint;
+pub(super) use recommendation::playback_preference_rank;
+
 #[cfg(test)]
 mod tests;
 

@@ -106,6 +106,28 @@ impl Account {
         self.client(cancel).await?.magnet(topic_id, cancel).await
     }
 
+    pub(super) async fn prepare_saved_episode(
+        &self,
+        request: &SelectionRequest,
+        options: kadr_torrent::engine::EngineOptions,
+        cancel: &CancellationToken,
+    ) -> Result<(SourceKind, PreparedTorrent), PrepareError> {
+        let source = load_selection_source(
+            request,
+            false,
+            || self.lookup_magnet(request.topic_id, cancel),
+            || async { Err(PrepareError::Login(LOGIN_REQUIRED)) },
+            || async {
+                self.client(cancel)
+                    .await?
+                    .download(request.topic_id, cancel)
+                    .await
+            },
+        )
+        .await?;
+        prepare_selection_source(request, source, options, cancel).await
+    }
+
     pub(super) async fn search_quiet(
         &self,
         query: &MediaQuery,
@@ -251,6 +273,36 @@ impl From<rutracker::Error> for PrepareError {
 enum SelectionSource {
     Magnet(String),
     Torrent(Vec<u8>),
+}
+
+async fn prepare_selection_source(
+    request: &SelectionRequest,
+    source: SelectionSource,
+    options: kadr_torrent::engine::EngineOptions,
+    cancel: &CancellationToken,
+) -> Result<(SourceKind, PreparedTorrent), PrepareError> {
+    let (kind, prepared) = match source {
+        SelectionSource::Magnet(magnet) => {
+            let source = ManualSource::parse_link(&magnet)
+                .map_err(|_| PrepareError::from(rutracker::Error::InvalidResponse))?;
+            let uri = source
+                .magnet_uri()
+                .ok_or(rutracker::Error::InvalidResponse)?;
+            let prepared = PreparedTorrent::from_magnet(uri, options, cancel.clone()).await
+                .map_err(|_| PrepareError::failed(
+                    "Не удалось получить magnet-метаданные RuTracker. Проверьте доступность пиров и повторите.",
+                ))?;
+            (SourceKind::Magnet, prepared)
+        }
+        SelectionSource::Torrent(bytes) => {
+            let prepared = PreparedTorrent::from_bytes(bytes.into()).map_err(|_| {
+                PrepareError::failed("RuTracker вернул некорректный файл .torrent.")
+            })?;
+            (SourceKind::TorrentFile, prepared)
+        }
+    };
+    request.check_hash(&prepared.info_hash)?;
+    Ok((kind, prepared))
 }
 
 // Keep authentication and fallback decisions shared by the real transport and
@@ -417,31 +469,10 @@ impl Worker {
             },
         )
         .await?;
-        let (kind, prepared) = match source {
-            SelectionSource::Magnet(magnet) => {
-                let source = ManualSource::parse_link(&magnet)
-                    .map_err(|_| PrepareError::from(rutracker::Error::InvalidResponse))?;
-                let uri = source
-                    .magnet_uri()
-                    .ok_or(rutracker::Error::InvalidResponse)?;
-                let options = self
-                    .torrent_options()
-                    .map_err(|error| PrepareError::Failed(error.to_string()))?;
-                let prepared = PreparedTorrent::from_magnet(uri, options, cancel.clone()).await
-                    .map_err(|_| PrepareError::failed(
-                        "Не удалось получить magnet-метаданные RuTracker. Проверьте доступность пиров и повторите.",
-                    ))?;
-                (SourceKind::Magnet, prepared)
-            }
-            SelectionSource::Torrent(bytes) => {
-                let prepared = PreparedTorrent::from_bytes(bytes.into()).map_err(|_| {
-                    PrepareError::failed("RuTracker вернул некорректный файл .torrent.")
-                })?;
-                (SourceKind::TorrentFile, prepared)
-            }
-        };
-        request.check_hash(&prepared.info_hash)?;
-        Ok((kind, prepared))
+        let options = self
+            .torrent_options()
+            .map_err(|error| PrepareError::Failed(error.to_string()))?;
+        prepare_selection_source(request, source, options, cancel).await
     }
 
     pub(super) async fn sign_in_tracker(

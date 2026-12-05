@@ -108,6 +108,23 @@ pub struct TorrentTransferStatus {
     pub peers: Option<usize>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NextEpisode {
+    /// Opaque target ID to pass to `Command::PlayNextEpisode`.
+    pub id: String,
+    pub episode: LibraryEpisode,
+    pub state: NextEpisodeState,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NextEpisodeState {
+    /// Selection can proceed through the regular source picker.
+    Available,
+    Preparing,
+    /// The startup buffer is verified, or a permanent copy is available.
+    Ready,
+}
+
 pub enum Event {
     Ready {
         settings: Settings,
@@ -128,6 +145,7 @@ pub enum Event {
     PlaybackActive(bool),
     PlaybackFailed(String),
     PlaybackStopped,
+    NextEpisode(Option<NextEpisode>),
     /// A requested release needs a file choice, login, or another source.
     MovieWatchNeedsInput(DiscoveryStamp),
     BrowseState(AsyncState<BrowseCatalog>),
@@ -281,6 +299,8 @@ pub enum Command {
     OpenDesktopLibrary(String),
     PrepareLibraryPlayback(String),
     OpenNextEpisode(String),
+    /// Explicit action on the latest next-episode offer from playback.
+    PlayNextEpisode(String),
     SetResumeHidden {
         media_id: String,
         hidden: bool,
@@ -320,6 +340,7 @@ pub struct Engine {
     movie_prefetch_stop: CancellationToken,
     source_stop: CancellationToken,
     playback_stop: CancellationToken,
+    next_episode_stop: CancellationToken,
     save_stop: CancellationToken,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -401,6 +422,7 @@ impl Engine {
                 catalog_stop,
                 source_stop: shutdown.child_token(),
                 playback_stop: shutdown.child_token(),
+                next_episode_stop: shutdown.child_token(),
                 save_stop: shutdown.child_token(),
                 shutdown,
                 thread: Some(thread),
@@ -504,8 +526,15 @@ impl Engine {
                     self.source_stop.cancel();
                 }
                 self.playback_stop.cancel();
+                self.next_episode_stop.cancel();
                 self.playback_stop = self.shutdown.child_token();
                 self.playback_stop.clone()
+            }
+            Command::PlayNextEpisode(_) => {
+                if self.next_episode_stop.is_cancelled() {
+                    self.next_episode_stop = self.shutdown.child_token();
+                }
+                self.next_episode_stop.clone()
             }
             Command::OpenIn(_) => {
                 if self.playback_stop.is_cancelled() {
@@ -522,6 +551,7 @@ impl Engine {
                 self.catalog_stop.cancel();
                 self.source_stop.cancel();
                 self.playback_stop.cancel();
+                self.next_episode_stop.cancel();
                 self.save_stop.cancel();
                 self.shutdown.child_token()
             }

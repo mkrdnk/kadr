@@ -347,7 +347,7 @@ impl From<kadr_storage::EpisodeKey> for LibraryEpisode {
     }
 }
 
-fn library_target_id(target: &kadr_storage::PlaybackTarget) -> String {
+pub(crate) fn library_target_id(target: &kadr_storage::PlaybackTarget) -> String {
     let id = target.media_id.as_str();
     match target.episode {
         Some(episode) => format!("{id}@{}:{}", episode.season, episode.episode),
