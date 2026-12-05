@@ -141,11 +141,21 @@ fn real_next_episode_keeps_one_swarm_and_waits_for_explicit_post_eof_click() {
     });
     assert!(storage.load_progress(&current).unwrap().unwrap().completed);
     assert!(storage.load_progress(&next).unwrap().is_none());
-    app.command(Command::PlayNextEpisode(library_id(&next)));
+    let id = library_id(&next);
+    app.command(Command::PlayNextEpisode(id.clone()));
+    app.command(Command::PlayNextEpisode(id.clone()));
+    app.wait("acceptance precedes clearing the offer", |event| {
+        assert!(!matches!(event, Event::NextEpisode(None)));
+        matches!(event, Event::NextEpisodeTransition { id: accepted_id, accepted: true } if *accepted_id == id)
+    });
     app.wait(
         "starts the known next episode from retained verified bytes",
         |event| matches!(event, Event::PlaybackActive(true)),
     );
+    app.wait("a repeated request is rejected after the handoff", |event| {
+        assert!(!matches!(event, Event::PlaybackActive(false)));
+        matches!(event, Event::NextEpisodeTransition { id: rejected_id, accepted: false } if *rejected_id == id)
+    });
     measured(&storage, &next, 1.0);
     app.stopped();
     app.wait("no remaining background reservation", |event| {
@@ -395,7 +405,12 @@ fn real_next_episode_stop_during_preparation_keeps_progress_and_partial_cache() 
         &fs::read(next_path).unwrap()[..partly_cached.len()],
         partly_cached
     );
-    app.command(Command::PlayNextEpisode(library_id(&next)));
+    let id = library_id(&next);
+    app.command(Command::PlayNextEpisode(id.clone()));
+    app.wait("explicit Stop invalidates the episode action", |event| {
+        assert!(!matches!(event, Event::PlaybackActive(true)));
+        matches!(event, Event::NextEpisodeTransition { id: rejected_id, accepted: false } if *rejected_id == id)
+    });
     app.command(Command::ClearCache);
     app.wait(
         "cache remains operable after ignored stale action",

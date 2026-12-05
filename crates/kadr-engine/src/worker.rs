@@ -452,6 +452,12 @@ impl Worker {
     async fn command(&mut self, request: Request) {
         let cancel = request.cancel;
         if cancel.is_cancelled() {
+            if let Command::PlayNextEpisode(id) = &request.command {
+                self.send(Event::NextEpisodeTransition {
+                    id: id.clone(),
+                    accepted: false,
+                });
+            }
             if self.active.is_none()
                 && matches!(
                     request.command,
@@ -856,7 +862,7 @@ impl Worker {
             Command::SetResumeHidden { media_id, hidden } => {
                 self.set_resume_hidden(media_id, hidden)
             }
-            Command::PlayNextEpisode(id) => self.play_next_episode(&id, cancel).await,
+            Command::PlayNextEpisode(id) => self.play_next_episode(id, cancel).await,
             Command::OpenNextEpisode(id) => {
                 if self.idle() {
                     self.open_library(&id, cancel, LibraryOpen::NextEpisode)

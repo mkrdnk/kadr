@@ -146,6 +146,11 @@ pub enum Event {
     PlaybackFailed(String),
     PlaybackStopped,
     NextEpisode(Option<NextEpisode>),
+    /// Acknowledges a requested handoff before the current playback is changed.
+    NextEpisodeTransition {
+        id: String,
+        accepted: bool,
+    },
     /// A requested release needs a file choice, login, or another source.
     MovieWatchNeedsInput(DiscoveryStamp),
     BrowseState(AsyncState<BrowseCatalog>),

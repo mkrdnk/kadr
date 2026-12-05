@@ -221,6 +221,7 @@ pub enum UiEvent {
     OpenLibrary(String),
     ResumeLibrary(String),
     OpenNextEpisode(String),
+    PlayNextEpisode(String),
     SetResumeHidden {
         media_id: String,
         hidden: bool,
@@ -258,6 +259,21 @@ pub struct EpisodeRow {
     pub title: String,
     pub runtime_minutes: Option<u32>,
     pub screenshot_url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NextEpisode {
+    pub id: String,
+    pub season: u16,
+    pub number: u16,
+    pub state: NextEpisodeState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextEpisodeState {
+    Available,
+    Preparing,
+    Ready,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -453,6 +469,7 @@ pub(crate) struct ShellModel {
     pub source: Option<SourcePreview>,
     pub playback_available: bool,
     pub playback_active: bool,
+    pub next_episode: Option<NextEpisode>,
     pub preparing: bool,
     pub session_stopping: bool,
     pub status: UiStatus,
@@ -498,6 +515,7 @@ impl Default for ShellModel {
             source: None,
             playback_available: false,
             playback_active: false,
+            next_episode: None,
             preparing: false,
             session_stopping: false,
             status: UiStatus::info("Откройте источник или найдите фильм в каталоге."),
@@ -553,6 +571,16 @@ impl ShellModel {
                     .is_none_or(|transfer| transfer.viewing))
     }
 
+    pub(super) fn can_play_next_episode(&self, id: &str) -> bool {
+        !self.playback_active
+            && !self.preparing
+            && !self.session_stopping
+            && self
+                .next_episode
+                .as_ref()
+                .is_some_and(|episode| episode.id == id)
+    }
+
     pub(super) fn can_open_media(&self, id: &str, in_catalog: impl FnOnce() -> bool) -> bool {
         !self.playback_active
             && !self.preparing
@@ -570,6 +598,7 @@ impl ShellModel {
     pub fn accepts(&self, event: &UiEvent) -> bool {
         match event {
             UiEvent::Play | UiEvent::PlayFromStart => self.can_play(),
+            UiEvent::PlayNextEpisode(id) => self.can_play_next_episode(id),
             UiEvent::Stop => (self.playback_active || self.preparing) && !self.session_stopping,
             UiEvent::PasteSource | UiEvent::OpenTorrent | UiEvent::ImportSource { .. } => {
                 !self.playback_active
@@ -673,6 +702,44 @@ impl ShellModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_episode_intent_requires_the_offered_episode_after_playback() {
+        let mut model = ShellModel {
+            playback_active: true,
+            ..ShellModel::default()
+        };
+        let event = UiEvent::PlayNextEpisode("exact".into());
+        assert!(!model.accepts(&event));
+        for state in [
+            NextEpisodeState::Available,
+            NextEpisodeState::Preparing,
+            NextEpisodeState::Ready,
+        ] {
+            model.next_episode = Some(NextEpisode {
+                id: "exact".into(),
+                season: 2,
+                number: 1,
+                state,
+            });
+            assert!(!model.accepts(&event));
+            model.playback_active = false;
+            assert!(model.accepts(&event));
+            model.playback_active = true;
+        }
+        model.playback_active = false;
+        assert!(!model.accepts(&UiEvent::PlayNextEpisode("stale".into())));
+        assert!(!model.accepts(&UiEvent::OpenNextEpisode("exact".into())));
+        model.preparing = true;
+        assert!(!model.accepts(&event));
+        model.preparing = false;
+        model.session_stopping = true;
+        assert!(!model.accepts(&event));
+        model.session_stopping = false;
+        assert!(model.accepts(&event));
+        model.next_episode = None;
+        assert!(!model.accepts(&event));
+    }
 
     fn media(kind: MediaKind) -> MediaCard {
         MediaCard {

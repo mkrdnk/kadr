@@ -263,6 +263,22 @@ pub(super) fn resume_row(item: kadr_engine::ResumeItem) -> Option<kadr_ui::Resum
     })
 }
 
+pub(super) fn next_episode(offer: kadr_engine::NextEpisode) -> kadr_ui::NextEpisode {
+    use kadr_engine::NextEpisodeState as EngineState;
+    use kadr_ui::NextEpisodeState as UiState;
+
+    kadr_ui::NextEpisode {
+        id: offer.id,
+        season: offer.episode.season,
+        number: offer.episode.number,
+        state: match offer.state {
+            EngineState::Available => UiState::Available,
+            EngineState::Preparing => UiState::Preparing,
+            EngineState::Ready => UiState::Ready,
+        },
+    }
+}
+
 /// A backend suggestion must never turn into a path or expose a signed URL in
 /// the native save dialog. The actual destination is always picked by the user.
 pub(super) fn suggested_filename(input: &str) -> String {

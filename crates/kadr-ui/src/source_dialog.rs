@@ -6,6 +6,7 @@ use gpui::FontWeight;
 pub(super) struct SourceDialogState {
     importing: bool,
     attach: bool,
+    attach_episode_on_import: bool,
     selected: Option<usize>,
     manual_selection: bool,
     expanded: Option<usize>,
@@ -14,6 +15,11 @@ pub(super) struct SourceDialogState {
 impl SourceDialogState {
     pub(super) fn show_picker(&mut self) {
         self.importing = false;
+        self.attach_episode_on_import = false;
+    }
+
+    pub(super) fn attach_episode_on_import(&mut self) {
+        self.attach_episode_on_import = true;
     }
 
     pub(super) fn reset(&mut self) {
@@ -77,8 +83,11 @@ impl KadrView {
     ) {
         match command {
             SourceDialogCommand::OpenImport => {
+                self.source_dialog.attach = self.model.media.is_some()
+                    && (self.detail_open
+                        || self.source_picker_visible()
+                            && self.source_dialog.attach_episode_on_import);
                 self.source_dialog.importing = true;
-                self.source_dialog.attach = self.detail_open && self.model.media.is_some();
                 self.show_overlay(Section::Sources, cx);
             }
             SourceDialogCommand::BackToSources => self.source_dialog.importing = false,
@@ -889,6 +898,50 @@ mod tests {
         assert!(view.model.accepts(&UiEvent::OpenTorrent));
         assert!(!view.model.accepts(&UiEvent::Play));
         assert_eq!(view.model.selected_episode, Some((2, 4)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn next_episode_fallback_attaches_a_manual_source_from_outside_the_card() {
+        gpui::Application::headless().run(|cx| {
+            let view = cx.new(|_| KadrView::new());
+            let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let _subscription = cx.subscribe(&view, {
+                let actions = actions.clone();
+                move |_, event, _| actions.borrow_mut().push(event.clone())
+            });
+            view.update(cx, |view, cx| {
+                view.set_media_detail(
+                    Some(MediaCard {
+                        id: "series".into(),
+                        title: "Series".into(),
+                        kind: MediaKind::Series,
+                        ..MediaCard::default()
+                    }),
+                    cx,
+                );
+                view.set_catalog_episode(Some((2, 1)), cx);
+                view.show_section(Section::Transfers, cx);
+                assert!(!view.detail_open);
+                view.show_next_episode_sources(cx);
+                assert_eq!(
+                    view.source_target_label().as_deref(),
+                    Some("Series · S02E01")
+                );
+                view.begin_source_discovery(cx);
+                view.run_source_dialog_command(&SourceDialogCommand::OpenImport, cx);
+                assert!(view.source_dialog.attach);
+                assert!(!view.model.can_play());
+                view.run_source_dialog_command(&SourceDialogCommand::ImportClipboard, cx);
+            });
+            assert!(actions.borrow().contains(&UiEvent::ImportSource {
+                torrent: false,
+                attach: true
+            }));
+            assert!(!actions.borrow().contains(&UiEvent::Play));
+            cx.spawn(async |cx| cx.update(|cx| cx.quit()).unwrap())
+                .detach();
+        });
     }
 
     #[cfg(target_os = "linux")]
