@@ -50,7 +50,8 @@ fn schema_version(connection: &Connection) -> i64 {
 fn downgrade_to_v2(connection: &Connection) {
     connection
         .execute_batch(
-            "DROP TABLE source_cache;
+            "DROP TABLE app_state;
+         DROP TABLE source_cache;
          DROP TABLE torznab_configs;
          DROP TABLE source_preferences;
          DROP TABLE target_history;
@@ -81,7 +82,7 @@ fn desktop_profiles_upgrade_with_an_empty_trakt_id() {
         store.save_settings(&settings).unwrap();
         drop(store);
         let raw = Connection::open(&path).unwrap();
-        raw.execute_batch("ALTER TABLE settings DROP COLUMN trakt_client_id")
+        raw.execute_batch("DROP TABLE app_state; ALTER TABLE settings DROP COLUMN trakt_client_id")
             .unwrap();
         if version == 12 {
             raw.execute_batch("CREATE TABLE popcorn_mirrors(position INTEGER PRIMARY KEY, base_url TEXT NOT NULL);

@@ -108,7 +108,8 @@ fn v5_migration_preserves_existing_settings_and_has_no_proxy() {
     drop(store);
     let raw = Connection::open(&path).unwrap();
     raw.execute_batch(
-        "DROP TABLE source_cache;
+        "DROP TABLE app_state;
+         DROP TABLE source_cache;
          DROP TABLE torznab_configs;
          DROP TABLE source_preferences;
          ALTER TABLE settings DROP COLUMN catalog_proxy;
