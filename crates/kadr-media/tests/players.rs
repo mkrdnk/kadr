@@ -713,6 +713,17 @@ async fn eof_during_a_property_request_survives_the_transport_exit_race() {
 }
 
 #[tokio::test]
+async fn eof_queued_before_a_failed_property_write_is_drained_on_exit() {
+    let fake = Fake::new("eof_before_next_write");
+    let mut session = fake.launch(PlayerKind::Mpv).await;
+    let snapshot = session.snapshot(&CancellationToken::new()).await.unwrap();
+    assert!(snapshot.exit.unwrap().success());
+    assert!(snapshot.completed);
+    assert_eq!(snapshot.position, Telemetry::Unavailable);
+    assert_eq!(snapshot.duration, Telemetry::Unavailable);
+}
+
+#[tokio::test]
 async fn completion_uses_only_exact_mpv_eof_events_independent_of_request_id() {
     for mode in [
         "eof_event",
