@@ -41,6 +41,34 @@ if mode.startswith("queued_"):
         reason = dict(queued_eof="eof", queued_quit="quit", queued_error="error", queued_nonzero="error")[mode]
         c.sendall(json.dumps(dict(event="end-file", reason=reason)).encode() + b"\n")
     sys.exit(7 if mode == "queued_nonzero" else 0)
+if mode in ("late_reply", "silent_twice"):
+    def query(reader, property_name):
+        request = json.loads(reader.readline())
+        assert request["command"] == ["get_property", property_name]
+        return request["request_id"]
+
+    def respond(client, ident, value):
+        client.sendall(json.dumps(dict(request_id=ident, error="success", data=value)).encode() + b"\n")
+
+    with c, c.makefile("rb") as reader:
+        respond(c, query(reader, "time-pos"), 12.5)
+        respond(c, query(reader, "duration"), 60)
+        respond(c, query(reader, "time-pos"), 20)
+        late = query(reader, "duration")
+        # Withhold the whole reply until the timed-out client drops this socket.
+        assert reader.read(1) == b""
+        try:
+            respond(c, late, 999)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+    c, _ = s.accept()
+    if mode == "silent_twice":
+        with c.makefile("rb") as reader:
+            query(reader, "time-pos")
+            assert reader.read(1) == b""
+        time.sleep(30)
+        sys.exit()
+
 for line in c.makefile("rb"):
     if line == b"quit\n":
         sys.exit()
@@ -83,6 +111,8 @@ for line in c.makefile("rb"):
     c.sendall(json.dumps(dict(request_id=ident+100, error="success", data=999)).encode() + b"\n")
     prop = request["command"][1]
     reply = dict(request_id=ident, error="success", data=12.5 if prop == "time-pos" else 60)
+    if mode == "late_reply" and prop == "time-pos":
+        reply["data"] = 27.5
     if mode == "near_end":
         reply["data"] = 60
     if mode == "unavailable":

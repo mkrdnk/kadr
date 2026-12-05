@@ -418,6 +418,62 @@ async fn unavailable_is_not_zero_or_estimated_progress() {
 }
 
 #[tokio::test]
+async fn late_mpv_reply_skips_one_sample_and_reconnects_to_the_same_player() {
+    let fake = Fake::new("late_reply");
+    let mut session = fake.launch(PlayerKind::Mpv).await;
+    let record = fake.record();
+    let cancel = CancellationToken::new();
+
+    let initial = session.snapshot(&cancel).await.unwrap();
+    assert_eq!(initial.position, Telemetry::Seconds(12.5));
+    assert_eq!(initial.duration, Telemetry::Seconds(60.0));
+
+    let missed = session.snapshot(&cancel).await.unwrap();
+    assert_eq!(missed.position, Telemetry::Unavailable);
+    assert_eq!(missed.duration, Telemetry::Unavailable);
+    assert!(missed.exit.is_none());
+    assert!(!missed.completed);
+
+    let recovered = session.snapshot(&cancel).await.unwrap();
+    assert_eq!(recovered.position, Telemetry::Seconds(27.5));
+    assert_eq!(recovered.duration, Telemetry::Seconds(60.0));
+    assert!(recovered.exit.is_none());
+    assert!(!recovered.completed);
+    assert_eq!(fake.record()["pid"], record["pid"]);
+    assert!(session.stop().await.unwrap().success());
+    assert_reaped(record["pid"].as_u64().unwrap() as u32).await;
+}
+
+#[tokio::test]
+async fn silent_mpv_recovery_fails_closed_after_another_timeout_or_cancellation() {
+    for kind in [io::ErrorKind::TimedOut, io::ErrorKind::Interrupted] {
+        let fake = Fake::new("silent_twice");
+        let mut session = fake.launch(PlayerKind::Mpv).await;
+        let cancel = CancellationToken::new();
+        let initial = session.snapshot(&cancel).await.unwrap();
+        assert_eq!(initial.position, Telemetry::Seconds(12.5));
+        let missed = session.snapshot(&cancel).await.unwrap();
+        assert_eq!(missed.position, Telemetry::Unavailable);
+        assert!(missed.exit.is_none());
+
+        if kind == io::ErrorKind::Interrupted {
+            cancel.cancel();
+        }
+        assert_eq!(session.snapshot(&cancel).await.unwrap_err().kind(), kind);
+        assert_eq!(
+            session
+                .snapshot(&CancellationToken::new())
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotConnected
+        );
+        session.stop().await.unwrap();
+        assert_reaped(fake.record()["pid"].as_u64().unwrap() as u32).await;
+    }
+}
+
+#[tokio::test]
 async fn invalid_disconnected_oversized_or_stalled_ipc_fails_closed() {
     for mode in [
         "malformed",
