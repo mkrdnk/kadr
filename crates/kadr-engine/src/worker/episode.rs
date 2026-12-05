@@ -320,19 +320,31 @@ impl Worker {
         true
     }
 
-    pub(super) async fn play_next_episode(&mut self, id: &str, cancel: CancellationToken) {
+    pub(super) async fn play_next_episode(&mut self, id: String, cancel: CancellationToken) {
         if self
             .next_episode
             .as_ref()
             .is_none_or(|next| library_target_id(&next.target) != id)
         {
+            self.send(Event::NextEpisodeTransition {
+                id,
+                accepted: false,
+            });
             return;
         }
         if self.save.is_some() {
+            self.send(Event::NextEpisodeTransition {
+                id,
+                accepted: false,
+            });
             self.status(Level::Warning, "Дождитесь завершения сохранения файла.");
             return;
         }
         let mut next = self.next_episode.take().expect("next episode offer");
+        self.send(Event::NextEpisodeTransition {
+            id: id.clone(),
+            accepted: true,
+        });
         self.send(Event::NextEpisode(None));
         next.cancel_job().await;
         let candidate = next.candidate.take();
@@ -394,7 +406,7 @@ impl Worker {
         }
         next.discard().await;
         if !cancel.is_cancelled() {
-            self.open_library(id, cancel.clone(), LibraryOpen::PlaybackNext)
+            self.open_library(&id, cancel.clone(), LibraryOpen::PlaybackNext)
                 .await;
             self.send(Event::LibraryPreparationFinished(crate::DiscoveryStamp(
                 cancel,

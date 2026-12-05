@@ -292,6 +292,15 @@ impl KadrView {
         cx.notify();
     }
 
+    pub fn set_next_episode(&mut self, episode: Option<NextEpisode>, cx: &mut Context<Self>) {
+        self.model.next_episode = episode;
+        cx.notify();
+    }
+
+    pub fn can_play_next_episode(&self, id: &str) -> bool {
+        self.model.can_play_next_episode(id)
+    }
+
     pub fn begin_session_preparation(
         &mut self,
         message: &str,
@@ -495,6 +504,11 @@ impl KadrView {
         cx.notify();
     }
 
+    pub fn show_next_episode_sources(&mut self, cx: &mut Context<Self>) {
+        self.show_source_overlay(cx);
+        self.source_dialog.attach_episode_on_import();
+    }
+
     fn close_source_after_launch(&mut self, cx: &mut Context<Self>) {
         if self.model.section == Section::Sources
             && let Some(section) = self.modal_from.take()
@@ -564,6 +578,12 @@ impl KadrView {
         }
         self.refresh_detail_progress();
         cx.notify();
+    }
+
+    pub fn remember_selected_episode(&mut self) {
+        if let (Some(media), Some(episode)) = (&self.model.media, self.model.selected_episode) {
+            self.remembered_episodes.insert(media.id.clone(), episode);
+        }
     }
 
     /// Prefer an explicit previous selection, then measured history, then a
@@ -940,11 +960,8 @@ impl KadrView {
                     }
                     UiEvent::SelectEpisode { season, number } => {
                         self.model.movie_watch_pending = false;
-                        if let Some(media) = &self.model.media {
-                            self.remembered_episodes
-                                .insert(media.id.clone(), (*season, *number));
-                        }
                         self.set_catalog_episode(Some((*season, *number)), cx);
+                        self.remember_selected_episode();
                     }
                     UiEvent::ChooseTorrentFile(index) => {
                         self.model.selected_file = Some(*index);
@@ -1273,8 +1290,19 @@ impl Render for KadrView {
         };
 
         let session_visible = self.model.session_visible();
-        let clearance = if session_visible {
-            dialogs::SESSION_CLEARANCE
+        let next_episode = self.model.next_episode.as_ref().filter(|episode| {
+            !self.model.playback_active || episode.state != NextEpisodeState::Available
+        });
+        let clearance = if session_visible || next_episode.is_some() {
+            16. + if session_visible {
+                dialogs::SESSION_HEIGHT
+            } else {
+                0.
+            } + if next_episode.is_some() {
+                dialogs::NEXT_EPISODE_HEIGHT
+            } else {
+                0.
+            }
         } else {
             0.
         };
@@ -1377,14 +1405,14 @@ impl Render for KadrView {
                                 },
                             ),
                     )
-                    .when(session_visible, |layout| layout.pb(px(clearance))),
+                    .pb(px(clearance)),
             )
             .when(session_visible, |root| {
                 root.child(div().absolute().inset_0().bg(gpui::rgba(0x08080a18)))
             })
             .when_some(overlay, |root, layer| root.child(layer))
-            .when(session_visible, |root| {
-                root.child(self.session_bar(width, cx))
+            .when(clearance > 0., |root| {
+                root.child(self.playback_panel(width, session_visible, next_episode, cx))
             })
     }
 }

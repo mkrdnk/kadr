@@ -47,6 +47,33 @@ pub struct Desktop {
     genre_requested: [bool; 2],
     resuming_library: bool,
     source_input_invalid: bool,
+    next_episode: NextEpisodeTransition,
+}
+
+#[derive(Default, PartialEq, Eq, Debug)]
+enum NextEpisodeTransition {
+    #[default]
+    Idle,
+    Requested(String),
+    Switching {
+        source_available: Option<bool>,
+    },
+}
+
+impl NextEpisodeTransition {
+    fn acknowledge(&mut self, id: &str, accepted: bool) -> bool {
+        if !matches!(self, Self::Requested(requested) if requested == id) {
+            return false;
+        }
+        *self = if accepted {
+            Self::Switching {
+                source_available: None,
+            }
+        } else {
+            Self::Idle
+        };
+        true
+    }
 }
 
 impl Desktop {
@@ -269,6 +296,38 @@ impl Desktop {
         true
     }
 
+    fn request_next_episode(&mut self, id: &str, view: &mut KadrView, cx: &mut Context<KadrView>) {
+        if self.next_episode == NextEpisodeTransition::Idle
+            && view.can_play_next_episode(id)
+            && self.dispatch(Command::PlayNextEpisode(id.to_owned()), view, cx)
+        {
+            self.source_requests.begin();
+            self.next_episode = NextEpisodeTransition::Requested(id.to_owned());
+            view.set_preparing(true, cx);
+        }
+    }
+
+    fn acknowledge_next_episode(
+        &mut self,
+        id: &str,
+        accepted: bool,
+        view: &mut KadrView,
+        cx: &mut Context<KadrView>,
+    ) {
+        if !self.next_episode.acknowledge(id, accepted) {
+            return;
+        }
+        if accepted {
+            self.invalidate_source(view, cx);
+            self.requested_media = None;
+            self.watch_resume = false;
+            self.sources.prepare();
+            view.begin_session_preparation("Переходим к следующей серии…", None, cx);
+        } else {
+            view.set_preparing(false, cx);
+        }
+    }
+
     fn show_source_preparation(
         &mut self,
         status: SectionState,
@@ -374,6 +433,7 @@ pub fn attach(
         genre_requested: [false; 2],
         resuming_library: false,
         source_input_invalid: false,
+        next_episode: NextEpisodeTransition::Idle,
     }));
     let state = desktop.clone();
     cx.subscribe(view, move |view, event, cx| match event {
@@ -502,6 +562,7 @@ pub fn attach(
                         }
                     }
                 }
+                UiEvent::PlayNextEpisode(id) => state.request_next_episode(id, view, cx),
                 UiEvent::DiscoverSources => {
                     if !state.active
                         && state.network_discovery_enabled()
@@ -659,6 +720,7 @@ pub fn attach(
                         );
                     }
                     if state.dispatch(Command::Stop, view, cx) {
+                        state.next_episode = NextEpisodeTransition::Idle;
                         view.set_session_stopping(cx);
                         view.set_status(UiStatus::info("Остановка сессии…"), cx);
                     } else if !state.active {
@@ -841,6 +903,7 @@ pub fn attach(
             view.set_preparing(false, cx);
             view.set_playback_available(false, cx);
             view.set_playback_active(false, cx);
+            view.set_next_episode(None, cx);
             view.set_transfer(None, cx);
             view.set_status(
                 UiStatus::error("Медиаядро завершило работу. Перезапустите приложение."),
@@ -896,16 +959,32 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
         Event::SidebarCollapsed(_) => {}
         Event::PlaybackActive(active) => {
             if !view.is_session_stopping() {
-                state.set_playback_active(active, view, cx);
+                if !active && state.next_episode != NextEpisodeTransition::Idle {
+                    // This may be the previous player exiting before the handoff completes.
+                    state.active = false;
+                    view.set_playback_active(false, cx);
+                } else {
+                    state.next_episode = NextEpisodeTransition::Idle;
+                    state.set_playback_active(active, view, cx);
+                }
             }
         }
-        Event::PlaybackStopped => state.set_playback_active(false, view, cx),
-        Event::NextEpisode(_) => {}
+        Event::PlaybackStopped => {
+            state.next_episode = NextEpisodeTransition::Idle;
+            view.set_next_episode(None, cx);
+            state.set_playback_active(false, view, cx);
+        }
+        Event::NextEpisode(offer) => view.set_next_episode(offer.map(models::next_episode), cx),
+        Event::NextEpisodeTransition { id, accepted } => {
+            state.acknowledge_next_episode(&id, accepted, view, cx);
+        }
         Event::PlaybackFailed(_) if view.is_session_stopping() => {}
         Event::PlaybackFailed(message) => {
             state.movie_choice = MovieChoice::Explicit;
             view.set_playback_error(message, cx);
-            view.show_source_overlay(cx);
+            if !matches!(state.next_episode, NextEpisodeTransition::Switching { .. }) {
+                view.show_source_overlay(cx);
+            }
         }
         Event::MovieWatchNeedsInput(stamp) => {
             if stamp.is_current() && state.movie_choice.is_watching_release() {
@@ -1028,6 +1107,9 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             state.episode = episode;
             view.set_media_detail(media.map(|media| models::media_card(*media)), cx);
             view.set_catalog_episode(episode, cx);
+            if matches!(state.next_episode, NextEpisodeTransition::Switching { .. }) {
+                view.remember_selected_episode();
+            }
             view.set_media_favorite(favorite, cx);
             if opened_card.is_some()
                 && view.detail_visible()
@@ -1211,6 +1293,16 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             );
         }
         Event::LibraryOpened { source_available } => {
+            if let NextEpisodeTransition::Switching {
+                source_available: available,
+            } = &mut state.next_episode
+            {
+                *available = Some(source_available);
+                if source_available {
+                    state.movie_choice = MovieChoice::Explicit;
+                }
+                return;
+            }
             let library_intent = state.library_intent.take();
             if state.resuming_library {
                 if source_available {
@@ -1232,7 +1324,17 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             }
         }
         Event::LibraryPreparationFinished(stamp) => {
-            if stamp.is_current() && std::mem::take(&mut state.resuming_library) {
+            if !stamp.is_current() {
+                return;
+            }
+            if let NextEpisodeTransition::Switching { source_available } = state.next_episode {
+                state.next_episode = NextEpisodeTransition::Idle;
+                state.set_playback_active(false, view, cx);
+                view.show_next_episode_sources(cx);
+                if source_available == Some(false) && state.network_discovery_enabled() {
+                    state.discover(false, view, cx);
+                }
+            } else if std::mem::take(&mut state.resuming_library) {
                 view.set_preparing(false, cx);
                 view.set_transfer(None, cx);
                 view.show_source_overlay(cx);
@@ -1249,7 +1351,9 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
         }
         Event::Transfer(transfer) => {
             let active = transfer.is_some();
-            view.set_transfer(transfer.map(models::transfer_view), cx);
+            if active || !matches!(state.next_episode, NextEpisodeTransition::Switching { .. }) {
+                view.set_transfer(transfer.map(models::transfer_view), cx);
+            }
             view.set_section_state(
                 Section::Transfers,
                 SectionState::Empty(
@@ -1404,7 +1508,29 @@ fn home_directory() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::SourceRequests;
+    use super::{NextEpisodeTransition, SourceRequests};
+
+    #[test]
+    fn next_episode_acknowledgement_is_correlated_and_duplicate_rejection_is_ignored() {
+        let mut transition = NextEpisodeTransition::Requested("episode".into());
+        assert!(!transition.acknowledge("stale-id", false));
+        assert_eq!(
+            transition,
+            NextEpisodeTransition::Requested("episode".into())
+        );
+        assert!(transition.acknowledge("episode", true));
+        assert!(!transition.acknowledge("episode", false));
+        assert_eq!(
+            transition,
+            NextEpisodeTransition::Switching {
+                source_available: None
+            }
+        );
+
+        let mut transition = NextEpisodeTransition::Requested("episode".into());
+        assert!(transition.acknowledge("episode", false));
+        assert_eq!(transition, NextEpisodeTransition::Idle);
+    }
 
     #[test]
     fn old_picker_results_and_errors_cannot_replace_newer_paste_or_launch() {
