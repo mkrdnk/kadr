@@ -27,6 +27,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 const MAX_REPLY: usize = 64 * 1024;
+const IPC_SOCKET_NAME: &str = "ipc";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayerKind {
@@ -108,13 +109,16 @@ pub struct PlayerSnapshot {
 ///
 /// No background polling or detached per-session tasks. A timed-out, cancelled,
 /// malformed, or disconnected command invalidates IPC to prevent reply mixing.
+/// A deadline before any reply bytes allows one fresh connection on the next
+/// snapshot. A failed recovery is terminal for IPC.
 /// `stop` remains usable after any IPC failure. Dropping launch/snapshot/stop
 /// futures is safe; dropping the session requests immediate child termination.
 pub struct PlayerSession {
     kind: PlayerKind,
     child: Child,
     socket: Option<UnixStream>,
-    _directory: TempDir,
+    reconnect_after_timeout: bool,
+    directory: TempDir,
     command_timeout: Duration,
     stop_timeout: Duration,
     request_id: u64,
@@ -188,7 +192,7 @@ impl PlayerSession {
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in(base)
             .map_err(|e| redacted(e, "cannot create private player directory"))?;
-        let socket_path = directory.path().join("ipc");
+        let socket_path = directory.path().join(IPC_SOCKET_NAME);
         // Do not silently truncate a Unix socket path or fall back to /tmp.
         if socket_path.as_os_str().len() >= 104 {
             return Err(io::Error::new(
@@ -292,7 +296,8 @@ impl PlayerSession {
             kind,
             child,
             socket: None,
-            _directory: directory,
+            reconnect_after_timeout: false,
+            directory,
             command_timeout: options.command_timeout,
             stop_timeout: options.stop_timeout,
             request_id: 0,
@@ -360,13 +365,7 @@ impl PlayerSession {
                 completed: self.completed,
             });
         }
-        let properties = async {
-            let position = self.mpv_property("time-pos", cancel).await?;
-            let duration = self.mpv_property("duration", cancel).await?;
-            Ok::<_, io::Error>((position, duration))
-        }
-        .await;
-        let (position, duration) = match properties {
+        let [position, duration] = match self.mpv_properties(cancel).await {
             Ok(values) => values,
             Err(error) => {
                 if matches!(
@@ -423,11 +422,35 @@ impl PlayerSession {
         }
     }
 
+    async fn mpv_properties(&mut self, cancel: &CancellationToken) -> io::Result<[Telemetry; 2]> {
+        let recovering = std::mem::take(&mut self.reconnect_after_timeout);
+        if recovering {
+            let path = self.directory.path().join(IPC_SOCKET_NAME);
+            self.socket = Some(tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(cancelled()),
+                result = timeout(self.command_timeout, UnixStream::connect(path)) => result
+                    .map_err(|_| timed_out("player IPC reconnect timed out"))?
+                    .map_err(|error| redacted(error, "cannot reconnect to player IPC"))?,
+            });
+        }
+        let mut sample = [Telemetry::Unavailable; 2];
+        for (property, value) in ["time-pos", "duration"].into_iter().zip(&mut sample) {
+            let Some(measured) = self.mpv_property(property, !recovering, cancel).await? else {
+                self.reconnect_after_timeout = true;
+                return Ok([Telemetry::Unavailable; 2]);
+            };
+            *value = measured;
+        }
+        Ok(sample)
+    }
+
     async fn mpv_property(
         &mut self,
         property: &str,
+        allow_reconnect: bool,
         cancel: &CancellationToken,
-    ) -> io::Result<Telemetry> {
+    ) -> io::Result<Option<Telemetry>> {
         // Take before any await. Cancellation by dropping the future closes
         // the stream rather than leaving a partial reply for the next caller.
         let mut socket = self.socket.take().ok_or_else(ipc_unavailable)?;
@@ -435,11 +458,16 @@ impl PlayerSession {
         let id = self.request_id;
         let request = json!({"command": ["get_property", property], "request_id": id});
         let command_timeout = self.command_timeout;
+        let mut awaiting_first_reply = false;
+        let mut remaining = MAX_REPLY;
         let exchange = async {
             socket.write_all(request.to_string().as_bytes()).await?;
             socket.write_all(b"\n").await?;
+            awaiting_first_reply = true;
             loop {
-                let (reply, _) = read_json_line(&mut socket, MAX_REPLY).await?;
+                let reply = read_json_line(&mut socket, &mut remaining).await?;
+                awaiting_first_reply = false;
+                remaining = MAX_REPLY;
                 // Events are independent of command replies, including EOF
                 // between samples. Classify them before looking at request ID.
                 if reply.get("event").and_then(Value::as_str).is_some() {
@@ -469,16 +497,19 @@ impl PlayerSession {
         };
         let result = tokio::select! {
             biased;
-            () = cancel.cancelled() => Err(cancelled()),
-            result = timeout(command_timeout, exchange) => result
-                .unwrap_or_else(|_| Err(timed_out("player IPC command timed out"))),
+            () = cancel.cancelled() => return Err(cancelled()),
+            result = timeout(command_timeout, exchange) => result,
         };
         match result {
-            Ok(value) => {
+            Ok(Ok(value)) => {
                 self.socket = Some(socket);
-                Ok(value)
+                Ok(Some(value))
             }
-            Err(error) => Err(redacted(error, "player IPC telemetry failed")),
+            Ok(Err(error)) => Err(redacted(error, "player IPC telemetry failed")),
+            // The request was fully sent and the connection went silent. Drop
+            // the old socket so a late reply cannot reach the next sample.
+            Err(_) if allow_reconnect && awaiting_first_reply && remaining == MAX_REPLY => Ok(None),
+            Err(_) => Err(timed_out("player IPC telemetry failed")),
         }
     }
 
@@ -486,6 +517,7 @@ impl PlayerSession {
     /// process exit, never IPC EOF, as evidence that the player has terminated.
     /// Idempotent. If cancelled by dropping the future, it can be called again.
     pub async fn stop(&mut self) -> io::Result<ExitStatus> {
+        self.reconnect_after_timeout = false;
         if let Some(status) = self.try_wait()? {
             self.socket = None;
             return Ok(status);
@@ -554,30 +586,26 @@ fn shared_player_directory() -> io::Result<PathBuf> {
 async fn drain_mpv_events(socket: &mut UnixStream, completed: &mut bool) {
     let mut remaining = MAX_REPLY;
     while remaining > 0 {
-        let Ok((event, consumed)) = read_json_line(socket, remaining).await else {
+        let Ok(event) = read_json_line(socket, &mut remaining).await else {
             break;
         };
-        remaining -= consumed;
         *completed |= is_mpv_eof(&event);
     }
 }
 
 // Deliberately do not buffer beyond a reply's newline. This keeps future-drop
 // semantics simple, and caps a single event/reply independently of peer input.
-async fn read_json_line(socket: &mut UnixStream, limit: usize) -> io::Result<(Value, usize)> {
+async fn read_json_line(socket: &mut UnixStream, remaining: &mut usize) -> io::Result<Value> {
     let mut bytes = Vec::new();
-    loop {
-        if bytes.len() == limit {
-            return Err(invalid_reply("mpv reply exceeds size limit"));
-        }
+    while *remaining > 0 {
         let byte = socket.read_u8().await?;
+        *remaining -= 1;
         if byte == b'\n' {
-            return serde_json::from_slice(&bytes)
-                .map(|reply| (reply, bytes.len() + 1))
-                .map_err(|_| invalid_reply("malformed mpv JSON"));
+            return serde_json::from_slice(&bytes).map_err(|_| invalid_reply("malformed mpv JSON"));
         }
         bytes.push(byte);
     }
+    Err(invalid_reply("mpv reply exceeds size limit"))
 }
 
 fn is_mpv_eof(event: &Value) -> bool {
