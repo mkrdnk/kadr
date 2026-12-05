@@ -1,0 +1,256 @@
+use crate::RateLimit;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SettingsSection {
+    #[default]
+    Playback,
+    Catalog,
+    Network,
+    Cache,
+    About,
+}
+
+impl SettingsSection {
+    pub const ALL: [Self; 5] = [
+        Self::Playback,
+        Self::Catalog,
+        Self::Network,
+        Self::Cache,
+        Self::About,
+    ];
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Playback => "Воспроизведение",
+            Self::Catalog => "Каталог и источники",
+            Self::Network => "Сеть",
+            Self::Cache => "Кэш и данные",
+            Self::About => "О приложении",
+        }
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Playback => "playback",
+            Self::Catalog => "catalog",
+            Self::Network => "network",
+            Self::Cache => "cache",
+            Self::About => "about",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsPlayer {
+    #[default]
+    Auto,
+    Mpv,
+    Vlc,
+    Browser,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsCacheLimit {
+    #[default]
+    Auto,
+    Fixed(u64),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SettingsValues {
+    pub player: SettingsPlayer,
+    pub quality: Option<String>,
+    pub audio: Option<String>,
+    pub subtitles_off: bool,
+    pub prefetch_next_episode: bool,
+    pub catalog_enabled: bool,
+    pub torrents_enabled: bool,
+    pub download: RateLimit,
+    pub upload: RateLimit,
+    pub max_peers: u16,
+    pub proxy: Option<String>,
+    pub cache_limit: SettingsCacheLimit,
+}
+
+impl Default for SettingsValues {
+    fn default() -> Self {
+        Self {
+            player: SettingsPlayer::Auto,
+            quality: None,
+            audio: None,
+            subtitles_off: false,
+            prefetch_next_episode: true,
+            catalog_enabled: true,
+            torrents_enabled: false,
+            download: RateLimit::Bps(10 * 1024 * 1024),
+            upload: RateLimit::Paused,
+            max_peers: 64,
+            proxy: None,
+            cache_limit: SettingsCacheLimit::Auto,
+        }
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SettingsCacheStats {
+    pub used_bytes: Option<u64>,
+    pub limit_bytes: Option<u64>,
+    pub free_bytes: Option<u64>,
+}
+
+/// The controller owns paths, capabilities, and the acknowledged values.
+/// Display paths may be lossy. Actions resolve the actual path in the controller.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SettingsModel {
+    pub values: SettingsValues,
+    pub cache_stats: SettingsCacheStats,
+    pub cache_folder: Option<String>,
+    pub config_path: Option<String>,
+    pub config_error: Option<String>,
+    pub catalog_available: bool,
+    pub playback_active: bool,
+    pub version: String,
+}
+
+impl Default for SettingsModel {
+    fn default() -> Self {
+        Self {
+            values: SettingsValues::default(),
+            cache_stats: SettingsCacheStats::default(),
+            cache_folder: None,
+            config_path: None,
+            config_error: None,
+            catalog_available: false,
+            playback_active: false,
+            version: env!("CARGO_PKG_VERSION").into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SettingsField {
+    Player,
+    Quality,
+    Audio,
+    Subtitles,
+    PrefetchNextEpisode,
+    CatalogEnabled,
+    TorrentsEnabled,
+    Download,
+    Upload,
+    MaxPeers,
+    Proxy,
+    CacheLimit,
+    CacheFolder,
+}
+
+impl SettingsField {
+    pub const fn section(self) -> SettingsSection {
+        match self {
+            Self::Player
+            | Self::Quality
+            | Self::Audio
+            | Self::Subtitles
+            | Self::PrefetchNextEpisode => SettingsSection::Playback,
+            Self::CatalogEnabled => SettingsSection::Catalog,
+            Self::TorrentsEnabled
+            | Self::Download
+            | Self::Upload
+            | Self::MaxPeers
+            | Self::Proxy => SettingsSection::Network,
+            Self::CacheLimit | Self::CacheFolder => SettingsSection::Cache,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum SettingsChange {
+    Player(SettingsPlayer),
+    Quality(Option<String>),
+    Audio(Option<String>),
+    SubtitlesOff(bool),
+    PrefetchNextEpisode(bool),
+    CatalogEnabled(bool),
+    TorrentsEnabled(bool),
+    Download(RateLimit),
+    Upload(RateLimit),
+    MaxPeers(u16),
+    Proxy(Option<String>),
+    CacheLimit(SettingsCacheLimit),
+}
+
+impl SettingsChange {
+    pub const fn field(&self) -> SettingsField {
+        match self {
+            Self::Player(_) => SettingsField::Player,
+            Self::Quality(_) => SettingsField::Quality,
+            Self::Audio(_) => SettingsField::Audio,
+            Self::SubtitlesOff(_) => SettingsField::Subtitles,
+            Self::PrefetchNextEpisode(_) => SettingsField::PrefetchNextEpisode,
+            Self::CatalogEnabled(_) => SettingsField::CatalogEnabled,
+            Self::TorrentsEnabled(_) => SettingsField::TorrentsEnabled,
+            Self::Download(_) => SettingsField::Download,
+            Self::Upload(_) => SettingsField::Upload,
+            Self::MaxPeers(_) => SettingsField::MaxPeers,
+            Self::Proxy(_) => SettingsField::Proxy,
+            Self::CacheLimit(_) => SettingsField::CacheLimit,
+        }
+    }
+
+    pub(super) fn matches(&self, values: &SettingsValues) -> bool {
+        match self {
+            Self::Player(value) => *value == values.player,
+            Self::Quality(value) => *value == values.quality,
+            Self::Audio(value) => *value == values.audio,
+            Self::SubtitlesOff(value) => *value == values.subtitles_off,
+            Self::PrefetchNextEpisode(value) => *value == values.prefetch_next_episode,
+            Self::CatalogEnabled(value) => *value == values.catalog_enabled,
+            Self::TorrentsEnabled(value) => *value == values.torrents_enabled,
+            Self::Download(value) => *value == values.download,
+            Self::Upload(value) => *value == values.upload,
+            Self::MaxPeers(value) => *value == values.max_peers,
+            Self::Proxy(value) => *value == values.proxy,
+            Self::CacheLimit(value) => *value == values.cache_limit,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SettingsProvider {
+    Trakt,
+    Popcorn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SettingsAction {
+    Reset(SettingsSection),
+    RecoverConfig,
+    ClearCache,
+    ClearHistory,
+    ChooseCacheFolder,
+    OpenCacheFolder,
+    OpenConfig,
+    CopyConfigPath,
+    OpenGitHub,
+    OpenLicense,
+    OpenThirdPartyNotices,
+    OpenProvider(SettingsProvider),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum SettingsIntent {
+    Change(SettingsChange),
+    Action(SettingsAction),
+    SectionSelected(SettingsSection),
+    Close,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SettingsStatus {
+    #[default]
+    Idle,
+    Applying,
+    Applied,
+    NextSession,
+    Error(String),
+}
