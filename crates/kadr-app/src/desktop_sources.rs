@@ -40,46 +40,18 @@ struct DiscoveryTarget {
     episode: Option<(u16, u16)>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum DiscoveryIntent {
-    #[default]
-    Browse,
-    WatchMovie {
-        navigation: u64,
-    },
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum WatchDecision {
-    None,
-    ShowSources,
-    Play(usize),
-}
-
 /// A prepared automatic release is not a manual override for the next click.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum MovieChoice {
     #[default]
     None,
     Explicit,
-    Recommended {
-        navigation: u64,
-    },
+    Launching,
 }
 
-impl DiscoveryIntent {
-    // Consume the click once. Neither a partial result nor an ordinary Sources
-    // search is authority to start a player.
-    pub(super) fn finish(
-        &mut self,
-        navigation: u64,
-        pending: usize,
-        recommended: Option<usize>,
-    ) -> WatchDecision {
-        if pending != 0 || std::mem::take(self) != (Self::WatchMovie { navigation }) {
-            return WatchDecision::None;
-        }
-        recommended.map_or(WatchDecision::ShowSources, WatchDecision::Play)
+impl MovieChoice {
+    pub(super) fn is_watching_release(self) -> bool {
+        matches!(self, Self::Launching)
     }
 }
 
@@ -87,11 +59,9 @@ impl DiscoveryIntent {
 #[derive(Default)]
 pub(super) struct SourcePresentation {
     discovery: Option<DiscoveryTarget>,
-    pub(super) intent: DiscoveryIntent,
     pub(super) preparing: bool,
     pub(super) received_discovery: bool,
     pub(super) complete: bool,
-    pub(super) requested_recommendation: bool,
 }
 
 impl SourcePresentation {
@@ -194,21 +164,5 @@ mod tests {
         requests.begin();
         assert!(!requests.is_current(next_picker));
         assert!(!requests.is_current(old_picker));
-    }
-
-    #[test]
-    fn only_explicit_watch_consumes_the_final_recommendation_once() {
-        let mut watch = DiscoveryIntent::WatchMovie { navigation: 4 };
-        assert_eq!(watch.finish(4, 1, Some(7)), WatchDecision::None);
-        assert_eq!(watch.finish(4, 0, Some(11)), WatchDecision::Play(11));
-        assert_eq!(watch.finish(4, 0, Some(11)), WatchDecision::None);
-        let mut watch = DiscoveryIntent::WatchMovie { navigation: 4 };
-        assert_eq!(watch.finish(4, 0, None), WatchDecision::ShowSources);
-        let mut watch = DiscoveryIntent::WatchMovie { navigation: 4 };
-        assert_eq!(watch.finish(5, 0, Some(11)), WatchDecision::None);
-        assert_eq!(
-            DiscoveryIntent::Browse.finish(4, 0, Some(11)),
-            WatchDecision::None
-        );
     }
 }

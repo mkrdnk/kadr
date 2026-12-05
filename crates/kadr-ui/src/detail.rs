@@ -3,8 +3,9 @@
 use gpui::{Context, Div, FontWeight, Stateful, div, prelude::*, px, relative, rgb};
 
 use super::{
-    ACCENT, BACKGROUND, BORDER, Command, DIM, ELEVATED, EpisodeRow, HOVER, KadrView, MUTED,
-    MediaCard, MediaKind, PANEL, PlayerChoice, Section, SourceRow, TEXT, UiEvent, body, icon,
+    ACCENT, BORDER, Command, EpisodeRow, HOVER, KadrView, MUTED, MediaCard, MediaKind, PANEL,
+    PlayerChoice, SELECTED, SELECTED_HOVER, SourceRow, TEXT, UiEvent, icon, section_heading,
+    tonal_panel,
 };
 
 /// A provider-labelled, already formatted rating. Missing ratings are omitted.
@@ -64,6 +65,7 @@ pub struct EpisodeProgress {
 pub(super) struct DetailState {
     pub selected_season: Option<u16>,
     pub season_menu: bool,
+    pub options_open: bool,
     pub progress: Option<PlaybackProgress>,
     pub episode_progress: Vec<EpisodeProgress>,
     pub preferred_resolution: Option<String>,
@@ -99,7 +101,14 @@ impl KadrView {
             .text_color(rgb(TEXT));
         let back = self.button(
             "detail-back",
-            format!("‹ {}", self.detail_from.title()),
+            format!(
+                "‹ {}",
+                if self.detail_from_search {
+                    "Результаты поиска"
+                } else {
+                    self.detail_from.title()
+                }
+            ),
             Command::BackToResults,
             false,
             true,
@@ -155,18 +164,12 @@ impl KadrView {
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap_2()
+                        .gap_4()
                         .children(ratings.into_iter().map(|rating| {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_2()
-                                .px_3()
-                                .py_2()
-                                .rounded_md()
-                                .bg(rgb(PANEL))
-                                .border_1()
-                                .border_color(rgb(BORDER))
+                                .gap_1()
                                 .child(
                                     div()
                                         .text_size(px(15.))
@@ -176,7 +179,7 @@ impl KadrView {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(10.))
+                                        .text_size(px(11.))
                                         .text_color(rgb(MUTED))
                                         .child(rating.provider),
                                 )
@@ -243,10 +246,12 @@ impl KadrView {
                 .child(self.cinema_poster(media, if narrow { 120. } else { 190. }))
                 .child(copy),
         )
-        .child(self.detail_playback_options(narrow, cx))
-        .child(self.detail_watch_actions(media, cx))
         .when(media.kind == MediaKind::Series, |page| {
             page.child(self.detail_episodes(media, narrow, cx))
+        })
+        .child(self.detail_watch_actions(media, cx))
+        .when(self.detail.options_open, |page| {
+            page.child(self.detail_playback_options(narrow, cx))
         })
     }
 
@@ -325,6 +330,14 @@ impl KadrView {
                     false,
                     self.model.accepts(&UiEvent::ToggleFavorite),
                     cx,
+                ))
+                .child(self.choice(
+                    "detail-options",
+                    "Параметры плеера",
+                    Command::TogglePlaybackOptions,
+                    self.detail.options_open,
+                    true,
+                    cx,
                 )),
         )
     }
@@ -338,10 +351,8 @@ impl KadrView {
             preference_options(source_resolutions(&self.model.sources), resolution);
         let language_options = preference_options(source_languages(&self.model.sources), language);
         let subtitles_supported = self.model.default_player != PlayerChoice::Browser;
-        div()
+        tonal_panel()
             .relative()
-            .flex()
-            .flex_col()
             .gap_4()
             .mt_6()
             .child(
@@ -353,7 +364,7 @@ impl KadrView {
                         div().flex().flex_wrap().gap_2().children(
                             quality_options.into_iter().enumerate().map(
                                 |(index, (value, label))| {
-                                    self.button(
+                                    self.choice(
                                         ("detail-quality", index),
                                         label,
                                         Command::SetDetailResolution(value.clone()),
@@ -372,7 +383,7 @@ impl KadrView {
                         div().flex().flex_wrap().gap_2().children(
                             language_options.into_iter().enumerate().map(
                                 |(index, (value, label))| {
-                                    self.button(
+                                    self.choice(
                                         ("detail-language", index),
                                         label,
                                         Command::SetDetailLanguage(value.clone()),
@@ -397,7 +408,7 @@ impl KadrView {
                             .items_center()
                             .gap_2()
                             .child(
-                                self.button(
+                                self.choice(
                                     "detail-subtitles-player",
                                     "В плеере",
                                     Command::SetDetailSubtitlesOff(false),
@@ -410,7 +421,7 @@ impl KadrView {
                                 .text_size(px(11.)),
                             )
                             .child(
-                                self.button(
+                                self.choice(
                                     "detail-subtitles-off",
                                     "Выключены",
                                     Command::SetDetailSubtitlesOff(true),
@@ -429,78 +440,6 @@ impl KadrView {
                                     .child("Выбор доступных дорожек — в плеере."),
                             ),
                     ),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_3()
-                    .child(body(if self.model.can_play() {
-                        "Источник подготовлен"
-                    } else {
-                        "Источник: автоматически"
-                    }))
-                    .child(self.button(
-                        "detail-manual-source",
-                        "Выбрать…",
-                        Command::Emit(UiEvent::FindSources),
-                        false,
-                        self.model.accepts(&UiEvent::FindSources),
-                        cx,
-                    ))
-                    .when(
-                        self.model.sources.is_empty()
-                            && !self.source_work_active()
-                            && !self.model.can_play(),
-                        |row| {
-                            row.child(self.button(
-                                "detail-discover",
-                                "Найти варианты",
-                                Command::Emit(UiEvent::DiscoverSources),
-                                false,
-                                self.model.accepts(&UiEvent::DiscoverSources),
-                                cx,
-                            ))
-                        },
-                    ),
-            )
-            .when(!self.model.sources.is_empty(), |options| {
-                options.child(body(
-                    "Качество и язык заявлены источниками. Наличие дорожек не подтверждено.",
-                ))
-            })
-            .when(
-                !self.source_work_active()
-                    && self.model.sources.is_empty()
-                    && self
-                        .model
-                        .source_discovery
-                        .as_ref()
-                        .is_some_and(|discovery| discovery.pending == 0),
-                |options| options.child(body("Подходящих источников пока нет.")),
-            )
-            .when(self.source_work_active(), |options| {
-                options.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(body(if self.model.movie_watch_pending {
-                            "Подбираем источник…"
-                        } else {
-                            "Ищем источники…"
-                        }))
-                        .child(self.button(
-                            "cancel-inline-search",
-                            "Отменить поиск",
-                            Command::Emit(UiEvent::Cancel(Section::Sources)),
-                            false,
-                            true,
-                            cx,
-                        )),
                 )
             })
     }
@@ -524,7 +463,7 @@ impl KadrView {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(kicker("ЭПИЗОДЫ"))
+                    .child(section_heading("Эпизоды"))
                     .when_some(selected_season, |header, season| {
                         header.child(self.button(
                             "detail-season-selector",
@@ -548,7 +487,7 @@ impl KadrView {
                 div().id("detail-season-options").max_h(px(168.)).overflow_y_scroll()
                 .flex().flex_wrap().gap_2().children(
                     seasons.into_iter().map(|season| {
-                        self.button(
+                        self.choice(
                             ("detail-season", usize::from(season)),
                             season_label(season),
                             Command::SelectDetailSeason(season),
@@ -571,9 +510,20 @@ impl KadrView {
                         .child("Список эпизодов отсутствует. Сезон и эпизод можно указать при выборе файла источника."),
                 )
             })
-            .child(div().flex().flex_col().children(episodes.into_iter().map(
-                |episode| self.detail_episode_row(episode, narrow, cx),
-            )))
+            .child(
+                div()
+                    .id("detail-episode-list")
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    // Keep short seasons on the page and bound longer lists near the watch actions.
+                    .when(episodes.len() > 6, |list| {
+                        list.max_h(px(300.)).overflow_y_scroll()
+                    })
+                    .children(episodes.into_iter().map(|episode| {
+                        self.detail_episode_row(episode, narrow, cx)
+                    })),
+            )
     }
 
     fn detail_episode_row(
@@ -587,6 +537,7 @@ impl KadrView {
             season: episode.season,
             number: episode.number,
         };
+        let enabled = !self.model.playback_active && self.model.accepts(&event);
         let progress = self
             .detail
             .episode_progress
@@ -598,8 +549,8 @@ impl KadrView {
                 "detail-episode",
                 (usize::from(episode.season) << 16) | usize::from(episode.number),
             ),
-            Command::Emit(event.clone()),
-            !self.model.playback_active && self.model.accepts(&event),
+            Command::Emit(event),
+            enabled,
             cx,
         )
         .flex()
@@ -608,10 +559,10 @@ impl KadrView {
         .min_h(px(48.))
         .px_3()
         .py_2()
-        .border_b_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(if selected { ELEVATED } else { BACKGROUND }))
-        .hover(|style| style.bg(rgb(HOVER)))
+        .when(selected, |row| row.bg(rgb(SELECTED)))
+        .when(enabled, |row| {
+            row.hover(|style| style.bg(rgb(if selected { SELECTED_HOVER } else { HOVER })))
+        })
         .child(
             div()
                 .w(px(if narrow { 28. } else { 38. }))
@@ -632,7 +583,7 @@ impl KadrView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon("tv", 14., DIM))
+                    .child(icon("tv", 14., MUTED))
                     .when_some(
                         episode.screenshot_url.as_ref().filter(|_| {
                             self.preferences_loaded
@@ -661,6 +612,7 @@ impl KadrView {
                 .child(
                     div()
                         .text_size(px(13.))
+                        .line_height(px(16.))
                         .font_weight(if selected {
                             FontWeight::SEMIBOLD
                         } else {
@@ -678,6 +630,7 @@ impl KadrView {
                         .flex_wrap()
                         .gap_2()
                         .text_size(px(10.))
+                        .line_height(px(12.))
                         .text_color(rgb(MUTED))
                         .when_some(
                             episode.runtime_minutes.filter(|minutes| *minutes > 0),

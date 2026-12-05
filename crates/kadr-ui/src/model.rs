@@ -99,6 +99,10 @@ pub enum SourceKind {
 }
 
 impl SourceKind {
+    pub fn is_torrent(self) -> bool {
+        matches!(self, Self::Magnet | Self::TorrentFile)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Http => "HTTP(S)",
@@ -227,6 +231,12 @@ pub enum UiEvent {
         favorite: bool,
     },
     OpenLibrary(String),
+    ResumeLibrary(String),
+    OpenNextEpisode(String),
+    SetResumeHidden {
+        media_id: String,
+        hidden: bool,
+    },
     ChooseTorrentFile(usize),
     AssignEpisode {
         season: u16,
@@ -235,14 +245,11 @@ pub enum UiEvent {
     Save,
     OpenIn(PlayerChoice),
     SavePreferences(PreferencesDraft),
-    SaveSourcePreferences(SourcePreferencesDraft),
+    AllowPlaybackDiscovery,
     ChooseCacheDirectory,
     ClearCache,
     ClearHistory,
     UnlinkMedia,
-    /// The controller remembers credentials only in the system vault, never config.
-    SignInRuTracker(RuTrackerCredentials),
-    ForgetRuTracker,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -250,19 +257,6 @@ pub struct PlaybackOptions {
     pub preferred_resolution: Option<String>,
     pub preferred_language: Option<String>,
     pub subtitles_off: bool,
-}
-
-/// Transient sign-in input; neither field is available in debug formatting.
-#[derive(Clone, PartialEq, Eq)]
-pub struct RuTrackerCredentials {
-    pub username: String,
-    pub password: String,
-}
-
-impl std::fmt::Debug for RuTrackerCredentials {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("RuTrackerCredentials([redacted])")
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -357,54 +351,6 @@ impl SourceDiscovery {
     }
 }
 
-/// Configuration input only. API key values must never enter this draft.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct TorznabDraft {
-    pub name: String,
-    pub base_url: String,
-    pub api_key_env: Option<String>,
-    pub enabled: bool,
-}
-
-impl std::fmt::Debug for TorznabDraft {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TorznabDraft")
-            .field("name", &"<redacted>")
-            .field("base_url", &"<redacted>")
-            .field(
-                "api_key_env",
-                &self.api_key_env.as_ref().map(|_| "<redacted>"),
-            )
-            .field("enabled", &self.enabled)
-            .finish()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourcePreferencesDraft {
-    pub commons_enabled: bool,
-    pub rutracker_enabled: bool,
-    pub popcorn_enabled: bool,
-    pub auto_discover: bool,
-    pub torznab: Vec<TorznabDraft>,
-    pub preferred_resolution: Option<String>,
-    pub preferred_language: Option<String>,
-}
-
-impl Default for SourcePreferencesDraft {
-    fn default() -> Self {
-        Self {
-            commons_enabled: true,
-            rutracker_enabled: true,
-            popcorn_enabled: false,
-            auto_discover: false,
-            torznab: Vec::new(),
-            preferred_resolution: None,
-            preferred_language: None,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TorrentFileRow {
     pub index: usize,
@@ -432,6 +378,41 @@ pub struct LibraryRow {
     pub duration: Option<u64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResumeRow {
+    pub id: String,
+    pub media_id: String,
+    pub episode: Option<(u16, u16)>,
+    pub title: String,
+    pub poster_url: Option<String>,
+    pub action: ResumeAction,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResumeAction {
+    Continue {
+        position: u64,
+        duration: Option<u64>,
+    },
+    NextEpisode,
+}
+
+impl ResumeRow {
+    pub(crate) fn open_event(&self) -> UiEvent {
+        match self.action {
+            ResumeAction::Continue { .. } => UiEvent::ResumeLibrary(self.id.clone()),
+            ResumeAction::NextEpisode => UiEvent::OpenNextEpisode(self.id.clone()),
+        }
+    }
+
+    pub(crate) fn hide_event(&self) -> UiEvent {
+        UiEvent::SetResumeHidden {
+            media_id: self.media_id.clone(),
+            hidden: true,
+        }
+    }
+}
+
 impl LibraryRow {
     pub fn has_history(&self) -> bool {
         self.opened_at.is_some()
@@ -445,16 +426,32 @@ impl LibraryRow {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TransferView {
     pub stage: String,
-    pub download_bps: Option<u64>,
-    pub upload_bps: Option<u64>,
-    pub peers: Option<usize>,
+    pub viewing: bool,
+    pub torrent: Option<TorrentTransferView>,
     pub done: Option<u64>,
     pub total: Option<u64>,
     pub buffered: Option<u64>,
     pub saving: String,
+}
+
+impl TransferView {
+    pub fn remaining(&self) -> Option<u64> {
+        self.torrent.as_ref()?;
+        self.total
+            .zip(self.done)
+            .map(|(total, done)| total.saturating_sub(done))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TorrentTransferView {
+    pub indexed_seeds: Option<u32>,
+    pub download_bps: Option<u64>,
+    pub upload_bps: Option<u64>,
+    pub peers: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -473,6 +470,7 @@ pub struct PreferencesDraft {
     pub torrents_enabled: bool,
     pub catalog_enabled: bool,
     pub catalog_proxy: Option<String>,
+    pub trakt_client_id: Option<String>,
     pub cache_directory: String,
 }
 
@@ -504,6 +502,7 @@ impl Default for PreferencesDraft {
             torrents_enabled: true,
             catalog_enabled: true,
             catalog_proxy: None,
+            trakt_client_id: None,
             cache_directory: String::new(),
         }
     }
@@ -517,6 +516,7 @@ pub(crate) struct ShellModel {
     pub playback_available: bool,
     pub playback_active: bool,
     pub preparing: bool,
+    pub session_stopping: bool,
     pub status: UiStatus,
     pub preferences_status: String,
     pub results: Vec<MediaCard>,
@@ -530,6 +530,8 @@ pub(crate) struct ShellModel {
     pub movie_watch_pending: bool,
     pub files: Vec<TorrentFileRow>,
     pub library: Vec<LibraryRow>,
+    pub resume: Vec<ResumeRow>,
+    pub resume_undo: Option<(String, String)>,
     pub transfer: Option<TransferView>,
     pub preferences: PreferencesDraft,
     pub selected_episode: Option<(u16, u16)>,
@@ -562,6 +564,7 @@ impl Default for ShellModel {
             playback_available: false,
             playback_active: false,
             preparing: false,
+            session_stopping: false,
             status: UiStatus::info("Откройте источник или найдите фильм в каталоге."),
             preferences_status: "Изменения применяются после сохранения.".into(),
             results: Vec::new(),
@@ -575,6 +578,8 @@ impl Default for ShellModel {
             movie_watch_pending: false,
             files: Vec::new(),
             library: Vec::new(),
+            resume: Vec::new(),
+            resume_undo: None,
             transfer: None,
             preferences: PreferencesDraft::default(),
             selected_episode: None,
@@ -585,6 +590,10 @@ impl Default for ShellModel {
 }
 
 impl ShellModel {
+    pub(crate) fn can_open_resume(&self) -> bool {
+        !self.playback_active && !self.preparing
+    }
+
     pub fn can_play(&self) -> bool {
         self.playback_available
             && self.source.is_some()
@@ -602,8 +611,18 @@ impl ShellModel {
         self.source_discovery_starting || self.source_discovery.is_some()
     }
 
+    pub(super) fn session_visible(&self) -> bool {
+        self.preparing
+            || (self.playback_active
+                && self
+                    .transfer
+                    .as_ref()
+                    .is_none_or(|transfer| transfer.viewing))
+    }
+
     pub(super) fn can_open_media(&self, id: &str, in_catalog: impl FnOnce() -> bool) -> bool {
         !self.playback_active
+            && !self.preparing
             && (self
                 .results
                 .iter()
@@ -618,7 +637,7 @@ impl ShellModel {
     pub fn accepts(&self, event: &UiEvent) -> bool {
         match event {
             UiEvent::Play | UiEvent::PlayFromStart => self.can_play(),
-            UiEvent::Stop => self.playback_active,
+            UiEvent::Stop => (self.playback_active || self.preparing) && !self.session_stopping,
             UiEvent::PasteSource | UiEvent::OpenTorrent | UiEvent::ImportSource { .. } => {
                 !self.playback_active
                     && !self.preparing
@@ -646,10 +665,14 @@ impl ShellModel {
             UiEvent::ChooseTorrentFile(index) => {
                 self.files.iter().any(|row| row.index == *index)
                     && !self.playback_active
+                    && !self.preparing
                     && !self.movie_watch_pending
             }
             UiEvent::AssignEpisode { .. } => {
-                self.selected_file.is_some() && !self.movie_watch_pending
+                self.selected_file.is_some()
+                    && !self.playback_active
+                    && !self.preparing
+                    && !self.movie_watch_pending
             }
             UiEvent::WatchMovie => {
                 self.media
@@ -666,6 +689,7 @@ impl ShellModel {
             UiEvent::ToggleFavorite => self.media.is_some(),
             UiEvent::SelectEpisode { season, number } => {
                 !self.playback_active
+                    && !self.preparing
                     && self.media.as_ref().is_some_and(|media| {
                         media
                             .episodes
@@ -676,12 +700,38 @@ impl ShellModel {
             UiEvent::OpenMedia(id) => self.can_open_media(id, || false),
             UiEvent::Browse => !matches!(self.browse_state, SectionState::Loading(_)),
             UiEvent::OpenLibrary(id) => {
-                !self.playback_active && self.library.iter().any(|row| row.id == *id)
+                self.can_open_resume() && self.library.iter().any(|row| row.id == *id)
+            }
+            UiEvent::ResumeLibrary(id) | UiEvent::OpenNextEpisode(id) => {
+                let next = matches!(event, UiEvent::OpenNextEpisode(_));
+                self.can_open_resume()
+                    && self.resume.iter().any(|row| {
+                        row.id == *id && (row.action == ResumeAction::NextEpisode) == next
+                    })
+            }
+            UiEvent::SetResumeHidden { media_id, hidden } => {
+                if *hidden {
+                    self.resume.iter().any(|row| row.media_id == *media_id)
+                } else {
+                    self.resume_undo
+                        .as_ref()
+                        .is_some_and(|(id, _)| id == media_id)
+                }
             }
             UiEvent::SetFavorite { id, .. } => self.library.iter().any(|row| row.id == *id),
-            UiEvent::UnlinkMedia => self.media.is_some() && !self.movie_watch_pending,
-            UiEvent::SetDefaultPlayer(_) | UiEvent::ForgetRuTracker => !self.movie_watch_pending,
-            UiEvent::Save | UiEvent::OpenIn(_) => self.source.is_some() && self.playback_active,
+            UiEvent::UnlinkMedia => {
+                self.media.is_some()
+                    && !self.playback_active
+                    && !self.preparing
+                    && !self.movie_watch_pending
+            }
+            UiEvent::SetDefaultPlayer(_) => !self.movie_watch_pending,
+            UiEvent::Save | UiEvent::OpenIn(_) => {
+                self.source.is_some()
+                    && self.playback_active
+                    && !self.preparing
+                    && !self.session_stopping
+            }
             UiEvent::Search(query) => !query.trim().is_empty(),
             _ => true,
         }
@@ -825,18 +875,6 @@ mod tests {
     }
 
     #[test]
-    fn rutracker_login_event_debug_redacts_both_fields() {
-        let event = UiEvent::SignInRuTracker(RuTrackerCredentials {
-            username: "example-account".into(),
-            password: "example-credential".into(),
-        });
-        assert_eq!(
-            format!("{event:?}"),
-            "SignInRuTracker(RuTrackerCredentials([redacted]))"
-        );
-    }
-
-    #[test]
     fn browser_history_does_not_require_or_invent_resume_position() {
         let mut row = LibraryRow {
             id: "local:item".into(),
@@ -864,6 +902,38 @@ mod tests {
             !row.has_history(),
             "a measurement is not an invented open timestamp"
         );
+    }
+
+    #[test]
+    fn shelf_controls_match_the_current_action_and_hide_by_media() {
+        let next = ResumeRow {
+            id: "series@2:1".into(),
+            media_id: "series".into(),
+            episode: Some((2, 1)),
+            title: "Series".into(),
+            poster_url: None,
+            action: ResumeAction::NextEpisode,
+        };
+        let open = next.open_event();
+        let hide = next.hide_event();
+        let undo = UiEvent::SetResumeHidden {
+            media_id: next.media_id.clone(),
+            hidden: false,
+        };
+        let mut model = ShellModel {
+            resume: vec![next],
+            ..ShellModel::default()
+        };
+        assert!(model.accepts(&open));
+        assert!(!model.accepts(&UiEvent::ResumeLibrary("series@2:1".into())));
+        assert!(!model.accepts(&undo));
+        model.playback_active = true;
+        assert!(!model.accepts(&open));
+        assert!(model.accepts(&hide));
+        model.resume.clear();
+        model.resume_undo = Some(("series".into(), "Series".into()));
+        assert!(!model.accepts(&hide));
+        assert!(model.accepts(&undo));
     }
 
     #[test]
@@ -1071,46 +1141,6 @@ mod tests {
         assert_eq!(discovery.heading(true), "Поиск завершён");
         assert_eq!(discovery.heading(false), "Источники не найдены");
         assert_eq!(discovery.notices, notices, "notices are not failures");
-    }
-
-    #[test]
-    fn commons_is_enabled_by_default_and_independent_of_torrent_providers() {
-        let defaults = SourcePreferencesDraft::default();
-        assert!(defaults.commons_enabled);
-        assert!(defaults.rutracker_enabled);
-        assert!(!defaults.popcorn_enabled);
-        assert!(defaults.torznab.is_empty());
-        let disabled = SourcePreferencesDraft {
-            commons_enabled: false,
-            ..defaults.clone()
-        };
-        assert!(!disabled.commons_enabled);
-        assert_eq!(disabled.rutracker_enabled, defaults.rutracker_enabled);
-        assert_eq!(disabled.popcorn_enabled, defaults.popcorn_enabled);
-        assert_eq!(disabled.torznab, defaults.torznab);
-    }
-
-    #[test]
-    fn source_preferences_event_debug_never_exposes_url_or_env_reference() {
-        let event = UiEvent::SaveSourcePreferences(SourcePreferencesDraft {
-            torznab: vec![TorznabDraft {
-                name: "private-name".into(),
-                base_url: "https://private-indexer.example/api?apikey=private-value".into(),
-                api_key_env: Some("KADR_TORZNAB_PRIVATE".into()),
-                enabled: true,
-            }],
-            ..SourcePreferencesDraft::default()
-        });
-        let debug = format!("{event:?}");
-        for private in [
-            "private-name",
-            "private-indexer",
-            "private-value",
-            "KADR_TORZNAB_PRIVATE",
-        ] {
-            assert!(!debug.contains(private));
-        }
-        assert!(debug.contains("<redacted>"));
     }
 
     #[test]

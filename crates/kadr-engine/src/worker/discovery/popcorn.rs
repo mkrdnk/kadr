@@ -77,7 +77,7 @@ impl Worker {
         });
         if !self.settings.catalog_enabled
             || !self.settings.network.torrents_enabled
-            || !self.source_preferences.popcorn_enabled
+            || (!self.popcorn_only && !self.source_preferences.popcorn_enabled)
         {
             self.source_error(
                 Level::Error,
@@ -105,6 +105,7 @@ impl Worker {
             }
         };
         self.send(Event::SourcesState(AsyncState::Loading));
+        self.status(Level::Info, "Получаем список файлов раздачи от пиров…");
         let result = tokio::time::timeout(
             Duration::from_secs(45),
             PreparedTorrent::from_magnet(uri, options, cancel.clone()),
@@ -118,19 +119,40 @@ impl Worker {
                 let file_id = match offer.episode_file_hint.as_deref() {
                     Some(hint) => match unique_video_hint(&prepared.files, hint, offer.episode) {
                         Some(id) => Some(id),
+                        None if self.popcorn_only => None,
                         None => {
-                            self.source_error(Level::Error,"Не удалось однозначно сопоставить файл эпизода с содержимым раздачи. Выберите другую раздачу.");
+                            self.source_error(
+                                Level::Error,
+                                "Выберите другую раздачу для этого эпизода.",
+                            );
                             return;
                         }
                     },
                     None => None,
                 };
-                self.finish_selection(Selection {
-                    origin: Origin::RemoteTorrent {
+                // Reopen the same verified swarm and file after restart. Persist
+                // only the content hash and approved public announce endpoints.
+                let origin = if self.popcorn_only {
+                    let Some(source) = api::resume_magnet(uri, &prepared.info_hash)
+                        .and_then(|magnet| ManualSource::parse_link(&magnet).ok())
+                    else {
+                        self.source_error(Level::Error, "Некорректный идентификатор раздачи.");
+                        return;
+                    };
+                    Origin::Manual {
+                        source,
+                        prepared: Some(prepared),
+                    }
+                } else {
+                    Origin::RemoteTorrent {
                         prepared,
                         kind: SourceKind::Magnet,
-                    },
+                    }
+                };
+                self.finish_selection(Selection {
+                    origin,
                     file_id,
+                    indexed_seeds: offer.seeds,
                     title: format!("{} · BitTorrent", index.name()),
                     filename: "video.mp4".into(),
                     target: None,

@@ -154,7 +154,7 @@ impl TextInput {
         let content = value.into();
         let end = content.len();
         Self {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_index(0).tab_stop(true),
             content,
             mode: InputMode::Plain,
             placeholder: placeholder.into(),
@@ -165,15 +165,6 @@ impl TextInput {
             bounds: None,
             selecting: false,
             scroll: px(0.),
-        }
-    }
-
-    /// An initially empty password field. Only `value()` exposes its real text;
-    /// rendering, clipboard actions and OS surrounding-text queries never do.
-    pub fn password(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
-        Self {
-            mode: InputMode::Password,
-            ..Self::new("", placeholder, cx)
         }
     }
 
@@ -681,7 +672,6 @@ impl Render for TextInput {
             .id("text-input")
             .key_context("KadrInput")
             .track_focus(&self.focus)
-            .tab_index(0)
             .cursor(CursorStyle::IBeam)
             .w_full()
             .min_w_0()

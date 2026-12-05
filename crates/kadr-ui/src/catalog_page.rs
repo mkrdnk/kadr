@@ -13,8 +13,9 @@ use std::collections::HashSet;
 use gpui::{Context, Div, ScrollHandle, div, prelude::*, px, rgb};
 
 use super::{
-    BORDER, Command, KadrView, MUTED, MediaCard, MediaKind, Section, TEXT, UiEvent,
-    cinema::{Layout, page, page_heading},
+    Command, KadrView, MUTED, MediaCard, MediaKind, Section, TEXT, UiEvent,
+    cinema::{Layout, page},
+    page_title, tonal_panel,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -372,12 +373,12 @@ impl KadrView {
                     .map_or(slug, |genre| genre.name.as_str())
             })
             .unwrap_or("Все жанры");
-        let mut toolbar = div().flex().flex_wrap().items_center().gap_2();
+        let mut sort_options = div().flex().flex_wrap().items_center().gap_2();
         for (index, sort) in [CatalogSort::Popular, CatalogSort::Trending]
             .into_iter()
             .enumerate()
         {
-            toolbar = toolbar.child(self.button(
+            sort_options = sort_options.child(self.choice(
                 ("catalog-sort", index),
                 sort.label(),
                 Command::Catalog(kind, CatalogAction::Sort(sort)),
@@ -386,7 +387,11 @@ impl KadrView {
                 cx,
             ));
         }
-        toolbar = toolbar
+        let filters = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
             .child(self.button(
                 "catalog-genres",
                 format!("Жанр: {genre} ▾"),
@@ -410,22 +415,19 @@ impl KadrView {
             );
 
         page(layout)
-            .child(page_heading("ОТКРЫВАЙТЕ НОВОЕ", section.title()))
-            .child(toolbar)
-            .when(enabled, |page| {
-                page.child(self.catalog_filters(kind, cx)).child(
-                    div()
-                        .mt_3()
-                        .mb_5()
-                        .text_size(px(12.))
-                        .text_color(rgb(MUTED))
-                        .child(match listing.query.sort {
-                            CatalogSort::Popular => {
-                                "Популярное — самые популярные названия в Trakt."
-                            }
-                            CatalogSort::Trending => "В тренде — то, что сейчас смотрят в Trakt.",
-                        }),
-                )
+            .child(page_title(section.title()).mb_4())
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(px(24.))
+                    .gap_y(px(8.))
+                    .child(sort_options)
+                    .child(filters),
+            )
+            .when(enabled && listing.menu.is_some(), |page| {
+                page.child(self.catalog_filters(kind, cx))
             })
             .when(enabled && !listing.items.is_empty(), |page| {
                 page.child(
@@ -434,6 +436,7 @@ impl KadrView {
                         .grid_cols(layout.columns as u16)
                         .gap_x(px(14.))
                         .gap_y(px(24.))
+                        .mt_6()
                         .children(listing.items.iter().enumerate().map(|(index, media)| {
                             self.cinema_card(media, index, layout.card_width(), false, cx)
                         })),
@@ -454,7 +457,7 @@ impl KadrView {
             .flex()
             .flex_wrap()
             .gap_2()
-            .child(self.button(
+            .child(self.choice(
                 "catalog-filter-all",
                 if menu == FilterMenu::Genres {
                     "Все жанры"
@@ -479,7 +482,7 @@ impl KadrView {
             ));
         if menu == FilterMenu::Genres {
             for (index, genre) in listing.genres.iter().enumerate() {
-                options = options.child(self.button(
+                options = options.child(self.choice(
                     ("catalog-genre", index),
                     &genre.name,
                     Command::Catalog(kind, CatalogAction::Genre(Some(genre.slug.clone()))),
@@ -490,7 +493,7 @@ impl KadrView {
             }
         } else {
             for (index, year) in self.catalogs.years.iter().enumerate() {
-                options = options.child(self.button(
+                options = options.child(self.choice(
                     ("catalog-year", index),
                     year.to_string(),
                     Command::Catalog(kind, CatalogAction::Year(Some(*year))),
@@ -500,16 +503,7 @@ impl KadrView {
                 ));
             }
         }
-        let mut panel = div()
-            .mt_3()
-            .p_3()
-            .border_1()
-            .border_color(rgb(BORDER))
-            .rounded_md()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(options);
+        let mut panel = tonal_panel().items_start().mt_3().child(options);
         if menu == FilterMenu::Genres {
             let message = match &listing.genres_status {
                 GenresStatus::Loading => Some("Загружаем жанры…"),

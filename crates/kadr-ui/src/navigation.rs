@@ -2,11 +2,11 @@
 
 use gpui::{
     Context, Div, FontWeight, Render, SharedString, Stateful, Window, div, prelude::*, px, rgb,
-    rgba,
 };
 
 use super::{
-    ACCENT, BORDER, Command, DIM, ELEVATED, HOVER, KadrView, MUTED, SIDEBAR, Section, TEXT, icon,
+    ACCENT, Command, ELEVATED, HOVER, KadrView, MUTED, SELECTED, SELECTED_HOVER, SIDEBAR, Section,
+    TEXT, icon,
 };
 
 impl KadrView {
@@ -21,8 +21,6 @@ impl KadrView {
             .pt(px(16.))
             .pb(px(12.))
             .bg(rgb(SIDEBAR))
-            .border_r_1()
-            .border_color(rgb(0x2a2a2e))
             .child(
                 div()
                     .flex()
@@ -37,9 +35,6 @@ impl KadrView {
                                 .flex()
                                 .items_center()
                                 .px_1()
-                                .rounded(px(5.))
-                                .border_1()
-                                .border_color(rgba(0x00000000))
                                 .text_size(px(27.))
                                 .font_weight(FontWeight::BOLD)
                                 .child("kadr")
@@ -53,9 +48,6 @@ impl KadrView {
                             .justify_center()
                             .size(px(34.))
                             .flex_shrink_0()
-                            .rounded(px(5.))
-                            .border_1()
-                            .border_color(rgba(0x00000000))
                             .hover(|style| style.bg(rgb(HOVER)))
                             .child(icon("panel-left", 18., MUTED)),
                         if collapsed {
@@ -73,9 +65,6 @@ impl KadrView {
                     .h(px(36.))
                     .px(px(if collapsed { 0. } else { 8. }))
                     .mb(px(14.))
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(rgb(BORDER))
                     .bg(rgb(ELEVATED))
                     .text_color(rgb(MUTED))
                     .text_size(px(12.))
@@ -85,7 +74,7 @@ impl KadrView {
                         item.child(div().flex_1().min_w_0().child("Поиск")).child(
                             div()
                                 .text_size(px(10.))
-                                .text_color(rgb(DIM))
+                                .text_color(rgb(MUTED))
                                 .child(shortcut("K")),
                         )
                     })
@@ -101,14 +90,11 @@ impl KadrView {
                 div()
                     .mt(px(if collapsed { 14. } else { 22. }))
                     .mb(px(7.))
-                    .when(collapsed, |separator| {
-                        separator.mx_2().border_t_1().border_color(rgb(BORDER))
-                    })
                     .when(!collapsed, |label| {
                         label
                             .px_2()
                             .text_size(px(10.))
-                            .text_color(rgb(DIM))
+                            .text_color(rgb(MUTED))
                             .child("БИБЛИОТЕКА")
                     }),
             )
@@ -126,9 +112,6 @@ impl KadrView {
                     .h(px(36.))
                     .my(px(1.))
                     .px(px(if collapsed { 0. } else { 8. }))
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(rgba(0x00000000))
                     .text_size(px(11.))
                     .text_color(rgb(MUTED))
                     .when(collapsed, |item| item.justify_center())
@@ -169,15 +152,12 @@ impl KadrView {
                 .h(px(36.))
                 .my(px(1.))
                 .px(px(if collapsed { 0. } else { 8. }))
-                .rounded(px(5.))
-                .border_1()
-                .border_color(rgba(0x00000000))
                 .text_size(px(12.))
                 .text_color(rgb(fg))
                 .when(collapsed, |item| item.justify_center())
-                .when(selected, |item| item.bg(rgb(ELEVATED)))
+                .when(selected, |item| item.bg(rgb(SELECTED)))
                 .hover(move |item| {
-                    item.bg(rgb(if selected { HOVER } else { 0x242428 }))
+                    item.bg(rgb(if selected { SELECTED_HOVER } else { 0x242428 }))
                         .text_color(rgb(if selected { ACCENT } else { TEXT }))
                 })
                 .child(icon(navigation_icon(section), 17., fg))
@@ -239,9 +219,8 @@ impl Render for NavigationTooltip {
             .px_3()
             .py_2()
             .rounded(px(5.))
-            .border_1()
-            .border_color(rgb(BORDER))
             .bg(rgb(ELEVATED))
+            .shadow_md()
             .text_size(px(12.))
             .text_color(rgb(TEXT))
             .child(self.0.clone())

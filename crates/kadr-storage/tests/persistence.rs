@@ -61,11 +61,49 @@ fn downgrade_to_v2(connection: &Connection) {
          ALTER TABLE settings DROP COLUMN catalog_enabled;
          ALTER TABLE settings DROP COLUMN cache_directory;
          ALTER TABLE settings DROP COLUMN catalog_proxy;
+         ALTER TABLE settings DROP COLUMN trakt_client_id;
          ALTER TABLE settings DROP COLUMN sidebar_collapsed;
          ALTER TABLE playback_progress DROP COLUMN file_id;
          PRAGMA user_version = 2;",
         )
         .unwrap();
+}
+
+#[test]
+fn desktop_profiles_upgrade_with_an_empty_trakt_id() {
+    for version in [11, 12] {
+        let (_dir, path) = database();
+        let mut store = Storage::open(&path).unwrap();
+        let settings = Settings {
+            sidebar_collapsed: true,
+            ..Settings::default()
+        };
+        store.save_settings(&settings).unwrap();
+        drop(store);
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch("ALTER TABLE settings DROP COLUMN trakt_client_id")
+            .unwrap();
+        if version == 12 {
+            raw.execute_batch("CREATE TABLE popcorn_mirrors(position INTEGER PRIMARY KEY, base_url TEXT NOT NULL);
+                               INSERT INTO popcorn_mirrors VALUES (0, 'https://example.org')").unwrap();
+        }
+        raw.pragma_update(None, "user_version", version).unwrap();
+        drop(raw);
+        let store = Storage::open(&path).unwrap();
+        assert_eq!(store.load_settings().unwrap(), settings);
+        if version == 12 {
+            let raw = Connection::open(&path).unwrap();
+            assert_eq!(
+                raw.query_row(
+                    "SELECT base_url FROM popcorn_mirrors WHERE position = 0",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+                "https://example.org"
+            );
+        }
+    }
 }
 
 #[test]

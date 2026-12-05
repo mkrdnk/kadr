@@ -210,7 +210,7 @@ fn assert_public_feedback_is_private(event: &Event) {
         );
     };
     match event {
-        Event::Status(_, message) => check(message),
+        Event::Status(_, message) | Event::PlaybackFailed(message) => check(message),
         Event::PreferencesRejected { message, .. } => check(message),
         Event::SourceSelected {
             title,
@@ -651,7 +651,7 @@ fn cache_quota_rejects_whole_torrent_before_network_or_player_launch() {
     app.command(Command::Play { resume: false });
     app.wait(
         "whole torrent reservation rejected before starting payload",
-        |event| matches!(event, Event::Status(Level::Error, message) if message.contains("quota")),
+        |event| matches!(event, Event::Status(Level::Error, message) if message.contains("лимит кэша")),
     );
     app.command(Command::ClearCache);
     app.wait("failed reservation creates no active cache data", |event| {
@@ -738,6 +738,50 @@ fn stop_interrupts_pending_http_probe_before_player_launch() {
     let storage = Storage::open(&paths.database_path()).unwrap();
     assert!(storage.load_progress(&target).unwrap().is_none());
     assert!(storage.history(10).unwrap().is_empty());
+}
+
+#[test]
+fn missing_saved_file_reports_a_playback_failure_after_preparation() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = paths(directory.path());
+    let target = PlaybackTarget {
+        media_id: MediaId::new("local:missing-file").unwrap(),
+        episode: None,
+    };
+    let mut storage = Storage::open_default(&paths).unwrap();
+    storage
+        .save_saved_file(&SavedFile {
+            target: target.clone(),
+            path: directory.path().join("unavailable.mp4"),
+            saved_at: 1,
+        })
+        .unwrap();
+
+    let mut app = App::start(&paths);
+    app.ready();
+    app.command(Command::PrepareLibraryPlayback(library_id(&target)));
+    app.wait("prepared saved file selection", |event| {
+        matches!(
+            event,
+            Event::SourceSelected {
+                kind: None,
+                playable: true,
+                ..
+            }
+        )
+    });
+    app.wait(
+        "saved source preparation settled",
+        |event| matches!(event, Event::LibraryPreparationFinished(stamp) if stamp.is_current()),
+    );
+    app.command(Command::Play { resume: true });
+    app.wait("failed source releases playback", |event| {
+        matches!(event, Event::PlaybackActive(false))
+    });
+    app.wait("missing file provides recovery feedback", |event| {
+        matches!(event, Event::PlaybackFailed(message) if message.contains("Сохранённый файл недоступен"))
+    });
+    app.finish();
 }
 
 #[test]
@@ -1751,6 +1795,9 @@ fn real_http_mpv_atomic_save_clear_cache_library_resume_and_restart() {
     app.wait("real headless mpv active", |event| {
         matches!(event, Event::PlaybackActive(true))
     });
+    app.wait("HTTP playback has no torrent metrics", |event| {
+        matches!(event, Event::Transfer(Some(transfer)) if transfer.viewing && transfer.torrent.is_none())
+    });
     measured(&storage, &target, 3.0);
     assert!(
         origin.ranges.load(Ordering::Relaxed) > 0,
@@ -2061,14 +2108,18 @@ fn real_torrent_plays_before_completion_protects_active_cache_and_saves_verified
     let paths = paths(directory.path());
     let bytes = generate_video(&directory.path().join("generated.mp4"));
     let filename = "Own.S01E01.mp4";
-    let metadata = metainfo(&[(filename, bytes.clone())], true);
+    let other_filename = "Own.S01E02.mp4";
+    let metadata = metainfo(
+        &[(filename, bytes.clone()), (other_filename, bytes.clone())],
+        true,
+    );
     let prepared = PreparedTorrent::from_bytes(metadata.clone().into()).unwrap();
     let seed_root = directory.path().join("seed");
-    // librqbit intentionally omits its default subfolder for a single entry,
-    // including a one-entry multi-file metainfo. The production engine uses an
-    // explicit payload directory; this independent local seed uses defaults.
-    fs::create_dir_all(&seed_root).unwrap();
-    fs::write(seed_root.join(filename), &bytes).unwrap();
+    // The local seed uses the metainfo root name as its multi-file subfolder.
+    let seed_files = seed_root.join("owned-series");
+    fs::create_dir_all(&seed_files).unwrap();
+    fs::write(seed_files.join(filename), &bytes).unwrap();
+    fs::write(seed_files.join(other_filename), &bytes).unwrap();
     let seed = LocalSeed::start(&seed_root, metadata.clone());
     let torrent_path = directory.path().join("owned-video.torrent");
     fs::write(&torrent_path, metadata).unwrap();
@@ -2091,24 +2142,30 @@ fn real_torrent_plays_before_completion_protects_active_cache_and_saves_verified
         upload_limit: EngineRate::Paused,
         peer_limit: 1,
     };
-    let (backend, events) = Engine::start_with_network(Some(paths.clone()), true, Some(options))
-        .expect("start backend with explicit loopback peer");
+    let (backend, events) =
+        Engine::start_with_network(Some(paths.clone()), true, Some(options.clone()))
+            .expect("start backend with explicit loopback peer");
     let mut app = App { backend, events };
     let mut settings = app.ready();
     settings.network.torrents_enabled = true; // Override must not bypass consent.
     settings.network.download = RateLimit::BytesPerSecond(64 * 1024);
     settings.network.upload = RateLimit::Paused;
     settings.network.max_connections = 1;
-    settings.cache_limit_bytes = 1024 * 1024;
+    settings.cache_limit_bytes = 2 * 1024 * 1024;
     assert!(
-        bytes.len() < settings.cache_limit_bytes as usize,
+        prepared.total_bytes < settings.cache_limit_bytes,
         "generated fixture must fit the test quota"
     );
     app.command(Command::UpdateSettings(settings.clone()));
     app.wait("explicit BitTorrent consent saved", |event| {
         matches!(event, Event::PreferencesSaved(_))
     });
-    app.command(Command::SelectSource(source));
+    app.command(Command::SelectSource(source.clone()));
+    app.wait(
+        "both video files offered",
+        |event| matches!(event, Event::TorrentFiles(files) if files.len() == 2),
+    );
+    app.command(Command::ChooseTorrentFile(0));
     app.selected();
     app.command(Command::Play { resume: false });
     app.wait(
@@ -2123,7 +2180,14 @@ fn real_torrent_plays_before_completion_protects_active_cache_and_saves_verified
             let Event::Transfer(Some(transfer)) = event else {
                 return false;
             };
-            transfer.done.is_some_and(|done| done > 0)
+            transfer.viewing
+                && transfer.total == Some(bytes.len() as u64)
+                && transfer.torrent.as_ref().is_some_and(|torrent| {
+                    torrent.indexed_seeds.is_none()
+                        && torrent.peers == Some(1)
+                        && torrent.download_bps.is_some()
+                })
+                && transfer.done.is_some_and(|done| done > 0)
                 && transfer
                     .done
                     .zip(transfer.total)
@@ -2206,6 +2270,53 @@ fn real_torrent_plays_before_completion_protects_active_cache_and_saves_verified
             storage.saved_file(&target).unwrap().is_some()
         },
     );
+    app.wait(
+        "selected file is complete while playback remains active",
+        |event| {
+            matches!(event, Event::Transfer(Some(transfer)) if transfer.viewing
+            && transfer.done == Some(bytes.len() as u64)
+            && transfer.total == transfer.done)
+        },
+    );
+    app.stopped();
+    settings.network.download = RateLimit::Paused;
+    app.command(Command::UpdateSettings(settings.clone()));
+    app.wait("pause preference saved after Stop", |event| {
+        matches!(event, Event::PreferencesSaved(_))
+    });
+    app.finish();
+
+    let (backend, events) = Engine::start_with_network(
+        Some(paths.clone()),
+        true,
+        Some(EngineOptions {
+            download_limit: EngineRate::Paused,
+            ..options
+        }),
+    )
+    .expect("start backend with paused BitTorrent");
+    let mut app = App { backend, events };
+    app.ready();
+    app.command(Command::SelectSource(source));
+    app.wait(
+        "cached season pack offered for paused playback",
+        |event| matches!(event, Event::TorrentFiles(files) if files.len() == 2),
+    );
+    app.command(Command::ChooseTorrentFile(0));
+    app.selected();
+    app.command(Command::Play { resume: false });
+    app.wait(
+        "paused torrent still has an active viewing session",
+        |event| {
+            matches!(event, Event::Transfer(Some(transfer)) if transfer.viewing
+            && transfer.stage == "Загрузка приостановлена"
+            && transfer.done == Some(bytes.len() as u64)
+            && transfer.total == transfer.done
+            && transfer.torrent.as_ref().is_some_and(|torrent| {
+                torrent.peers == Some(0) && torrent.download_bps == Some(0)
+            }))
+        },
+    );
     app.stopped();
     app.command(Command::ClearCache);
     app.wait("inactive torrent cache removed", |event| {
@@ -2245,7 +2356,17 @@ fn real_torrent_plays_before_completion_protects_active_cache_and_saves_verified
     app.wait("saved torrent copy resumed offline in real mpv", |event| {
         matches!(event, Event::PlaybackActive(true))
     });
+    app.wait("saved local playback has no torrent metrics", |event| {
+        matches!(event, Event::Transfer(Some(transfer)) if transfer.viewing && transfer.torrent.is_none())
+    });
     let before = storage.load_progress(&target).unwrap().unwrap();
     measured(&storage, &target, before.position_seconds + 0.5);
+    seek_owned_mpv(23.5);
+    app.wait("natural mpv exit ends the viewing session", |event| {
+        matches!(event, Event::PlaybackActive(false))
+    });
+    app.wait("natural exit removes the transfer snapshot", |event| {
+        matches!(event, Event::Transfer(None))
+    });
     app.finish();
 }

@@ -386,6 +386,15 @@ impl Worker {
 
     fn registry(&self, query: &MediaQuery) -> ProviderRegistry {
         let mut registry = ProviderRegistry::default();
+        if self.popcorn_only {
+            if self.settings.catalog_enabled && self.settings.network.torrents_enabled {
+                registry.register(popcorn::Provider {
+                    index: kadr_catalog::popcorn::Index::Popcorn,
+                    proxy: self.settings.catalog_proxy.clone(),
+                });
+            }
+            return registry;
+        }
         if self.settings.catalog_enabled && self.source_preferences.commons_enabled {
             registry.register(commons::Provider {
                 proxy: self.settings.catalog_proxy.clone(),
@@ -492,7 +501,7 @@ impl Worker {
             self.discovery.cancel_movie_prefetch();
         }
         let providers = self.registry(&query).available(&query);
-        let popcorn_missing_id = self.source_preferences.popcorn_enabled
+        let popcorn_missing_id = (self.popcorn_only || self.source_preferences.popcorn_enabled)
             && self.settings.catalog_enabled
             && self.settings.network.torrents_enabled
             && query.external.imdb_id.is_none();
@@ -744,7 +753,8 @@ impl Worker {
                         || tracker::SelectionRequest::new(id),
                         |magnet| tracker::SelectionRequest::with_magnet(id, magnet.clone()),
                     );
-                self.select_tracker(request, cancel).await
+                self.select_tracker(request.with_indexed_seeds(source.seeds), cancel)
+                    .await
             }
             Locator::Magnet(_)
                 if matches!(
@@ -755,11 +765,17 @@ impl Worker {
                 self.select_popcorn(&source, cancel).await
             }
             Locator::Http(uri) | Locator::Magnet(uri) => match ManualSource::parse_link(&uri) {
-                Ok(source) => self.select_source(source, None, None, cancel).await,
+                Ok(manual) => {
+                    self.select_source(manual, None, None, source.seeds, cancel)
+                        .await
+                }
                 Err(_) => self.source_error(Level::Error, "Некорректный URI источника."),
             },
             Locator::TorrentFile(path) => match ManualSource::torrent_file(path) {
-                Ok(source) => self.select_source(source, None, None, cancel).await,
+                Ok(manual) => {
+                    self.select_source(manual, None, None, source.seeds, cancel)
+                        .await
+                }
                 Err(_) => self.source_error(Level::Error, "Некорректный путь к файлу торрента."),
             },
             Locator::TorrentUrl(url) => self.select_torznab(source, &url, cancel).await,

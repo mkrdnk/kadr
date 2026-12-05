@@ -16,11 +16,11 @@ mod worker;
 
 pub use dto::{
     CacheUsage, EngineDirectories, LibraryEpisode, LibraryItem, LibraryProgress, NetworkLimits,
-    PlaybackPreferences, PlayerPreference, RateLimit, Settings, SourceCandidate,
+    PlaybackPreferences, PlayerPreference, RateLimit, ResumeItem, Settings, SourceCandidate,
 };
 pub use kadr_catalog::BrowseCatalog;
 pub use kadr_core::source;
-pub use kadr_storage::{SourcePreferences, TorznabConfig};
+pub use kadr_storage::{ResumeAction, SourcePreferences, TorznabConfig};
 
 /// Provider-neutral metadata, without actionable source descriptors.
 ///
@@ -82,13 +82,22 @@ pub struct FileChoice {
 
 pub struct TransferStatus {
     pub stage: String,
-    pub download_bps: Option<u64>,
-    pub upload_bps: Option<u64>,
-    pub peers: Option<usize>,
+    /// False when playback has exited but an explicit save still needs the stream.
+    pub viewing: bool,
+    pub torrent: Option<TorrentTransferStatus>,
+    /// Verified bytes and size of the selected video file.
     pub done: Option<u64>,
     pub total: Option<u64>,
     pub buffered: Option<u64>,
     pub saving: String,
+}
+
+pub struct TorrentTransferStatus {
+    /// Reported by the discovery provider when the release was selected.
+    pub indexed_seeds: Option<u32>,
+    pub download_bps: Option<u64>,
+    pub upload_bps: Option<u64>,
+    pub peers: Option<usize>,
 }
 
 pub enum Event {
@@ -104,6 +113,8 @@ pub enum Event {
     SidebarCollapsed(bool),
     Status(Level, String),
     PlaybackActive(bool),
+    PlaybackFailed(String),
+    PlaybackStopped,
     /// A requested release needs a file choice, login, or another source.
     MovieWatchNeedsInput(DiscoveryStamp),
     BrowseState(AsyncState<BrowseCatalog>),
@@ -152,9 +163,15 @@ pub enum Event {
     },
     TorrentFiles(Vec<FileChoice>),
     Library(Vec<LibraryItem>),
+    ResumeItems(Vec<ResumeItem>),
+    ResumeHidden {
+        media_id: String,
+        hidden: bool,
+    },
     LibraryOpened {
         source_available: bool,
     },
+    LibraryPreparationFinished(DiscoveryStamp),
     Transfer(Option<TransferStatus>),
     CacheUsage(CacheUsage),
 }
@@ -175,6 +192,7 @@ pub enum Command {
     },
     CatalogGenres(catalog::MediaKind),
     Search(String),
+    CancelSearch,
     /// Supply a local Trakt card to command-boundary tests without API credentials.
     #[cfg(test)]
     OpenFixtureMovie(Box<kadr_core::catalog::Media>),
@@ -183,6 +201,10 @@ pub enum Command {
     PrefetchMovieSources(String),
     CancelMoviePrefetch,
     FindSources,
+    /// Search only the built-in Popcorn index after an explicit desktop request.
+    FindPopcornSources {
+        refresh: bool,
+    },
     DiscoverOnOpen,
     RetrySources,
     SelectEpisode(u16, u16),
@@ -228,6 +250,13 @@ pub enum Command {
         favorite: Option<bool>,
     },
     OpenLibrary(String),
+    OpenDesktopLibrary(String),
+    PrepareLibraryPlayback(String),
+    OpenNextEpisode(String),
+    SetResumeHidden {
+        media_id: String,
+        hidden: bool,
+    },
     UpdateSettings(Settings),
     SetSidebarCollapsed(bool),
     SetSourcePreferences(SourcePreferences),
@@ -382,7 +411,7 @@ impl Engine {
                 }
                 self.genre_stop.child_token()
             }
-            Command::FindSources | Command::DiscoverOnOpen => {
+            Command::FindSources | Command::FindPopcornSources { .. } | Command::DiscoverOnOpen => {
                 // The worker coalesces repeated clicks for the current target.
                 self.source_stop.cancel();
                 if self.catalog_stop.is_cancelled() {
@@ -406,10 +435,16 @@ impl Engine {
                 self.catalog_stop = self.shutdown.child_token();
                 self.catalog_stop.clone()
             }
+            Command::CancelSearch => {
+                self.catalog_stop.cancel();
+                self.shutdown.child_token()
+            }
             Command::SelectSource(_)
             | Command::ImportSource { .. }
             | Command::ChooseSource(_)
             | Command::OpenLibrary(_)
+            | Command::OpenDesktopLibrary(_)
+            | Command::OpenNextEpisode(_)
             | Command::SignInRuTracker { .. }
             | Command::ForgetRuTracker
             | Command::UnlinkMedia => {
@@ -422,7 +457,12 @@ impl Engine {
             | Command::PlayWithPreferences { .. }
             | Command::WatchRelease(_)
             | Command::WatchRecommended { .. }
-            | Command::WatchSource { .. } => {
+            | Command::WatchSource { .. }
+            | Command::PrepareLibraryPlayback(_) => {
+                if matches!(&command, Command::PrepareLibraryPlayback(_)) {
+                    self.catalog_stop.cancel();
+                    self.source_stop.cancel();
+                }
                 self.playback_stop.cancel();
                 self.playback_stop = self.shutdown.child_token();
                 self.playback_stop.clone()

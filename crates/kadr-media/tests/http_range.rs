@@ -660,7 +660,15 @@ async fn dropping_server_requests_cleanup_of_pending_waits() {
     source.wait_active(1).await;
     drop(server);
     source.wait_active(0).await;
-    assert!(TcpStream::connect(address).await.is_err());
+    // Drop requests asynchronous shutdown. The connection and accept tasks
+    // can observe cancellation in either order.
+    timeout(DEADLINE, async {
+        while TcpStream::connect(address).await.is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("listener closed after drop");
 }
 
 struct BrokenSource(u8);

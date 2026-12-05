@@ -36,6 +36,7 @@ fn downgrade_to_v6(raw: &Connection) {
         "DROP TABLE source_cache;
          DROP TABLE torznab_configs;
          DROP TABLE source_preferences;
+         ALTER TABLE settings DROP COLUMN trakt_client_id;
          ALTER TABLE settings DROP COLUMN sidebar_collapsed;
          PRAGMA user_version = 6;",
     )
@@ -63,7 +64,8 @@ fn downgrade_to_v8(raw: &Connection) {
 fn downgrade_to_v9(raw: &Connection) {
     // v10 changes consent data only; v9 has the same schema.
     raw.execute_batch(
-        "ALTER TABLE settings DROP COLUMN sidebar_collapsed;
+        "ALTER TABLE settings DROP COLUMN trakt_client_id;
+         ALTER TABLE settings DROP COLUMN sidebar_collapsed;
          ALTER TABLE source_preferences DROP COLUMN auto_discover;",
     )
     .unwrap();

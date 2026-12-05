@@ -2,14 +2,12 @@
 
 Trakt is the only provider for new metadata. The source resolver runs on the
 desktop engine worker, not inside Trakt or a separate HTTP service. Requests are user-initiated.
-There are no automatic startup queries or fallback demo records.
+The Home screen requests its shelves when the catalog is enabled.
 
 ## Metadata
 
-Use the public Trakt application **Client ID** (not a `client_secret`). A developer
-run reads `KADR_TRAKT_CLIENT_ID` from its environment. A configured release sets
-the approved read-only Production Client ID in that variable at build time, so
-users do not need to register, sign in or set an environment variable. The client
+Enter your public application **Client ID** in Settings → Trakt catalog and save.
+Kadr stores it in the local profile and applies changes immediately. The client
 sends the ID as `trakt-api-key` only to `https://api.trakt.tv`, without OAuth.
 There is no ID in request URLs or diagnostics, and no OAuth secret in the app.
 Missing configuration leaves manual playback and the library available.
@@ -43,7 +41,7 @@ HTTP source can still contact its original host.
 
 ```rust,ignore
 use kadr_catalog::{CancellationToken, Client, Options};
-let client = Client::new(Options::default())?;
+let client = Client::with_settings(Options::default(), None, Some(public_client_id))?;
 let cancel = CancellationToken::new();
 let shelves = client.browse(&cancel).await?;
 let cards = client.search("Sherlock", &cancel).await?;
@@ -71,7 +69,7 @@ cargo test --locked -p kadr-catalog
 ```
 
 The ordinary tests use fixtures and localhost HTTP, not a personal token.
-A live Trakt check needs a configured application Client ID and network access:
+For the opt-in live test, export the public application ID as `KADR_TRAKT_CLIENT_ID`:
 
 ```sh
 cargo test --locked -p kadr-catalog live_catalog -- --ignored --nocapture

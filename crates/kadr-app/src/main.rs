@@ -21,6 +21,46 @@ fn request_quit(cx: &App) {
         .detach_and_log_err(cx);
 }
 
+#[cfg(target_os = "macos")]
+fn sync_initial_backing_scale(window: &gpui::Window, cx: &App, smoke_ui: bool) {
+    use objc2::rc::Retained;
+    use objc2_app_kit::NSView;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: GPUI supplies its live NSView through this borrowed AppKit
+    // handle. Retain the view for the next turn of the main event loop.
+    let Some(view) = (unsafe { Retained::<NSView>::retain(handle.ns_view.cast().as_ptr()) }) else {
+        return;
+    };
+    // AppKit can attach the view to a window before that window has a screen.
+    // GPUI uses a fallback scale until screen assignment is complete.
+    if view.window().and_then(|window| window.screen()).is_none() {
+        window.on_next_frame(move |window, cx| sync_initial_backing_scale(window, cx, smoke_ui));
+        return;
+    }
+    // The native resize callback re-enters GPUI, so invoke it outside the
+    // window update. Redraw at the new scale before reporting a smoke frame.
+    window
+        .spawn(cx, async move |cx| {
+            view.viewDidChangeBackingProperties();
+            cx.update(|window, _| {
+                window.refresh();
+                if smoke_ui {
+                    window.on_next_frame(|window, _| {
+                        window.on_next_frame(|_, _| eprintln!("kadr-ui-smoke: frame"));
+                    });
+                }
+            })
+        })
+        .detach_and_log_err(cx);
+}
+
 fn main() -> ExitCode {
     // An unattended platform smoke still creates the real window/renderer.
     // It never opens a source or sends a catalogue query.
@@ -67,6 +107,9 @@ fn main() -> ExitCode {
 
         if let Err(error) = cx.open_window(options, |window, cx| {
             window.set_window_title("kadr");
+            #[cfg(target_os = "macos")]
+            window
+                .on_next_frame(move |window, cx| sync_initial_backing_scale(window, cx, smoke_ui));
             let view = cx.new(|_| KadrView::new());
             match desktop::attach(&view, poster_policy.clone(), smoke_ui, cx) {
                 Ok(desktop) => *running_desktop.borrow_mut() = Some(desktop),
@@ -78,6 +121,7 @@ fn main() -> ExitCode {
                 }),
             }
             if smoke_ui {
+                #[cfg(not(target_os = "macos"))]
                 window.on_next_frame(|_, _| eprintln!("kadr-ui-smoke: frame"));
                 let timer = cx
                     .background_executor()
