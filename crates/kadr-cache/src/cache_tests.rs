@@ -447,14 +447,34 @@ fn auto_uses_volume_headroom_and_all_outstanding_writes() {
     assert_eq!(usage.occupied_bytes, 0);
     assert_eq!(usage.available_bytes, AUTO_HEADROOM_BYTES + bytes);
     let parent = temp.path().canonicalize().unwrap();
+    override_free(&manager, bytes);
     assert_eq!(
         manager.check_save_capacity(&parent, 1),
         Err(Error::DiskCapacity {
-            needed: AUTO_HEADROOM_BYTES + bytes + 1,
-            available: AUTO_HEADROOM_BYTES + bytes,
+            needed: bytes + 1,
+            available: bytes,
         })
     );
+    override_free(&manager, bytes + 1);
+    assert_eq!(manager.check_save_capacity(&parent, 1), Ok(()));
     drop(first);
+}
+
+#[test]
+fn permanent_save_fits_below_auto_cache_headroom() {
+    let (temp, manager) = setup(0);
+    manager.set_policy(CachePolicy::Auto).unwrap();
+    let available = AUTO_HEADROOM_BYTES / 2;
+    override_free(&manager, available);
+    let parent = temp.path().canonicalize().unwrap();
+    assert_eq!(manager.check_save_capacity(&parent, available), Ok(()));
+    assert_eq!(
+        manager.check_save_capacity(&parent, available + 1),
+        Err(Error::DiskCapacity {
+            needed: available + 1,
+            available,
+        })
+    );
 }
 
 #[test]
