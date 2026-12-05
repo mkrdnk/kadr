@@ -61,6 +61,7 @@
 mod error;
 mod models;
 mod paths;
+mod resume;
 pub mod rutracker_credentials;
 mod settings;
 mod snapshots;
@@ -73,6 +74,7 @@ pub use models::{
     PlaybackTarget, ProgressOrigin, SavedFile, SourceId, StoredSource,
 };
 pub use paths::AppPaths;
+pub use resume::{ResumeAction, ResumeItem};
 pub use settings::{NetworkLimits, PlayerPreference, RateLimit, Settings};
 pub use source_resolver::{SourcePreferences, TorznabConfig};
 pub use storage::{SCHEMA_VERSION, Storage};

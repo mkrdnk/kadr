@@ -338,7 +338,10 @@ pub fn attach(
                         }
                     }
                 }
-                UiEvent::OpenMedia(id) | UiEvent::OpenLibrary(id) | UiEvent::ResumeLibrary(id) => {
+                UiEvent::OpenMedia(id)
+                | UiEvent::OpenLibrary(id)
+                | UiEvent::ResumeLibrary(id)
+                | UiEvent::OpenNextEpisode(id) => {
                     if state.active {
                         return;
                     }
@@ -346,11 +349,11 @@ pub fn attach(
                     let command = match event {
                         UiEvent::OpenMedia(_) => Command::OpenMedia(id.clone()),
                         UiEvent::ResumeLibrary(_) => Command::PrepareLibraryPlayback(id.clone()),
+                        UiEvent::OpenNextEpisode(_) => Command::OpenNextEpisode(id.clone()),
                         _ => Command::OpenDesktopLibrary(id.clone()),
                     };
                     if state.dispatch(command, view, cx) {
-                        let opening_library =
-                            matches!(event, UiEvent::OpenLibrary(_) | UiEvent::ResumeLibrary(_));
+                        let opening_library = !matches!(event, UiEvent::OpenMedia(_));
                         // Library row IDs are opaque and need not equal a card ID.
                         state.requested_media = if opening_library {
                             None
@@ -362,20 +365,21 @@ pub fn attach(
                         };
                         state.episode = None;
                         if opening_library {
-                            state.watch_resume = true;
+                            state.watch_resume = !matches!(event, UiEvent::OpenNextEpisode(_));
                             state.sources.prepare();
                             state.library_intent = Some(view.navigation_revision());
-                            state.resuming_library = matches!(event, UiEvent::ResumeLibrary(_));
+                            state.resuming_library = matches!(
+                                event,
+                                UiEvent::ResumeLibrary(_) | UiEvent::OpenNextEpisode(_)
+                            );
                             if state.resuming_library {
-                                view.begin_session_preparation(
-                                    "Открываем сохранённый источник…",
-                                    None,
-                                    cx,
-                                );
-                                view.set_status(
-                                    UiStatus::info("Открываем сохранённый источник…"),
-                                    cx,
-                                );
+                                let message = if state.watch_resume {
+                                    "Открываем сохранённый источник…"
+                                } else {
+                                    "Подготавливаем следующий эпизод…"
+                                };
+                                view.begin_session_preparation(message, None, cx);
+                                view.set_status(UiStatus::info(message), cx);
                             }
                         }
                     }
@@ -618,6 +622,16 @@ pub fn attach(
                 }
                 UiEvent::ClearHistory => {
                     state.dispatch(Command::ClearHistory, view, cx);
+                }
+                UiEvent::SetResumeHidden { media_id, hidden } => {
+                    state.dispatch(
+                        Command::SetResumeHidden {
+                            media_id: media_id.clone(),
+                            hidden: *hidden,
+                        },
+                        view,
+                        cx,
+                    );
                 }
                 UiEvent::UnlinkMedia => {
                     if !state.active && state.dispatch(Command::UnlinkMedia, view, cx) {
@@ -1104,6 +1118,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 view.begin_session_preparation("Подготовка сохранённого источника…", None, cx);
             }
             if playable
+                && state.watch_resume
                 && std::mem::take(&mut state.resuming_library)
                 && !state.start_player(Command::Play { resume: true }, view, cx)
             {
@@ -1174,6 +1189,15 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 view.set_transfer(None, cx);
                 view.show_source_overlay(cx);
             }
+        }
+        Event::ResumeItems(items) => {
+            view.set_resume_items(
+                items.into_iter().filter_map(models::resume_row).collect(),
+                cx,
+            );
+        }
+        Event::ResumeHidden { media_id, hidden } => {
+            view.set_resume_hidden(media_id, hidden, cx);
         }
         Event::Transfer(transfer) => {
             let active = transfer.is_some();

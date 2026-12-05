@@ -2,7 +2,8 @@ use std::{fs, path::PathBuf};
 
 use kadr_storage::{
     EpisodeKey, Error, MediaId, MediaKind, MediaRecord, PlaybackProgress, PlaybackTarget,
-    ProgressOrigin, SCHEMA_VERSION, SavedFile, Settings, SourceId, Storage, StoredSource,
+    ProgressOrigin, ResumeAction, SCHEMA_VERSION, SavedFile, Settings, SourceId, Storage,
+    StoredSource,
 };
 use rusqlite::Connection;
 
@@ -47,6 +48,143 @@ fn progress(target: PlaybackTarget, source: &StoredSource, time: i64) -> Playbac
         completed: false,
         origin: ProgressOrigin::Mpv,
     }
+}
+
+#[test]
+fn v13_resume_migration_and_dismissal_preserve_library_data_through_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut store = Storage::open(&path).unwrap();
+    let source = link();
+    let id = source.source_id().unwrap();
+    let target = target(Some(1));
+    let media_id = &target.media_id;
+    store.upsert_media(&media()).unwrap();
+    store.save_source(&id, &source).unwrap();
+    store.record_opened_target(&target, &id, 1).unwrap();
+    store.set_favorite(media_id, true).unwrap();
+    let mut measured = progress(target.clone(), &source, 2);
+    measured.duration_seconds = None;
+    store.save_progress_for_source(&measured, &source).unwrap();
+    drop(store);
+
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE resume_hidden;
+         DROP TABLE resume_eof;
+         DROP TABLE series_episodes;
+         PRAGMA user_version = 13;",
+        )
+        .unwrap();
+
+    let mut store = Storage::open(&path).unwrap();
+    let resume = store.resume_item(media_id).unwrap().unwrap();
+    assert_eq!(resume.target, target);
+    assert_eq!(
+        resume.action,
+        ResumeAction::Continue {
+            position_seconds: 42.5,
+            duration_seconds: None,
+        }
+    );
+    store.set_resume_hidden(media_id, true).unwrap();
+    measured.position_seconds = 43.0;
+    measured.updated_at = 3;
+    store.save_progress_for_source(&measured, &source).unwrap();
+    store.record_reopened_target(&target, &id, 4).unwrap();
+    drop(store);
+
+    let mut store = Storage::open(&path).unwrap();
+    assert!(store.resume_items(10).unwrap().is_empty());
+    let item = store.library_target(&target).unwrap().unwrap();
+    assert!(item.entry.favorite);
+    assert_eq!(item.opened_at, Some(4));
+    assert_eq!(item.progress, Some(measured));
+    assert_eq!(item.source, Some(source));
+    store.record_opened_target(&target, &id, 2).unwrap();
+    assert!(
+        store.resume_items(10).unwrap().is_empty(),
+        "a stale launch did not win"
+    );
+    store.record_opened_target(&target, &id, 5).unwrap();
+    assert_eq!(store.resume_items(10).unwrap()[0].target, target);
+}
+
+#[test]
+fn resume_shelf_uses_latest_activity_and_saved_regular_episodes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut store = Storage::open(&path).unwrap();
+    let source = link();
+    let source_id = source.source_id().unwrap();
+    let first = target(Some(1));
+    let last_of_season = target(Some(2));
+    let next = PlaybackTarget {
+        episode: Some(EpisodeKey::new(2, 1).unwrap()),
+        ..first.clone()
+    };
+    let special = EpisodeKey::new(0, 7).unwrap();
+    store
+        .upsert_media_with_episodes(
+            &media(),
+            &[
+                next.episode.unwrap(),
+                special,
+                first.episode.unwrap(),
+                last_of_season.episode.unwrap(),
+            ],
+        )
+        .unwrap();
+    store
+        .save_progress(&progress(first.clone(), &source, 2))
+        .unwrap();
+    let mut latest = progress(last_of_season.clone(), &source, 4);
+    latest.position_seconds = 99.0;
+    let movie = PlaybackTarget {
+        media_id: MediaId::new("catalog:movie:2").unwrap(),
+        episode: None,
+    };
+    store
+        .save_progress(&progress(movie.clone(), &source, 3))
+        .unwrap();
+    store.save_progress(&latest).unwrap();
+    let rows = store.resume_items(10).unwrap();
+    assert_eq!(
+        rows.iter().map(|row| &row.target).collect::<Vec<_>>(),
+        [&last_of_season, &movie]
+    );
+    assert!(matches!(rows[0].action, ResumeAction::Continue { .. }));
+
+    latest.completed = true;
+    latest.updated_at = 5;
+    store.save_progress(&latest).unwrap();
+    let pending = store.resume_item(&first.media_id).unwrap().unwrap();
+    assert_eq!(pending.target, next);
+    assert_eq!(pending.action, ResumeAction::NextEpisode);
+    store.set_resume_hidden(&first.media_id, true).unwrap();
+    drop(store);
+
+    let mut store = Storage::open(&path).unwrap();
+    assert_eq!(store.resume_items(10).unwrap()[0].target, movie);
+    store.set_resume_hidden(&first.media_id, false).unwrap();
+    assert_eq!(store.resume_items(1).unwrap(), [pending]);
+    store.record_opened_target(&next, &source_id, 6).unwrap();
+    store.record_resume_eof(&next, 7).unwrap();
+    assert!(store.load_progress(&next).unwrap().is_none());
+    assert!(store.resume_item(&first.media_id).unwrap().is_none());
+
+    let mut movie_eof = progress(movie, &source, 8);
+    movie_eof.completed = true;
+    store.save_progress(&movie_eof).unwrap();
+    let unknown = PlaybackTarget {
+        media_id: MediaId::new("catalog:series:unknown").unwrap(),
+        episode: first.episode,
+    };
+    let mut unknown_eof = progress(unknown, &source, 9);
+    unknown_eof.completed = true;
+    store.save_progress(&unknown_eof).unwrap();
+    assert!(store.resume_items(10).unwrap().is_empty());
 }
 
 #[test]
@@ -592,5 +730,5 @@ fn v3_late_migration_failure_rolls_back_the_entire_new_database_chain() {
             .unwrap(),
         "preserve"
     );
-    assert_eq!(SCHEMA_VERSION, 13);
+    assert_eq!(SCHEMA_VERSION, 14);
 }

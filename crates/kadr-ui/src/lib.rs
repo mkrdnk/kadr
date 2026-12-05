@@ -73,6 +73,11 @@ pub struct KadrView {
     search_last: String,
     search_cursor: usize,
     search_scroll: ScrollHandle,
+    resume_scroll: ScrollHandle,
+    resume_focus: std::collections::HashMap<String, (FocusHandle, FocusHandle)>,
+    resume_focused: Option<usize>,
+    resume_undo_focus: Option<FocusHandle>,
+    focus_resume_undo: bool,
     source_quality: SourceQuality,
     source_order_seeds: bool,
     navigation_revision: u64,
@@ -107,6 +112,7 @@ enum Command {
     ToggleTorrents,
     ToggleCatalog,
     FilterLibrary(screens::LibraryFilter),
+    ScrollResume(i8),
     BackToResults,
 }
 
@@ -692,6 +698,50 @@ impl KadrView {
         cx.notify();
     }
 
+    pub fn set_resume_items(&mut self, rows: Vec<ResumeRow>, cx: &mut Context<Self>) {
+        let mut focus = std::mem::take(&mut self.resume_focus);
+        for row in &rows {
+            let handles = focus
+                .remove(&row.media_id)
+                .unwrap_or_else(|| (cx.focus_handle(), cx.focus_handle()));
+            self.resume_focus.insert(row.media_id.clone(), handles);
+        }
+        if self
+            .model
+            .resume_undo
+            .as_ref()
+            .is_some_and(|(id, _)| rows.iter().any(|row| row.media_id == *id))
+        {
+            self.model.resume_undo = None;
+        }
+        self.model.resume = rows;
+        cx.notify();
+    }
+
+    pub fn set_resume_hidden(&mut self, media_id: String, hidden: bool, cx: &mut Context<Self>) {
+        if hidden {
+            if let Some(row) = self
+                .model
+                .resume
+                .iter()
+                .find(|row| row.media_id == media_id)
+            {
+                self.model.resume_undo = Some((media_id, row.title.clone()));
+                self.resume_undo_focus
+                    .get_or_insert_with(|| cx.focus_handle());
+                self.focus_resume_undo = true;
+            }
+        } else if self
+            .model
+            .resume_undo
+            .as_ref()
+            .is_some_and(|(id, _)| *id == media_id)
+        {
+            self.model.resume_undo = None;
+        }
+        cx.notify();
+    }
+
     pub fn set_transfer(&mut self, transfer: Option<TransferView>, cx: &mut Context<Self>) {
         self.model.transfer = transfer;
         cx.notify();
@@ -850,7 +900,10 @@ impl KadrView {
                         self.model.movie_watch_pending = false;
                         cx.notify();
                     }
-                    UiEvent::OpenMedia(_) | UiEvent::OpenLibrary(_) | UiEvent::ResumeLibrary(_) => {
+                    UiEvent::OpenMedia(_)
+                    | UiEvent::OpenLibrary(_)
+                    | UiEvent::ResumeLibrary(_)
+                    | UiEvent::OpenNextEpisode(_) => {
                         // Opening another card can keep the same section.
                         if self.model.section != Section::Sources || self.detail_open {
                             self.cancel_detail_sources(cx);
@@ -910,6 +963,15 @@ impl KadrView {
             }
             Command::FilterLibrary(filter) => {
                 self.library_filter = *filter;
+                cx.notify();
+            }
+            Command::ScrollResume(direction) => {
+                let mut offset = self.resume_scroll.offset();
+                let width = self.resume_scroll.bounds().size.width;
+                let step = (width - px(100.)).max(px(100.));
+                offset.x = (offset.x - step * f32::from(*direction))
+                    .clamp(-self.resume_scroll.max_offset().width, px(0.));
+                self.resume_scroll.set_offset(offset);
                 cx.notify();
             }
             Command::BackToResults => {
@@ -1205,6 +1267,20 @@ impl Render for KadrView {
         let content_width = (width - navigation::sidebar_width(width, collapsed)).max(1.);
         let section = self.page();
         let detail = self.detail_open && self.model.media.is_some();
+        if !modal_active && !detail {
+            if matches!(section, Section::Home | Section::Search | Section::Sources) {
+                self.reveal_resume_focus(window);
+            }
+            if (section == Section::Home
+                || section == Section::Library
+                    && self.library_filter == screens::LibraryFilter::Resume)
+                && std::mem::take(&mut self.focus_resume_undo)
+                && self.model.resume_undo.is_some()
+                && let Some(focus) = &self.resume_undo_focus
+            {
+                window.focus(focus);
+            }
+        }
         let listing = (!detail).then(|| catalog_kind(section)).flatten();
         let catalog_scroll = listing.map(|kind| self.catalogs.listing(kind).scroll().clone());
         let content = if detail {

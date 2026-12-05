@@ -275,32 +275,47 @@ pub struct LibraryProgress {
     pub completed: bool,
 }
 
+#[derive(Clone, PartialEq)]
+pub struct ResumeItem {
+    pub id: String,
+    pub media_id: String,
+    pub title: String,
+    pub poster_url: Option<String>,
+    pub episode: Option<LibraryEpisode>,
+    pub action: kadr_storage::ResumeAction,
+}
+
+impl fmt::Debug for ResumeItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ResumeItem([redacted])")
+    }
+}
+
+impl ResumeItem {
+    pub(crate) fn from_storage(value: kadr_storage::ResumeItem) -> Self {
+        let (title, poster_url) = library_artwork(value.media);
+        Self {
+            id: library_target_id(&value.target),
+            media_id: value.target.media_id.as_str().to_owned(),
+            title,
+            poster_url,
+            episode: value.target.episode.map(LibraryEpisode::from),
+            action: value.action,
+        }
+    }
+}
+
 impl LibraryItem {
     pub(crate) fn from_storage(value: kadr_storage::LibraryItem) -> Self {
-        let id = match value.target.episode {
-            Some(episode) => format!(
-                "{}@{}:{}",
-                value.target.media_id.as_str(),
-                episode.season,
-                episode.episode
-            ),
-            None => value.target.media_id.as_str().to_owned(),
-        };
-        let (title, poster_url) = value.media.map_or_else(
-            || ("Ручной источник".into(), None),
-            |media| (media.title, public_catalog_poster(media.poster_url)),
-        );
+        let (title, poster_url) = library_artwork(value.media);
         Self {
-            id,
+            id: library_target_id(&value.target),
             media_id: value.target.media_id.as_str().to_owned(),
             title,
             poster_url,
             favorite: value.entry.favorite,
             opened_at: value.opened_at,
-            episode: value.target.episode.map(|episode| LibraryEpisode {
-                season: episode.season,
-                number: episode.episode,
-            }),
+            episode: value.target.episode.map(LibraryEpisode::from),
             progress: value.progress.map(|progress| LibraryProgress {
                 position_seconds: progress.position_seconds,
                 duration_seconds: progress.duration_seconds,
@@ -308,6 +323,30 @@ impl LibraryItem {
             }),
         }
     }
+}
+
+impl From<kadr_storage::EpisodeKey> for LibraryEpisode {
+    fn from(episode: kadr_storage::EpisodeKey) -> Self {
+        Self {
+            season: episode.season,
+            number: episode.episode,
+        }
+    }
+}
+
+fn library_target_id(target: &kadr_storage::PlaybackTarget) -> String {
+    let id = target.media_id.as_str();
+    match target.episode {
+        Some(episode) => format!("{id}@{}:{}", episode.season, episode.episode),
+        None => id.to_owned(),
+    }
+}
+
+fn library_artwork(media: Option<kadr_storage::MediaRecord>) -> (String, Option<String>) {
+    media.map_or_else(
+        || ("Ручной источник".into(), None),
+        |media| (media.title, public_catalog_poster(media.poster_url)),
+    )
 }
 
 /// Stored snapshots are not trusted as public assets.

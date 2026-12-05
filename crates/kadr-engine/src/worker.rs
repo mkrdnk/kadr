@@ -22,7 +22,7 @@ use kadr_media::{
 };
 use kadr_storage::{
     AppPaths, EpisodeKey, MediaId, MediaRecord, PlaybackProgress, PlaybackTarget, PlayerPreference,
-    ProgressOrigin, SavedFile, Settings, SourceId, Storage, StoredSource,
+    ProgressOrigin, ResumeAction, SavedFile, Settings, SourceId, Storage, StoredSource,
 };
 use kadr_torrent::engine::{EngineState, PreparedTorrent};
 use sha2::{Digest, Sha256};
@@ -40,6 +40,13 @@ use super::{
 
 mod discovery;
 mod tracker;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LibraryOpen {
+    Restore,
+    Desktop,
+    NextEpisode,
+}
 
 #[derive(Clone)]
 enum Origin {
@@ -745,14 +752,24 @@ impl Worker {
             }
             Command::SaveTo(path) => self.save_to(path, cancel).await,
             Command::SetFavorite { media_id, favorite } => self.favorite(media_id, favorite),
+            Command::SetResumeHidden { media_id, hidden } => {
+                self.set_resume_hidden(media_id, hidden)
+            }
+            Command::OpenNextEpisode(id) => {
+                if self.idle() {
+                    self.open_library(&id, cancel, LibraryOpen::NextEpisode)
+                        .await;
+                }
+            }
             Command::OpenDesktopLibrary(id) => {
                 if self.idle() {
-                    self.open_library(&id, cancel, true).await;
+                    self.open_library(&id, cancel, LibraryOpen::Desktop).await;
                 }
             }
             Command::PrepareLibraryPlayback(id) => {
                 if self.idle() {
-                    self.open_library(&id, cancel.clone(), true).await;
+                    self.open_library(&id, cancel.clone(), LibraryOpen::Desktop)
+                        .await;
                     self.send(Event::LibraryPreparationFinished(super::DiscoveryStamp(
                         cancel,
                     )));
@@ -760,7 +777,7 @@ impl Worker {
             }
             Command::OpenLibrary(id) => {
                 if self.idle() {
-                    self.open_library(&id, cancel, false).await;
+                    self.open_library(&id, cancel, LibraryOpen::Restore).await;
                 }
             }
             Command::UpdateSettings(mut settings) => {
@@ -918,6 +935,9 @@ impl Worker {
                         .ok()
                         .and_then(|id| self.storage.library_entry(&id).ok().flatten())
                         .is_some_and(|entry| entry.favorite);
+                    if let Some(record) = media_record(&media) {
+                        self.save_catalog_snapshot(&record, &media.episodes);
+                    }
                     self.media = Some(*media);
                     self.send(Event::MediaSelected {
                         media: self.media.clone().map(Box::new),
@@ -942,14 +962,8 @@ impl Worker {
                         return;
                     }
                     let record = media_record(&media);
-                    if record
-                        .as_ref()
-                        .is_some_and(|record| self.storage.upsert_media(record).is_err())
-                    {
-                        self.status(
-                            Level::Warning,
-                            "Карточка получена, но метаданные не удалось сохранить.",
-                        );
+                    if let Some(record) = &record {
+                        self.save_catalog_snapshot(record, &media.episodes);
                     }
                     let favorite = record
                         .and_then(|record| self.storage.library_entry(&record.id).ok().flatten())
@@ -1328,7 +1342,7 @@ impl Worker {
             }
         }
         self.status(Level::Info, "Открываем плеер…");
-        if let Err(error) = self.launch_player(player, resume, &preferences).await {
+        if let Err(error) = self.launch_player(player, resume, &preferences, true).await {
             self.close_active("").await;
             if !cancel.is_cancelled() {
                 self.playback_failed(&error.to_string());
@@ -1449,6 +1463,7 @@ impl Worker {
         preference: PlayerPreference,
         restore: bool,
         preferences: &PlaybackPreferences,
+        explicit_launch: bool,
     ) -> io::Result<()> {
         let active = self
             .active
@@ -1532,10 +1547,13 @@ impl Worker {
                 ProgressOrigin::Vlc
             };
         }
-        let history_failed = self
-            .storage
-            .record_opened_target(&active.target, &active.source_id, now())
-            .is_err();
+        let record_open = if explicit_launch {
+            Storage::record_opened_target
+        } else {
+            Storage::record_reopened_target
+        };
+        let history_failed =
+            record_open(&mut self.storage, &active.target, &active.source_id, now()).is_err();
         let warning = active.stream.proxy_warning;
         self.status(
             if history_failed || warning || preference != PlayerPreference::Mpv { Level::Warning } else { Level::Info },
@@ -1556,7 +1574,7 @@ impl Worker {
             active.browser = false;
         }
         if let Err(error) = self
-            .launch_player(preference, true, &PlaybackPreferences::default())
+            .launch_player(preference, true, &PlaybackPreferences::default(), false)
             .await
         {
             let cancelled = self
@@ -1618,6 +1636,11 @@ impl Worker {
                         active.progress_failed = result.is_err();
                         active.progress_saved |= result.is_ok();
                         active.last_progress = Some(progress);
+                    } else if snapshot.completed {
+                        active.progress_failed = self
+                            .storage
+                            .record_resume_eof(&active.target, now())
+                            .is_err();
                     }
                     exited = snapshot.exit.map(|exit| exit.success());
                 }
@@ -1642,6 +1665,7 @@ impl Worker {
             });
         } else if exited == Some(true) {
             if self.save.is_some() {
+                self.publish_library();
                 if let Some(active) = &mut self.active
                     && let Some(mut player) = active.player.take()
                 {
@@ -1925,6 +1949,49 @@ impl Worker {
                 "Не удалось прочитать библиотеку. Данные не сброшены.",
             ),
         }
+        self.publish_resume();
+    }
+
+    fn publish_resume(&self) {
+        match self.storage.resume_items(1000) {
+            Ok(items) => self.send(Event::ResumeItems(
+                items
+                    .into_iter()
+                    .map(super::ResumeItem::from_storage)
+                    .collect(),
+            )),
+            Err(_) => self.status(Level::Error, "Не удалось прочитать список продолжения."),
+        }
+    }
+
+    fn set_resume_hidden(&mut self, media_id: String, hidden: bool) {
+        let saved =
+            MediaId::new(&media_id).and_then(|id| self.storage.set_resume_hidden(&id, hidden));
+        if saved.is_ok() {
+            self.send(Event::ResumeHidden { media_id, hidden });
+            self.publish_resume();
+        } else {
+            self.status(Level::Error, "Не удалось изменить список продолжения.");
+        }
+    }
+
+    fn save_catalog_snapshot(&mut self, record: &MediaRecord, episodes: &[Episode]) {
+        let episodes: Vec<_> = episodes
+            .iter()
+            .filter_map(|episode| EpisodeKey::new(episode.season, episode.number).ok())
+            .collect();
+        if self
+            .storage
+            .upsert_media_with_episodes(record, &episodes)
+            .is_err()
+        {
+            self.status(
+                Level::Warning,
+                "Карточка получена, но метаданные не удалось сохранить.",
+            );
+        } else if !episodes.is_empty() {
+            self.publish_resume();
+        }
     }
 
     fn favorite(&mut self, id: String, favorite: Option<bool>) {
@@ -1965,7 +2032,7 @@ impl Worker {
         }
     }
 
-    async fn open_library(&mut self, id: &str, cancel: CancellationToken, desktop: bool) {
+    async fn open_library(&mut self, id: &str, cancel: CancellationToken, mode: LibraryOpen) {
         // Replacing a library item must never leave the previous input ready
         // for an unrelated card after an error or a later settings update.
         self.reset_tracker_prompt();
@@ -1978,16 +2045,47 @@ impl Worker {
             playable: false,
             suggested_filename: String::new(),
         });
-        let item = parse_library_target(id)
-            .and_then(|target| self.storage.library_target(&target).ok().flatten());
+        let item = parse_library_target(id).and_then(|target| {
+            if mode != LibraryOpen::NextEpisode {
+                return self.storage.library_target(&target).ok().flatten();
+            }
+            let resume = self.storage.resume_item(&target.media_id).ok().flatten()?;
+            if resume.target != target || resume.action != ResumeAction::NextEpisode {
+                return None;
+            }
+            let entry = self
+                .storage
+                .library_entry(&target.media_id)
+                .ok()
+                .flatten()?;
+            Some(kadr_storage::LibraryItem {
+                entry,
+                media: resume.media,
+                target,
+                opened_at: None,
+                progress: None,
+                source: None,
+            })
+        });
         let Some(mut item) = item else {
             self.source_error(Level::Error, "Запись библиотеки не найдена.");
             return;
         };
+        let desktop = mode != LibraryOpen::Restore;
         if desktop && matches!(item.source, Some(StoredSource::RuTracker { .. })) {
             item.source = None;
         }
         let target = item.target;
+        let saved = (mode != LibraryOpen::NextEpisode)
+            .then(|| self.storage.saved_file(&target).ok().flatten())
+            .flatten();
+        let episodes = self
+            .storage
+            .media_episodes(&target.media_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(snapshot_episode)
+            .collect();
         self.media = item.media.map(|record| Media {
             id: record.id.as_str().to_owned(),
             external: Default::default(),
@@ -2008,18 +2106,11 @@ impl Worker {
             poster_url: super::dto::public_catalog_poster(record.poster_url),
             backdrop_url: None,
             attribution: record.attribution,
-            episodes: Vec::new(),
+            episodes,
             license: None,
             source_page: String::new(),
         });
-        self.episode = target.episode.map(|key| Episode {
-            season: key.season,
-            number: key.episode,
-            title: format!("S{:02}E{:02}", key.season, key.episode),
-            description: String::new(),
-            runtime_minutes: None,
-            screenshot_url: None,
-        });
+        self.episode = target.episode.map(snapshot_episode);
         self.episode_explicit = desktop && self.episode.is_some();
         self.send(Event::MediaSelected {
             media: self.media.clone().map(Box::new),
@@ -2036,10 +2127,7 @@ impl Worker {
             let client = self.catalog.clone();
             let output = self.catalog_results.clone();
             let cancel = cancel.clone();
-            if desktop
-                && item.source.is_none()
-                && self.storage.saved_file(&target).ok().flatten().is_none()
-            {
+            if desktop && item.source.is_none() && saved.is_none() {
                 // Older local snapshots have no external IDs. Restore the IMDb
                 // identity before the controller offers alternative releases.
                 if let Ok(details) = client.details(&id, &cancel).await {
@@ -2062,7 +2150,6 @@ impl Worker {
                 });
             }
         }
-        let saved = self.storage.saved_file(&target).ok().flatten();
         self.send(Event::LibraryOpened {
             source_available: saved.is_some() || item.source.is_some(),
         });
@@ -2116,7 +2203,7 @@ impl Worker {
                     "Сохранённый источник повреждён. Выберите другой для продолжения.",
                 ),
             }
-        } else {
+        } else if mode != LibraryOpen::NextEpisode {
             self.status(
                 Level::Warning,
                 "У записи пока нет источника. Откройте карточку и добавьте ссылку или .torrent.",
@@ -2341,6 +2428,17 @@ fn media_record(media: &Media) -> Option<MediaRecord> {
             }
         ),
     })
+}
+
+fn snapshot_episode(key: EpisodeKey) -> Episode {
+    Episode {
+        season: key.season,
+        number: key.episode,
+        title: format!("S{:02}E{:02}", key.season, key.episode),
+        description: String::new(),
+        runtime_minutes: None,
+        screenshot_url: None,
+    }
 }
 
 fn storage_error(_: kadr_storage::Error) -> io::Error {

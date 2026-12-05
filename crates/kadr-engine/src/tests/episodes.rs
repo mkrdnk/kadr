@@ -246,6 +246,151 @@ fn bind_episode(paths: &AppPaths, descriptor: &StoredSource) -> PlaybackTarget {
 }
 
 #[test]
+fn shelf_next_episode_opens_saved_target_for_source_selection() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = paths(root.path());
+    let descriptor = StoredSource::Link("http://127.0.0.1:11234/previous.mp4".into());
+    let first = bind_episode(&paths, &descriptor);
+    let second = PlaybackTarget {
+        episode: Some(EpisodeKey::new(2, 1).unwrap()),
+        ..first.clone()
+    };
+    let mut storage = Storage::open_default(&paths).unwrap();
+    let record = storage.media_record(&first.media_id).unwrap().unwrap();
+    storage
+        .upsert_media_with_episodes(&record, &[first.episode.unwrap(), second.episode.unwrap()])
+        .unwrap();
+    let source_id = descriptor.source_id().unwrap();
+    storage.record_opened_target(&first, &source_id, 1).unwrap();
+    storage.record_resume_eof(&first, 2).unwrap();
+    let second_id = library_id(&second);
+
+    let mut app = App::start(&paths);
+    app.ready();
+    app.wait("next episode from saved metadata at startup", |event| {
+        matches!(event, Event::ResumeItems(items)
+            if items.len() == 1 && items[0].id == second_id && items[0].action == ResumeAction::NextEpisode)
+    });
+    app.command(Command::OpenNextEpisode(second_id));
+    app.wait("exact episode selected with offline detail data", |event| {
+        matches!(event, Event::MediaSelected { media: Some(media), episode: Some((2, 1)), .. }
+            if media.id == first.media_id.as_str()
+                && media.episodes.iter().any(|episode| (episode.season, episode.number) == (2, 1)))
+    });
+    app.wait("source picker required", |event| {
+        assert!(!matches!(
+            event,
+            Event::SourceSelected { playable: true, .. }
+        ));
+        matches!(
+            event,
+            Event::LibraryOpened {
+                source_available: false
+            }
+        )
+    });
+    app.finish();
+    assert!(storage.library_target(&second).unwrap().is_none());
+    assert_eq!(storage.history(10).unwrap().len(), 1);
+}
+
+#[test]
+#[ignore = "requires ffmpeg and mpv; genuine playback ticks, restart, and EOF"]
+fn real_resume_shelf_hidden_across_ticks_and_restart_then_offers_next_episode() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = paths(root.path());
+    let clip = root.path().join("episode.mp4");
+    generate_video(&clip);
+    let descriptor = StoredSource::Link("http://127.0.0.1:11234/original.mp4".into());
+    let target = bind_episode(&paths, &descriptor);
+    let next = EpisodeKey::new(2, 1).unwrap();
+    let mut storage = Storage::open_default(&paths).unwrap();
+    let record = storage.media_record(&target.media_id).unwrap().unwrap();
+    storage
+        .upsert_media_with_episodes(&record, &[target.episode.unwrap(), next])
+        .unwrap();
+    storage
+        .save_saved_file(&SavedFile {
+            target: target.clone(),
+            path: clip,
+            saved_at: 1,
+        })
+        .unwrap();
+    storage
+        .save_progress_for_source(
+            &PlaybackProgress {
+                target: target.clone(),
+                source_id: descriptor.source_id().unwrap(),
+                position_seconds: 15.0,
+                duration_seconds: Some(24.0),
+                updated_at: 1,
+                completed: false,
+                origin: ProgressOrigin::Mpv,
+            },
+            &descriptor,
+        )
+        .unwrap();
+
+    let mut app = App::start(&paths);
+    app.ready();
+    let open = || Command::OpenDesktopLibrary(library_id(&target));
+    app.command(open());
+    app.selected();
+    app.command(Command::Play { resume: true });
+    app.wait("player opened", |event| {
+        matches!(event, Event::PlaybackActive(true))
+    });
+    measured(&storage, &target, 16.0);
+    let hide = |hidden| Command::SetResumeHidden {
+        media_id: target.media_id.as_str().to_owned(),
+        hidden,
+    };
+    app.command(hide(true));
+    app.wait(
+        "shelf cleared on hide",
+        |event| matches!(event, Event::ResumeItems(rows) if rows.is_empty()),
+    );
+    measured(&storage, &target, 17.0);
+    assert!(storage.resume_items(10).unwrap().is_empty());
+    app.stopped();
+    app.finish();
+
+    let mut app = App::start(&paths);
+    app.ready();
+    app.wait(
+        "shelf remains hidden after restart",
+        |event| matches!(event, Event::ResumeItems(rows) if rows.is_empty()),
+    );
+    app.command(open());
+    app.selected();
+    assert!(storage.resume_items(10).unwrap().is_empty());
+    app.command(Command::Play { resume: true });
+    app.wait("explicit successful launch restores shelf", |event| {
+        matches!(event, Event::ResumeItems(rows) if rows.first().is_some_and(|row|
+            row.id == library_id(&target) && matches!(row.action, ResumeAction::Continue { .. })))
+    });
+    let next_is_visible = |event: &Event| {
+        matches!(event, Event::ResumeItems(rows) if rows.first().is_some_and(|row|
+            row.episode == Some(LibraryEpisode { season: next.season, number: next.episode })
+                && row.action == ResumeAction::NextEpisode))
+    };
+    app.wait_for(
+        Duration::from_secs(12),
+        "real EOF offers next season",
+        next_is_visible,
+    );
+    assert!(storage.load_progress(&target).unwrap().unwrap().completed);
+    app.command(hide(true));
+    app.wait(
+        "pending next episode hidden",
+        |event| matches!(event, Event::ResumeItems(rows) if rows.is_empty()),
+    );
+    app.command(hide(false));
+    app.wait("undo restores the same next episode", next_is_visible);
+    app.finish();
+}
+
+#[test]
 fn persisted_manual_pack_choice_and_stale_file_recovery_are_preserved() {
     for index in [0, 999] {
         let root = tempfile::tempdir().unwrap();

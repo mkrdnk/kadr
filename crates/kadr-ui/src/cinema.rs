@@ -1,20 +1,22 @@
 //! Native cinema pages. All titles, artwork and progress come from the controller.
 
 use gpui::{
-    Context, Div, FontWeight, ObjectFit, Stateful, div, img, linear_color_stop, linear_gradient,
-    prelude::*, px, rgb, rgba,
+    Context, Div, ElementId, FontWeight, KeyDownEvent, ObjectFit, Stateful, Window, div, img,
+    linear_color_stop, linear_gradient, prelude::*, px, rgb, rgba,
 };
 
 use super::{
-    ACCENT, BACKGROUND, BORDER, Command, KadrView, LibraryRow, MUTED, MediaCard, MediaKind, PANEL,
-    Section, SectionState, TEXT, UiEvent, body, cards::poster_title, icon, section_heading,
-    tonal_panel,
+    ACCENT, BACKGROUND, Command, KadrView, MUTED, MediaCard, MediaKind, PANEL, ResumeAction,
+    ResumeRow, Section, SectionState, TEXT, UiEvent, body, cards::poster_title, icon,
+    section_heading, tonal_panel,
 };
+
+pub(super) const RESUME_CARD_WIDTH: f32 = 144.;
 
 impl KadrView {
     pub(super) fn home(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let layout = Layout::new(width);
-        let resume = resume_rows(&self.model.library);
+        let resume = &self.model.resume;
         let mut home = page(layout);
         if self.modal_from.is_none()
             && let Some(inputs) = &self.inputs
@@ -37,24 +39,9 @@ impl KadrView {
         home.when_some(resume.first(), |home, row| {
             home.child(self.cinema_hero(layout.inner, row, cx))
         })
+        .when_some(self.resume_undo(cx), |home, undo| home.child(undo))
         .when(resume.len() > 1, |home| {
-            home.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(kicker("ПРОДОЛЖИТЬ ПРОСМОТР"))
-                    .children(resume.iter().enumerate().skip(1).map(|(index, row)| {
-                        self.button(
-                            ("resume", index),
-                            resume_title(row),
-                            Command::Emit(UiEvent::ResumeLibrary(row.id.clone())),
-                            false,
-                            true,
-                            cx,
-                        )
-                    })),
-            )
+            home.child(self.resume_rail(&resume[1..], layout.inner, cx))
         })
         .when(!self.model.movies.is_empty(), |home| {
             home.child(self.cinema_row("Фильмы", Section::Movies, &self.model.movies, layout, cx))
@@ -111,18 +98,16 @@ impl KadrView {
             )))
     }
 
-    fn cinema_hero(&self, width: f32, row: &LibraryRow, cx: &mut Context<Self>) -> Div {
+    fn cinema_hero(&self, width: f32, row: &ResumeRow, cx: &mut Context<Self>) -> Div {
         let poster = row.poster_url.as_deref();
-        let title = resume_title(row);
-        let command = Command::Emit(UiEvent::ResumeLibrary(row.id.clone()));
+        let event = row.open_event();
+        let enabled = self.model.can_open_resume();
         let progress_width = (width - 48.).clamp(1., 280.);
         div()
             .relative()
             .mt_4()
             .min_h(px(240.))
             .rounded_lg()
-            .border_1()
-            .border_color(rgb(BORDER))
             .overflow_hidden()
             .child(self.cinema_backdrop(None, poster, 340.))
             .when(poster.is_none(), |hero| {
@@ -149,16 +134,23 @@ impl KadrView {
                             .text_size(px(if width < 500. { 28. } else { 36. }))
                             .line_height(px(40.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
+                            .child(resume_title(row)),
                     )
-                    .child(div().flex().child(self.button(
-                        "cinema-hero-action",
-                        "Продолжить",
-                        command,
-                        true,
-                        true,
-                        cx,
-                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(self.button(
+                                "cinema-hero-action",
+                                resume_action(row),
+                                Command::Emit(event),
+                                true,
+                                enabled,
+                                cx,
+                            ))
+                            .child(self.resume_hide(row, cx)),
+                    )
                     .when_some(measured_progress(row), |hero, (position, duration)| {
                         hero.child(
                             div()
@@ -187,8 +179,166 @@ impl KadrView {
                                         )),
                                 ),
                         )
+                    })
+                    .when_some(unknown_duration(row), |hero, position| {
+                        hero.child(body(format!("Позиция {}", time_label(position))))
                     }),
             )
+    }
+
+    pub(super) fn reveal_resume_focus(&mut self, window: &Window) {
+        let focused = self.model.resume.iter().skip(1).position(|row| {
+            self.resume_focus
+                .get(&row.media_id)
+                .is_some_and(|(play, hide)| play.is_focused(window) || hide.is_focused(window))
+        });
+        if focused != self.resume_focused
+            && let Some(index) = focused
+        {
+            self.resume_scroll.scroll_to_item(index);
+        }
+        self.resume_focused = focused;
+    }
+
+    fn resume_rail(&self, rows: &[ResumeRow], width: f32, cx: &mut Context<Self>) -> Div {
+        let card_width = RESUME_CARD_WIDTH.min(width);
+        let overflows = rows.len() as f32 * (card_width + 12.) - 12. > width;
+        div()
+            .mt_4()
+            .when(overflows, |rail| {
+                rail.child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .mb_2()
+                        .child(self.choice(
+                            "resume-scroll-left",
+                            "Левее",
+                            Command::ScrollResume(-1),
+                            false,
+                            true,
+                            cx,
+                        ))
+                        .child(self.choice(
+                            "resume-scroll-right",
+                            "Правее",
+                            Command::ScrollResume(1),
+                            false,
+                            true,
+                            cx,
+                        )),
+                )
+            })
+            .child(
+                div()
+                    .id("resume-rail")
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .gap_3()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.resume_scroll)
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        let direction = match event.keystroke.key.as_str() {
+                            "left" => -1,
+                            "right" => 1,
+                            _ => return,
+                        };
+                        cx.stop_propagation();
+                        this.run_command(&Command::ScrollResume(direction), cx);
+                    }))
+                    .children(rows.iter().map(|row| self.resume_card(row, card_width, cx))),
+            )
+    }
+
+    pub(super) fn resume_card(&self, row: &ResumeRow, width: f32, cx: &mut Context<Self>) -> Div {
+        let event = row.open_event();
+        let enabled = self.model.can_open_resume();
+        let kind = if row.episode.is_some() {
+            MediaKind::Series
+        } else {
+            MediaKind::Movie
+        };
+        let focus = self.resume_focus.get(&row.media_id);
+        div()
+            .w(px(width))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                self.poster_action(
+                    (ElementId::from("resume-card"), row.media_id.clone()),
+                    Command::Emit(event),
+                    enabled,
+                    cx,
+                )
+                .flex_1()
+                .when_some(focus.filter(|_| enabled), |card, (play, _)| {
+                    card.track_focus(play)
+                })
+                .child(self.poster_image(row.poster_url.as_deref(), kind, (width - 2.).max(1.)))
+                .child(poster_title(row.title.clone()).mt_2())
+                .when_some(row.episode, |card, episode| {
+                    card.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(episode_label(episode)),
+                    )
+                })
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child(resume_caption(row)),
+                ),
+            )
+            .child(
+                self.resume_hide(row, cx)
+                    .when_some(focus, |button, (_, hide)| button.track_focus(hide)),
+            )
+    }
+
+    fn resume_hide(&self, row: &ResumeRow, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.choice(
+            (ElementId::from("resume-hide"), row.media_id.clone()),
+            "Скрыть",
+            Command::Emit(row.hide_event()),
+            false,
+            true,
+            cx,
+        )
+    }
+
+    pub(super) fn resume_undo(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (media_id, title) = self.model.resume_undo.as_ref()?;
+        Some(
+            div()
+                .mt_3()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(body(format!("Скрыто: {title}")))
+                .child(
+                    self.button(
+                        "resume-undo",
+                        "Вернуть",
+                        Command::Emit(UiEvent::SetResumeHidden {
+                            media_id: media_id.clone(),
+                            hidden: false,
+                        }),
+                        false,
+                        true,
+                        cx,
+                    )
+                    .when_some(self.resume_undo_focus.as_ref(), |button, focus| {
+                        button.track_focus(focus)
+                    }),
+                ),
+        )
     }
 
     fn cinema_row(
@@ -439,29 +589,59 @@ fn backdrop_image_url(
     image_url(backdrop, enabled).or_else(|| image_url(poster, enabled))
 }
 
-fn measured_progress(row: &LibraryRow) -> Option<(u64, u64)> {
-    match (row.position, row.duration) {
-        (Some(position), Some(duration))
-            if !row.completed && position > 0 && position < duration =>
-        {
-            Some((position, duration))
-        }
+fn measured_progress(row: &ResumeRow) -> Option<(u64, u64)> {
+    match row.action {
+        ResumeAction::Continue {
+            position,
+            duration: Some(duration),
+        } if position < duration => Some((position, duration)),
         _ => None,
     }
 }
 
-fn resume_rows(rows: &[LibraryRow]) -> Vec<&LibraryRow> {
-    let mut rows: Vec<_> = rows.iter().filter(|row| row.can_resume()).collect();
-    rows.sort_by_key(|row| std::cmp::Reverse(row.opened_at));
-    let mut seen = std::collections::HashSet::new();
-    rows.retain(|row| seen.insert(row.media_id.as_str()));
-    rows
+fn unknown_duration(row: &ResumeRow) -> Option<u64> {
+    match row.action {
+        ResumeAction::Continue {
+            position,
+            duration: None,
+        } => Some(position),
+        _ => None,
+    }
 }
 
-fn resume_title(row: &LibraryRow) -> String {
+fn resume_title(row: &ResumeRow) -> String {
     match row.episode {
-        Some((season, episode)) => format!("{} · Сезон {season}, серия {episode}", row.title),
+        Some(episode) => format!("{} · {}", row.title, episode_label(episode)),
         None => row.title.clone(),
+    }
+}
+
+fn episode_label((season, episode): (u16, u16)) -> String {
+    format!("S{season:02}E{episode:02}")
+}
+
+fn resume_action(row: &ResumeRow) -> &'static str {
+    match row.action {
+        ResumeAction::Continue { .. } => "Продолжить",
+        ResumeAction::NextEpisode => "Следующая серия",
+    }
+}
+
+fn resume_caption(row: &ResumeRow) -> String {
+    match row.action {
+        ResumeAction::Continue {
+            position,
+            duration: Some(duration),
+        } => {
+            format!("Осталось {}", time_label(duration.saturating_sub(position)))
+        }
+        ResumeAction::Continue {
+            position,
+            duration: None,
+        } => {
+            format!("Позиция {}", time_label(position))
+        }
+        ResumeAction::NextEpisode => resume_action(row).into(),
     }
 }
 
@@ -479,19 +659,14 @@ fn time_label(seconds: u64) -> String {
 mod tests {
     use super::*;
 
-    fn row(id: &str, opened_at: i64, position: Option<u64>, duration: Option<u64>) -> LibraryRow {
-        LibraryRow {
+    fn row(id: &str, action: ResumeAction) -> ResumeRow {
+        ResumeRow {
             id: id.into(),
             media_id: id.into(),
             episode: None,
             title: id.into(),
-            details: String::new(),
-            favorite: false,
             poster_url: None,
-            opened_at: Some(opened_at),
-            completed: false,
-            position,
-            duration,
+            action,
         }
     }
 
@@ -516,30 +691,30 @@ mod tests {
     }
 
     #[test]
-    fn resume_requires_real_incomplete_measurements_and_uses_recency() {
-        let mut completed = row("completed", 500, Some(12), Some(30));
-        completed.completed = true;
-        let mut earlier_episode = row("earlier episode", 5, Some(4), Some(30));
-        earlier_episode.media_id = "recent".into();
-        let rows = vec![
-            earlier_episode,
-            row("old", 10, Some(12), Some(30)),
-            row("recent", 20, Some(15), Some(30)),
-            row("unmeasured", 100, None, None),
-            row("unknown duration", 200, Some(15), None),
-            row("past end", 300, Some(40), Some(30)),
-            row("zero", 400, Some(0), Some(30)),
-            completed,
-        ];
-        assert_eq!(
-            resume_rows(&rows)
-                .iter()
-                .map(|row| row.id.as_str())
-                .collect::<Vec<_>>(),
-            ["unknown duration", "recent", "old"]
+    fn resume_presents_remaining_time_position_and_next_episode() {
+        let incomplete = row(
+            "film",
+            ResumeAction::Continue {
+                position: 15,
+                duration: Some(60),
+            },
         );
-        assert!(resume_rows(&[]).is_empty());
-        assert!(measured_progress(&row("zero duration", 1, Some(1), Some(0))).is_none());
+        assert_eq!(measured_progress(&incomplete), Some((15, 60)));
+        assert_eq!(resume_caption(&incomplete), "Осталось 45 сек");
+        let unknown = row(
+            "film",
+            ResumeAction::Continue {
+                position: 15,
+                duration: None,
+            },
+        );
+        assert_eq!(measured_progress(&unknown), None);
+        assert_eq!(resume_caption(&unknown), "Позиция 15 сек");
+        let mut next = row("series", ResumeAction::NextEpisode);
+        next.episode = Some((2, 1));
+        assert_eq!(resume_title(&next), "series · S02E01");
+        assert_eq!(next.open_event(), UiEvent::OpenNextEpisode("series".into()));
+        assert_eq!(resume_caption(&next), "Следующая серия");
     }
 
     #[test]

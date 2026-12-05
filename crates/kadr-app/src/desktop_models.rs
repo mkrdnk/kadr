@@ -316,6 +316,27 @@ pub(super) fn library_row(item: LibraryItem) -> LibraryRow {
     }
 }
 
+pub(super) fn resume_row(item: kadr_engine::ResumeItem) -> Option<kadr_ui::ResumeRow> {
+    let action = match item.action {
+        kadr_engine::ResumeAction::Continue {
+            position_seconds,
+            duration_seconds,
+        } => kadr_ui::ResumeAction::Continue {
+            position: seconds(position_seconds)?,
+            duration: duration_seconds.and_then(|duration| seconds(duration.ceil())),
+        },
+        kadr_engine::ResumeAction::NextEpisode => kadr_ui::ResumeAction::NextEpisode,
+    };
+    Some(kadr_ui::ResumeRow {
+        id: item.id,
+        media_id: item.media_id,
+        title: item.title,
+        poster_url: item.poster_url,
+        episode: item.episode.map(|episode| (episode.season, episode.number)),
+        action,
+    })
+}
+
 pub(super) fn cache_usage(usage: &CacheUsage) -> String {
     format!(
         "Временный кэш: {} байт; зарезервировано: {} байт; лимит: {} байт. Активных записей: {}.",
