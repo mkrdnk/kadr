@@ -98,6 +98,11 @@ pub enum SettingsPatch {
         directory: Option<PathBuf>,
         clear_old: bool,
     },
+    /// Applies a folder change and requests cleanup only if the expected base is still effective.
+    CacheDirectoryWithCleanup {
+        directory: Option<PathBuf>,
+        expected_effective_directory: PathBuf,
+    },
     ResetSection(SettingsSection),
 }
 
@@ -129,7 +134,10 @@ impl SettingsPatch {
             Self::Upload(value) => Storage::Upload(value.into_storage()),
             Self::MaxConnections(value) => Storage::MaxConnections(value),
             Self::CacheLimit(value) => Storage::CacheLimit(value),
-            Self::CacheDirectory { directory, .. } => Storage::CacheDirectory(directory),
+            Self::CacheDirectory { directory, .. }
+            | Self::CacheDirectoryWithCleanup { directory, .. } => {
+                Storage::CacheDirectory(directory)
+            }
             Self::ResetSection(section) => Storage::ResetSection(section),
         }
     }

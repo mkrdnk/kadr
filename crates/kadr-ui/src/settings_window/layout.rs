@@ -38,7 +38,7 @@ impl Render for SettingsWindow {
                 view.on_key_down(event, window, cx)
             }))
             .child(body)
-            .when_some(self.confirmation, |root, confirmation| {
+            .when_some(self.confirmation.as_ref(), |root, confirmation| {
                 root.child(self.confirmation_view(confirmation, cx))
             })
     }
@@ -565,8 +565,13 @@ impl SettingsWindow {
             }))
     }
 
-    fn confirmation_view(&self, confirmation: Confirmation, cx: &mut Context<Self>) -> Div {
+    fn confirmation_view(&self, confirmation: &Confirmation, cx: &mut Context<Self>) -> Div {
         let (title, description, accept) = match confirmation {
+            Confirmation::CacheFolder { .. } => (
+                "Сменить папку кэша?",
+                "При очистке приложение удалит только неактивные временные данные из прежнего кэша. Сохранённые видео останутся.",
+                "Оставить данные",
+            ),
             Confirmation::Torrents(true) => (
                 "Разрешить обмен BitTorrent?",
                 "Во время работы BitTorrent приложение может отдавать загруженные части файла другим участникам. Лимиты загрузки и отдачи можно изменить в разделе «Сеть».",
@@ -608,6 +613,36 @@ impl SettingsWindow {
             ),
             Confirmation::Action(_) => unreachable!("confirmation action"),
         };
+        let cancel = button("confirm-cancel", "Отмена", false, true, Command::Cancel, cx)
+            .track_focus(&self.controls().cancel);
+        let confirm = button("confirm-submit", accept, true, true, Command::Confirm, cx)
+            .track_focus(&self.controls().confirm);
+        let (paths, buttons) = if let Confirmation::CacheFolder {
+            effective,
+            selected,
+        } = confirmation
+        {
+            let paths = [
+                body(format!("Текущая папка\n{effective}")),
+                body(format!("Новая папка\n{selected}")),
+            ];
+            let clear = button(
+                "confirm-clear-old-cache",
+                "Очистить прежний кэш",
+                false,
+                true,
+                Command::ClearOldCache,
+                cx,
+            )
+            .track_focus(&self.controls().clear_old_cache);
+            (
+                Some(paths),
+                button_bar().child(confirm).child(clear).child(cancel),
+            )
+        } else {
+            (None, button_bar().child(cancel).child(confirm))
+        };
+        let deferred = paths.is_some() && self.model.playback_active;
         div()
             .absolute()
             .top_0()
@@ -638,25 +673,12 @@ impl SettingsWindow {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
+                    .children(paths.into_iter().flatten())
+                    .when(deferred, |dialog| {
+                        dialog.child(body("Папка сменится после завершения текущего сеанса."))
+                    })
                     .child(body(description))
-                    .child(
-                        button_bar()
-                            .child(
-                                button(
-                                    "confirm-cancel",
-                                    "Отмена",
-                                    false,
-                                    true,
-                                    Command::Cancel,
-                                    cx,
-                                )
-                                .track_focus(&self.controls().cancel),
-                            )
-                            .child(
-                                button("confirm-submit", accept, true, true, Command::Confirm, cx)
-                                    .track_focus(&self.controls().confirm),
-                            ),
-                    ),
+                    .child(buttons),
             )
     }
 }

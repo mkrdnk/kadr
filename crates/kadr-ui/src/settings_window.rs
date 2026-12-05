@@ -26,17 +26,19 @@ enum Command {
     Section(SettingsSection),
     Cancel,
     Confirm,
+    ClearOldCache,
 }
 
-#[derive(Clone, Copy)]
 enum Confirmation {
     Action(SettingsAction),
     Torrents(bool),
+    CacheFolder { effective: String, selected: String },
 }
 
 struct Editor {
     input: Entity<TextInput>,
     draft: Draft,
+    _blur_listener: Subscription,
 }
 
 struct Controls {
@@ -44,6 +46,7 @@ struct Controls {
     root: FocusHandle,
     cancel: FocusHandle,
     confirm: FocusHandle,
+    clear_old_cache: FocusHandle,
     navigation: HashMap<SettingsSection, FocusHandle>,
     rows: HashMap<Setting, FocusHandle>,
     editors: HashMap<EditField, Editor>,
@@ -250,11 +253,25 @@ impl SettingsWindow {
             .map(|field| {
                 let baseline = field.value(&self.model);
                 let input = cx.new(|cx| TextInput::new(baseline.clone(), field.placeholder(), cx));
+                let focus = input.read(cx).focus_handle(cx);
+                let blur_listener = cx.on_blur(&focus, window, move |view, _, cx| {
+                    let editor = &view.controls().editors[&field];
+                    if editor.input.read(cx).value() != editor.draft.baseline {
+                        view.save(field, cx);
+                    }
+                });
                 let draft = Draft {
                     baseline,
                     submitted: None,
                 };
-                (field, Editor { input, draft })
+                (
+                    field,
+                    Editor {
+                        input,
+                        draft,
+                        _blur_listener: blur_listener,
+                    },
+                )
             })
             .collect();
         cx.focus_view(&search, window);
@@ -263,6 +280,7 @@ impl SettingsWindow {
             root: cx.focus_handle(),
             cancel: cx.focus_handle().tab_stop(true),
             confirm: cx.focus_handle().tab_stop(true),
+            clear_old_cache: cx.focus_handle().tab_stop(true),
             navigation,
             rows,
             editors,
@@ -318,15 +336,41 @@ impl SettingsWindow {
         cx.emit(SettingsIntent::Action(action));
     }
 
+    pub fn confirm_cache_folder(
+        &mut self,
+        effective: String,
+        selected: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.confirmation.is_some() {
+            return false;
+        }
+        self.open_confirmation(
+            Confirmation::CacheFolder {
+                effective,
+                selected,
+            },
+            window,
+            cx,
+        );
+        true
+    }
+
     fn open_confirmation(
         &mut self,
         confirmation: Confirmation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.confirmation = Some(confirmation);
         self.return_focus = window.focused(cx);
-        window.focus(&self.controls().cancel);
+        let controls = self.controls();
+        let default_focus = match confirmation {
+            Confirmation::CacheFolder { .. } => &controls.confirm,
+            _ => &controls.cancel,
+        };
+        window.focus(default_focus);
+        self.confirmation = Some(confirmation);
         cx.notify();
     }
 
@@ -427,7 +471,14 @@ impl SettingsWindow {
             Command::Save(edit) => self.save(edit, cx),
             Command::Section(section) => self.select_section(section, cx),
             Command::Cancel => {
-                self.close_confirmation(window, cx);
+                if matches!(
+                    self.close_confirmation(window, cx),
+                    Some(Confirmation::CacheFolder { .. })
+                ) {
+                    cx.emit(SettingsIntent::CacheFolderChoice(
+                        SettingsCacheFolderChoice::Cancel,
+                    ));
+                }
             }
             Command::Confirm => match self.close_confirmation(window, cx) {
                 Some(Confirmation::Action(action)) if self.action_available(action) => {
@@ -438,8 +489,21 @@ impl SettingsWindow {
                 {
                     self.emit_change(SettingsChange::TorrentsEnabled(enable), cx);
                 }
+                Some(Confirmation::CacheFolder { .. }) => {
+                    cx.emit(SettingsIntent::CacheFolderChoice(
+                        SettingsCacheFolderChoice::Keep,
+                    ));
+                }
                 _ => {}
             },
+            Command::ClearOldCache => {
+                if matches!(self.confirmation, Some(Confirmation::CacheFolder { .. })) {
+                    self.close_confirmation(window, cx);
+                    cx.emit(SettingsIntent::CacheFolderChoice(
+                        SettingsCacheFolderChoice::Clear,
+                    ));
+                }
+            }
         }
     }
 
@@ -455,17 +519,31 @@ impl SettingsWindow {
         match event.keystroke.key.as_str() {
             "escape" if event.is_held => {}
             "escape" if self.confirmation.is_some() => {
-                self.close_confirmation(window, cx);
+                self.dispatch(Command::Cancel, window, cx);
             }
             "escape" => cx.emit(SettingsIntent::Close),
             "tab" if self.confirmation.is_some() => {
                 let controls = self.controls();
-                let next = if controls.cancel.is_focused(window) {
-                    &controls.confirm
+                let buttons: &[_] =
+                    if matches!(self.confirmation, Some(Confirmation::CacheFolder { .. })) {
+                        &[
+                            &controls.confirm,
+                            &controls.clear_old_cache,
+                            &controls.cancel,
+                        ]
+                    } else {
+                        &[&controls.cancel, &controls.confirm]
+                    };
+                let index = buttons
+                    .iter()
+                    .position(|button| button.is_focused(window))
+                    .unwrap_or(buttons.len() - 1);
+                let step = if event.keystroke.modifiers.shift {
+                    buttons.len() - 1
                 } else {
-                    &controls.cancel
+                    1
                 };
-                window.focus(next);
+                window.focus(buttons[(index + step) % buttons.len()]);
             }
             "tab" => {
                 let previous = self.focused_row(window, cx);

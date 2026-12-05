@@ -197,13 +197,27 @@ impl Worker {
     }
 
     pub(super) async fn patch_settings(&mut self, request: u64, patch: crate::SettingsPatch) {
-        let clear_old = matches!(
-            &patch,
-            crate::SettingsPatch::CacheDirectory {
-                clear_old: true,
+        let clear_old = match &patch {
+            crate::SettingsPatch::CacheDirectory { clear_old, .. } => *clear_old,
+            crate::SettingsPatch::CacheDirectoryWithCleanup {
+                expected_effective_directory,
                 ..
+            } => {
+                let effective_directory = self
+                    .cache_directory
+                    .as_deref()
+                    .unwrap_or_else(|| self.paths.cache_dir());
+                if expected_effective_directory != effective_directory {
+                    self.publish_settings_result(
+                        request,
+                        Err("Папка кэша изменилась. Выберите папку снова.".into()),
+                    );
+                    return;
+                }
+                true
             }
-        );
+            _ => false,
+        };
         let patch = patch.into_storage();
         let result = self
             .apply_settings(Some(std::slice::from_ref(&patch)), clear_old)
