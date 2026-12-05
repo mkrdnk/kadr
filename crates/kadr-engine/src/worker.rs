@@ -9,7 +9,7 @@ use std::{
 use futures_channel::mpsc::UnboundedSender;
 use futures_util::StreamExt;
 use kadr_cache::{CacheManager, SaveProgress};
-use kadr_catalog::{Client, Options, rutracker};
+use kadr_catalog::{Client, rutracker};
 use kadr_core::{
     catalog::{Episode, Media, MediaKind},
     source::{ManualSource, SourceKind},
@@ -21,8 +21,9 @@ use kadr_media::{
     players::{PlayRequest, PlayerKind, PlayerOptions, PlayerSession, Telemetry},
 };
 use kadr_storage::{
-    AppPaths, EpisodeKey, MediaId, MediaRecord, PlaybackProgress, PlaybackTarget, PlayerPreference,
-    ProgressOrigin, ResumeAction, SavedFile, Settings, SourceId, Storage, StoredSource,
+    AppPaths, AppState, AppStatePatch, EpisodeKey, MediaId, MediaRecord, PlaybackProgress,
+    PlaybackTarget, PlayerChoice, PlayerPreference, ProgressOrigin, ResumeAction, SavedFile,
+    SettingsFile, SourceId, Storage, StoredSource, UserSettings,
 };
 use kadr_torrent::engine::{EngineState, PreparedTorrent};
 use sha2::{Digest, Sha256};
@@ -34,11 +35,12 @@ use tokio_util::sync::CancellationToken;
 
 use super::playback::{Stream, engine_options};
 use super::{
-    AsyncState, BrowseCatalog, Command, Event, FileChoice, Level, PlaybackPreferences, Request,
-    TorrentTransferStatus, TransferStatus, catalog,
+    AsyncState, BrowseCatalog, Command, Event, FileChoice, Level, PlaybackOverrides,
+    PlaybackPreferences, Request, TorrentTransferStatus, TransferStatus, catalog,
 };
 
 mod discovery;
+mod settings;
 mod tracker;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -160,6 +162,8 @@ impl Selection {
 
 struct Active {
     stream: Stream,
+    settings: UserSettings,
+    preferences: PlaybackPreferences,
     indexed_seeds: Option<u32>,
     player: Option<PlayerSession>,
     browser: bool,
@@ -185,6 +189,7 @@ enum CatalogAnswer {
 
 struct CatalogResult {
     cancel: CancellationToken,
+    revision: u64,
     answer: CatalogAnswer,
 }
 
@@ -207,9 +212,17 @@ impl SaveInput {
 struct Worker {
     storage: Storage,
     paths: AppPaths,
-    settings: Settings,
-    cache: Arc<CacheManager>,
+    settings: UserSettings,
+    settings_file: SettingsFile,
+    settings_error: Option<String>,
+    app_state: AppState,
+    cache: Option<CacheManager>,
+    cache_limit: kadr_storage::CacheLimit,
+    cache_directory: Option<PathBuf>,
+    pending_cache: Option<settings::PendingCache>,
     catalog: Arc<Client>,
+    catalog_revision: u64,
+    trakt_id: Option<&'static str>,
     events: UnboundedSender<Event>,
     selection: Option<Selection>,
     media: Option<Media>,
@@ -249,7 +262,7 @@ pub(super) async fn run(
             return;
         }
     };
-    let storage = match Storage::open_default(&paths) {
+    let mut storage = match Storage::open_default(&paths) {
         Ok(storage) => storage,
         Err(_) => {
             send_error(
@@ -259,31 +272,32 @@ pub(super) async fn run(
             return;
         }
     };
-    let settings = match storage.load_settings() {
-        Ok(settings) => settings,
-        Err(_) => {
+    let settings_file = SettingsFile::new(&paths);
+    let (settings, settings_error) = settings::load(&settings_file, &mut storage);
+    let app_state = storage.load_app_state().unwrap_or_else(|_| {
+        send_error(&events, "Не удалось прочитать состояние интерфейса.");
+        AppState::default()
+    });
+    let cache = settings::open_cache(&paths, &settings)
+        .map_err(|error| {
             send_error(
                 &events,
-                "Не удалось прочитать настройки. Повреждённые данные не заменены defaults.",
+                &format!("Кэш недоступен: {}.", settings::cache_error(error)),
             );
-            return;
-        }
-    };
-    let cache = match open_cache(&paths, &settings) {
-        Ok(cache) => Arc::new(cache),
-        Err(error) => {
-            send_error(&events, &format!("Кэш недоступен: {error}"));
-            return;
-        }
-    };
-    let catalog = match catalog_client(&settings) {
+        })
+        .ok();
+    let trakt_id = option_env!("KADR_TRAKT_CLIENT_ID")
+        .filter(|id| kadr_core::catalog::valid_trakt_client_id(id));
+    #[cfg(test)]
+    let trakt_id = if headless { None } else { trakt_id };
+    let catalog = match settings::catalog_client(&settings, trakt_id) {
         Ok(client) => Arc::new(client),
         Err(_) => {
-            send_error(&events, "Не удалось настроить каталоги.");
+            send_error(&events, "Не удалось настроить каталог.");
             return;
         }
     };
-    let source_preferences = match storage.load_source_preferences() {
+    let mut source_preferences = match storage.load_source_preferences() {
         Ok(value) => value,
         Err(_) => {
             send_error(
@@ -293,21 +307,25 @@ pub(super) async fn run(
             return;
         }
     };
+    settings::apply_playback_preferences(&settings, &mut source_preferences);
     let tracker = tracker::Account::new(settings.catalog_proxy.clone());
     let (save_progress, mut progress) = mpsc::unbounded_channel();
     let (catalog_results, mut answers) = mpsc::unbounded_channel();
-    let _ = events.unbounded_send(Event::Ready {
-        settings: super::Settings::from_storage(settings.clone()),
-        cache: cache.usage().ok().map(super::CacheUsage::from_cache),
-    });
-    let _ = events.unbounded_send(Event::SourcePreferences(source_preferences.clone()));
     // Keep database ownership on this worker for the entire application lifetime.
     let mut worker = Worker {
         storage,
         paths,
+        cache_limit: settings.cache_limit,
+        cache_directory: settings.cache_directory.clone(),
         settings,
+        settings_file,
+        settings_error,
+        app_state,
         cache,
+        pending_cache: None,
         catalog,
+        catalog_revision: 0,
+        trakt_id,
         events,
         selection: None,
         media: None,
@@ -331,6 +349,16 @@ pub(super) async fn run(
         headless,
         network_override,
     };
+    worker.send(Event::Ready {
+        settings: worker.legacy_settings(),
+        cache: worker.cache_usage(),
+    });
+    worker.send(Event::SettingsState(worker.settings_state()));
+    worker.send(Event::AppState(worker.app_state));
+    worker.send(Event::SourcePreferences(worker.source_preferences.clone()));
+    if let Some(message) = &worker.settings_error {
+        worker.status(Level::Warning, message);
+    }
     worker.publish_library();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -380,16 +408,6 @@ pub(super) async fn run(
     while worker.catalog_jobs.join_next().await.is_some() {}
 }
 
-fn catalog_client(settings: &Settings) -> Result<Client, kadr_catalog::Error> {
-    Client::with_settings(
-        Options {
-            enabled: settings.catalog_enabled,
-        },
-        settings.catalog_proxy.as_deref(),
-        settings.trakt_client_id.as_deref(),
-    )
-}
-
 impl Worker {
     fn status(&self, level: Level, message: &str) {
         let _ = self
@@ -431,9 +449,12 @@ impl Worker {
                     request.command,
                     Command::Play { .. }
                         | Command::PlayWithPreferences { .. }
+                        | Command::PlayWithOverrides { .. }
                         | Command::WatchRelease(_)
                         | Command::WatchRecommended { .. }
+                        | Command::WatchRecommendedWithOverrides { .. }
                         | Command::WatchSource { .. }
+                        | Command::WatchSourceWithOverrides { .. }
                 )
             {
                 self.send(Event::PlaybackActive(false));
@@ -443,42 +464,48 @@ impl Worker {
         match request.command {
             Command::Browse => {
                 self.send(Event::BrowseState(AsyncState::Loading));
+                let revision = self.catalog_revision;
                 let client = self.catalog.clone();
                 let output = self.catalog_results.clone();
                 self.catalog_jobs.spawn(async move {
                     let result = client
                         .browse(&cancel)
                         .await
-                        .map_err(|error| error.to_string());
+                        .map_err(settings::catalog_error);
                     let _ = output.send(CatalogResult {
+                        revision,
                         cancel,
                         answer: CatalogAnswer::Browse(result),
                     });
                 });
             }
             Command::CatalogPage { request, query } => {
+                let revision = self.catalog_revision;
                 let client = self.catalog.clone();
                 let output = self.catalog_results.clone();
                 self.catalog_jobs.spawn(async move {
                     let result = client
                         .catalog(&query, &cancel)
                         .await
-                        .map_err(|e| e.to_string());
+                        .map_err(settings::catalog_error);
                     let _ = output.send(CatalogResult {
+                        revision,
                         cancel,
                         answer: CatalogAnswer::Page(request, result),
                     });
                 });
             }
             Command::CatalogGenres(kind) => {
+                let revision = self.catalog_revision;
                 let client = self.catalog.clone();
                 let output = self.catalog_results.clone();
                 self.catalog_jobs.spawn(async move {
                     let result = client
                         .genres(kind, &cancel)
                         .await
-                        .map_err(|e| e.to_string());
+                        .map_err(settings::catalog_error);
                     let _ = output.send(CatalogResult {
+                        revision,
                         cancel,
                         answer: CatalogAnswer::Genres(kind, result),
                     });
@@ -486,14 +513,16 @@ impl Worker {
             }
             Command::Search(query) => {
                 self.send(Event::SearchState(AsyncState::Loading));
+                let revision = self.catalog_revision;
                 let client = self.catalog.clone();
                 let output = self.catalog_results.clone();
                 self.catalog_jobs.spawn(async move {
                     let result = client
                         .search(&query, &cancel)
                         .await
-                        .map_err(|error| error.to_string());
+                        .map_err(settings::catalog_error);
                     let _ = output.send(CatalogResult {
+                        revision,
                         cancel,
                         answer: CatalogAnswer::Search(result),
                     });
@@ -505,6 +534,7 @@ impl Worker {
             #[cfg(test)]
             Command::OpenFixtureMovie(media) => {
                 self.catalog_answer(CatalogResult {
+                    revision: self.catalog_revision,
                     cancel,
                     answer: CatalogAnswer::Details(Ok(media)),
                 });
@@ -520,6 +550,7 @@ impl Worker {
                 self.episode_explicit = false;
                 self.selection = None;
                 self.send(Event::SearchState(AsyncState::Loading));
+                let revision = self.catalog_revision;
                 let client = self.catalog.clone();
                 let output = self.catalog_results.clone();
                 self.catalog_jobs.spawn(async move {
@@ -527,8 +558,9 @@ impl Worker {
                         .details(&id, &cancel)
                         .await
                         .map(Box::new)
-                        .map_err(|error| error.to_string());
+                        .map_err(settings::catalog_error);
                     let _ = output.send(CatalogResult {
+                        revision,
                         cancel,
                         answer: CatalogAnswer::Details(result),
                     });
@@ -653,22 +685,38 @@ impl Worker {
             }
             Command::WatchRelease(index) => {
                 let valid = self.validate_legacy_watch_recommendation(index);
-                self.watch_offer(
-                    index,
-                    valid,
-                    true,
-                    true,
-                    PlaybackPreferences::default(),
-                    cancel,
-                )
-                .await;
+                let preferences = self
+                    .discovery
+                    .playback_request()
+                    .cloned()
+                    .unwrap_or_else(|| PlaybackOverrides::default().resolve(&self.settings));
+                self.watch_offer(index, valid, true, true, preferences, cancel)
+                    .await;
             }
-            Command::RecommendPlayback(preferences) => self.recommend_playback(preferences),
+            Command::RecommendPlayback(preferences) => {
+                self.recommend_playback(
+                    PlaybackOverrides::from(preferences).resolve(&self.settings),
+                );
+            }
+            Command::RecommendPlaybackWithOverrides(overrides) => {
+                self.recommend_playback(overrides.resolve(&self.settings));
+            }
             Command::WatchRecommended {
                 index,
                 preferences,
                 resume,
             } => {
+                let preferences = PlaybackOverrides::from(preferences).resolve(&self.settings);
+                let valid = self.validate_watch_recommendation(index, &preferences);
+                self.watch_offer(index, valid, true, resume, preferences, cancel)
+                    .await;
+            }
+            Command::WatchRecommendedWithOverrides {
+                index,
+                overrides,
+                resume,
+            } => {
+                let preferences = overrides.resolve(&self.settings);
                 let valid = self.validate_watch_recommendation(index, &preferences);
                 self.watch_offer(index, valid, true, resume, preferences, cancel)
                     .await;
@@ -678,6 +726,17 @@ impl Worker {
                 preferences,
                 resume,
             } => {
+                let preferences = PlaybackOverrides::from(preferences).resolve(&self.settings);
+                let valid = self.can_choose_offer(index);
+                self.watch_offer(index, valid, false, resume, preferences, cancel)
+                    .await;
+            }
+            Command::WatchSourceWithOverrides {
+                index,
+                overrides,
+                resume,
+            } => {
+                let preferences = overrides.resolve(&self.settings);
                 let valid = self.can_choose_offer(index);
                 self.watch_offer(index, valid, false, resume, preferences, cancel)
                     .await;
@@ -730,6 +789,17 @@ impl Worker {
                 resume,
                 preferences,
             } => {
+                let preferences = PlaybackOverrides::from(preferences).resolve(&self.settings);
+                self.play_with_preferences(
+                    resume,
+                    self.settings.default_player,
+                    preferences,
+                    cancel,
+                )
+                .await;
+            }
+            Command::PlayWithOverrides { resume, overrides } => {
+                let preferences = overrides.resolve(&self.settings);
                 self.play_with_preferences(
                     resume,
                     self.settings.default_player,
@@ -743,7 +813,8 @@ impl Worker {
                 if self.active.is_some() {
                     self.switch_player(player).await;
                 } else {
-                    self.play(true, player, cancel).await;
+                    self.play(true, PlayerChoice::Explicit(player), cancel)
+                        .await;
                 }
             }
             Command::Stop => {
@@ -780,28 +851,25 @@ impl Worker {
                     self.open_library(&id, cancel, LibraryOpen::Restore).await;
                 }
             }
-            Command::UpdateSettings(mut settings) => {
-                settings.sidebar_collapsed = self.settings.sidebar_collapsed;
-                self.update_settings(settings.into_storage());
-            }
+            Command::UpdateSettings(settings) => self.update_settings(settings).await,
+            Command::PatchSettings { request, patch } => self.patch_settings(request, patch).await,
+            Command::ResetSettingsFile { request } => self.reset_settings_file(request).await,
+            Command::PatchAppState(patch) => self.patch_app_state(patch),
             Command::SetSidebarCollapsed(collapsed) => {
-                let mut settings = self.settings.clone();
-                settings.sidebar_collapsed = collapsed;
-                if self.storage.save_settings(&settings).is_ok() {
-                    self.settings.sidebar_collapsed = collapsed;
-                } else {
-                    self.status(Level::Error, "Не удалось сохранить состояние сайдбара.");
-                }
-                self.send(Event::SidebarCollapsed(self.settings.sidebar_collapsed));
+                self.patch_app_state(AppStatePatch::SidebarCollapsed(collapsed))
             }
             Command::SetSourcePreferences(preferences) => self.set_source_preferences(preferences),
             Command::ClearCache => {
-                match self.cache.clear_inactive() {
-                    Ok(usage) => {
+                match self.cache.as_ref().map(CacheManager::clear_inactive) {
+                    Some(Ok(usage)) => {
                         self.send(Event::CacheUsage(super::CacheUsage::from_cache(usage)));
                         self.status(Level::Info, "Неактивный кэш очищен. Активная сессия и сохранённые файлы не удалены.");
                     }
-                    Err(error) => self.status(Level::Error, &error.to_string()),
+                    Some(Err(error)) => self.status(
+                        Level::Error,
+                        &format!("Не удалось очистить кэш: {}.", settings::cache_error(error)),
+                    ),
+                    None => self.status(Level::Error, "Каталог кэша недоступен."),
                 }
             }
             Command::ClearHistory => {
@@ -912,7 +980,7 @@ impl Worker {
     }
 
     fn catalog_answer(&mut self, result: CatalogResult) {
-        if result.cancel.is_cancelled() {
+        if result.revision != self.catalog_revision || result.cancel.is_cancelled() {
             return;
         }
         match result.answer {
@@ -1305,15 +1373,16 @@ impl Worker {
         })
     }
 
-    async fn play(&mut self, resume: bool, player: PlayerPreference, cancel: CancellationToken) {
-        self.play_with_preferences(resume, player, PlaybackPreferences::default(), cancel)
+    async fn play(&mut self, resume: bool, player: PlayerChoice, cancel: CancellationToken) {
+        let preferences = PlaybackOverrides::default().resolve(&self.settings);
+        self.play_with_preferences(resume, player, preferences, cancel)
             .await;
     }
 
     async fn play_with_preferences(
         &mut self,
         resume: bool,
-        player: PlayerPreference,
+        player: PlayerChoice,
         preferences: PlaybackPreferences,
         cancel: CancellationToken,
     ) {
@@ -1330,7 +1399,8 @@ impl Worker {
             self.send(Event::PlaybackActive(true));
             return;
         }
-        let result = self.open_active(cancel.clone()).await;
+        self.apply_pending_cache();
+        let result = self.open_active(preferences, cancel.clone()).await;
         match result {
             Ok(active) => self.active = Some(active),
             Err(error) => {
@@ -1342,7 +1412,7 @@ impl Worker {
             }
         }
         self.status(Level::Info, "Открываем плеер…");
-        if let Err(error) = self.launch_player(player, resume, &preferences, true).await {
+        if let Err(error) = self.launch_player(player, resume, true).await {
             self.close_active("").await;
             if !cancel.is_cancelled() {
                 self.playback_failed(&error.to_string());
@@ -1354,7 +1424,11 @@ impl Worker {
         }
     }
 
-    async fn open_active(&mut self, cancel: CancellationToken) -> io::Result<Active> {
+    async fn open_active(
+        &mut self,
+        preferences: PlaybackPreferences,
+        cancel: CancellationToken,
+    ) -> io::Result<Active> {
         self.saving.clear();
         let selection = self
             .selection
@@ -1421,7 +1495,9 @@ impl Worker {
                 Stream::torrent(
                     prepared,
                     file_id,
-                    &self.cache,
+                    self.cache.as_ref().ok_or_else(|| {
+                        io::Error::other("Каталог кэша недоступен. Проверьте настройки кэша.")
+                    })?,
                     self.torrent_options()?,
                     cancel.child_token(),
                 )
@@ -1444,6 +1520,8 @@ impl Worker {
         }
         Ok(Active {
             stream,
+            settings: self.settings.clone(),
+            preferences,
             indexed_seeds: selection.indexed_seeds,
             player: None,
             browser: false,
@@ -1460,15 +1538,29 @@ impl Worker {
 
     async fn launch_player(
         &mut self,
-        preference: PlayerPreference,
+        choice: PlayerChoice,
         restore: bool,
-        preferences: &PlaybackPreferences,
         explicit_launch: bool,
     ) -> io::Result<()> {
         let active = self
             .active
             .as_mut()
             .ok_or_else(|| io::Error::other("Нет активного источника."))?;
+        let preference = match choice {
+            PlayerChoice::Auto => match PlayerOptions::discover(&active.stop).await {
+                Ok(PlayerKind::Mpv) => PlayerPreference::Mpv,
+                Ok(PlayerKind::Vlc) => PlayerPreference::Vlc,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Err(io::Error::other(
+                        "Установите mpv или VLC либо выберите браузер в настройках.",
+                    ));
+                }
+                Err(_) => {
+                    return Err(io::Error::other("Не удалось проверить наличие mpv и VLC."));
+                }
+            },
+            PlayerChoice::Explicit(player) => player,
+        };
         if preference == PlayerPreference::Browser {
             if active.stream.bytes.is_none() {
                 return Err(io::Error::other(
@@ -1497,26 +1589,7 @@ impl Worker {
             let mut options = PlayerOptions::for_player(kind);
             options.headless = self.headless;
             options.sequential_http = active.stream.sequential_http;
-            #[cfg(target_os = "macos")]
-            {
-                let candidates = match kind {
-                    PlayerKind::Mpv => [
-                        "/opt/homebrew/bin/mpv",
-                        "/usr/local/bin/mpv",
-                        "/Applications/mpv.app/Contents/MacOS/mpv",
-                    ],
-                    PlayerKind::Vlc => [
-                        "/Applications/VLC.app/Contents/MacOS/VLC",
-                        "/opt/homebrew/bin/vlc",
-                        "/usr/local/bin/vlc",
-                    ],
-                };
-                if let Some(path) = candidates.iter().find(|path| Path::new(path).is_file()) {
-                    options.executable = (*path).into();
-                }
-            }
-            let track_preferences =
-                super::playback::player_preferences(preferences, &self.source_preferences)?;
+            let track_preferences = super::playback::player_preferences(&active.preferences)?;
             let player = PlayerSession::launch_with_preferences(
                 kind,
                 PlayRequest {
@@ -1574,7 +1647,7 @@ impl Worker {
             active.browser = false;
         }
         if let Err(error) = self
-            .launch_player(preference, true, &PlaybackPreferences::default(), false)
+            .launch_player(PlayerChoice::Explicit(preference), true, false)
             .await
         {
             let cancelled = self
@@ -1711,7 +1784,7 @@ impl Worker {
                 return;
             }
         };
-        let cache_root = cache_root(&self.paths, &self.settings);
+        let cache_root = settings::cache_root(&self.paths, self.cache_directory.as_deref());
         if cache_root
             .canonicalize()
             .is_ok_and(|root| parent.starts_with(root))
@@ -1753,7 +1826,9 @@ impl Worker {
                 }
             }
         };
-        if let Err(error) = self.cache.check_save_space(&parent, source.len()) {
+        if let Some(cache) = &self.cache
+            && let Err(error) = cache.check_save_capacity(&parent, source.len())
+        {
             self.saving = format!("Сохранение не начато: {error}");
             self.status(
                 Level::Error,
@@ -1837,11 +1912,13 @@ impl Worker {
         let progress_failed = active.progress_failed;
         drop(active);
         self.saving.clear();
+        self.apply_pending_cache();
+        self.send(Event::SettingsState(self.settings_state()));
         self.send(Event::PlaybackActive(false));
         self.send(Event::Transfer(None));
         self.publish_library();
-        if let Ok(usage) = self.cache.usage() {
-            self.send(Event::CacheUsage(super::CacheUsage::from_cache(usage)));
+        if let Some(usage) = self.cache_usage() {
+            self.send(Event::CacheUsage(usage));
         }
         if !message.is_empty() {
             self.status(
@@ -2124,6 +2201,7 @@ impl Worker {
                 .filter(|media| media.id.starts_with("trakt:"))
         {
             let id = media.id.clone();
+            let revision = self.catalog_revision;
             let client = self.catalog.clone();
             let output = self.catalog_results.clone();
             let cancel = cancel.clone();
@@ -2132,6 +2210,7 @@ impl Worker {
                 // identity before the controller offers alternative releases.
                 if let Ok(details) = client.details(&id, &cancel).await {
                     self.catalog_answer(CatalogResult {
+                        revision,
                         cancel: cancel.clone(),
                         answer: CatalogAnswer::LibraryDetails(Box::new(details)),
                     });
@@ -2143,6 +2222,7 @@ impl Worker {
                 self.catalog_jobs.spawn(async move {
                     if let Ok(media) = client.details(&id, &cancel).await {
                         let _ = output.send(CatalogResult {
+                            revision,
                             cancel,
                             answer: CatalogAnswer::LibraryDetails(Box::new(media)),
                         });
@@ -2211,165 +2291,14 @@ impl Worker {
         }
     }
 
-    fn update_settings(&mut self, settings: Settings) {
-        if !settings.catalog_enabled {
-            // Dispatch already cancelled pending Browse work. End its Loading
-            // state even if validation or persistence rejects this update.
-            self.send(Event::BrowseState(AsyncState::Error(
-                "Запрос каталога отменён изменением настроек.".into(),
-            )));
-        }
-        if settings
-            .trakt_client_id
-            .as_deref()
-            .is_some_and(|id| !kadr_core::catalog::valid_trakt_client_id(id))
-        {
-            self.reject_settings("Проверьте Trakt Client ID. Допустимы латинские буквы, цифры, дефис и подчёркивание, до 256 символов.");
-            return;
-        }
-        if let Some(endpoint) = &settings.catalog_proxy
-            && !kadr_core::proxy::is_valid_endpoint(endpoint)
-        {
-            self.reject_settings(
-                "Укажите адрес прокси HTTP(S) или SOCKS5 без логина, пароля и пути.",
-            );
-            return;
-        }
-        if settings.validate().is_err() {
-            self.reject_settings("Проверьте лимиты, путь к кэшу и сетевые настройки.");
-            return;
-        }
-        if self.active.is_some()
-            && (settings.network != self.settings.network
-                || settings.cache_limit_bytes != self.settings.cache_limit_bytes
-                || settings.cache_directory != self.settings.cache_directory)
-        {
-            let message = "Остановите сессию перед изменением сети, пути или лимита кэша. Выбор плеера можно менять во время просмотра.";
-            self.send(Event::PreferencesRejected {
-                settings: super::Settings::from_storage(self.settings.clone()),
-                message: message.into(),
-            });
-            self.status(Level::Warning, message);
-            return;
-        }
-        if settings.network.torrents_enabled && engine_options(&settings).is_err() {
-            self.reject_settings(
-                "Лимит BitTorrent: paused, unlimited или 16 384…4 294 967 295 байт/с.",
-            );
-            return;
-        }
-        let catalog = match catalog_client(&settings) {
-            Ok(client) => Arc::new(client),
-            Err(_) => {
-                self.reject_settings("Не удалось настроить каталог; прежние настройки оставлены.");
-                return;
-            }
-        };
-        let changed_root = settings.cache_directory != self.settings.cache_directory;
-        let replacement = if changed_root {
-            match open_cache(&self.paths, &settings) {
-                Ok(cache) => Some(Arc::new(cache)),
-                Err(error) => {
-                    self.reject_settings(&format!("Новый каталог кэша недоступен: {error}"));
-                    return;
-                }
-            }
-        } else {
-            if let Err(error) = self.cache.set_limit(settings.cache_limit_bytes) {
-                self.reject_settings(&error.to_string());
-                return;
-            }
-            None
-        };
-        if changed_root && let Err(error) = self.cache.clear_inactive() {
-            self.reject_settings(&format!(
-                "Не удалось освободить прежний временный кэш: {error}"
-            ));
-            return;
-        }
-        if self.storage.save_settings(&settings).is_err() {
-            let _ = self.cache.set_limit(self.settings.cache_limit_bytes);
-            self.reject_settings("Не удалось сохранить настройки; прежние значения оставлены.");
-            return;
-        }
-        if let Some(cache) = replacement {
-            self.cache = cache;
-        }
-        let proxy_changed = settings.catalog_proxy != self.settings.catalog_proxy;
-        let tracker_disabled = (!settings.catalog_enabled && self.settings.catalog_enabled)
-            || (!settings.network.torrents_enabled && self.settings.network.torrents_enabled);
-        if tracker_disabled || proxy_changed {
-            // A fresh account must never reuse a client or cookie jar on the old route.
-            self.tracker_search.cancel();
-            self.tracker = tracker::Account::new(settings.catalog_proxy.clone());
-        }
-        if tracker_disabled || proxy_changed {
-            self.discovery.cancel_movie_prefetch();
-        }
-        if proxy_changed && self.discovery.active() {
-            self.reset_tracker_prompt();
-            self.discovery.clear();
-            self.publish_source_offers();
-        }
-        self.settings = settings;
-        self.catalog = catalog;
-        self.send(Event::PreferencesSaved(super::Settings::from_storage(
-            self.settings.clone(),
-        )));
-        if !self.settings.catalog_enabled {
-            self.discovery.clear();
-            self.send(Event::BrowseState(AsyncState::Error(
-                "Каталог отключён в Настройках. Ручные источники и локальная библиотека доступны."
-                    .into(),
-            )));
-            self.send(Event::SearchState(AsyncState::Error(
-                "Каталог отключён в Настройках. Ручные источники и локальная библиотека доступны."
-                    .into(),
-            )));
-            self.send(Event::SourcesState(AsyncState::Ready(Vec::new())));
-        }
-        if tracker_disabled {
-            self.tracker_search.cancel();
-            let was_preparing = self.pending_tracker.is_some();
-            self.reset_tracker_prompt();
-            if self.settings.catalog_enabled && (was_preparing || self.discovery.active()) {
-                self.discovery.clear();
-                self.source_error(
-                    Level::Warning,
-                    "Поиск RuTracker выключен вместе с BitTorrent.",
-                );
-            }
-        }
-        if let Ok(usage) = self.cache.usage() {
-            self.send(Event::CacheUsage(super::CacheUsage::from_cache(usage)));
-        }
-        self.publish_selection();
-    }
-
-    fn reject_settings(&self, message: &str) {
-        self.send(Event::PreferencesRejected {
-            settings: super::Settings::from_storage(self.settings.clone()),
-            message: message.into(),
-        });
-        self.status(Level::Error, message);
-    }
-
     fn torrent_options(&self) -> io::Result<kadr_torrent::engine::EngineOptions> {
         let mut options = match &self.network_override {
             Some(options) => options.clone(),
-            None => engine_options(&self.settings)?,
+            None => engine_options(&self.settings.network)?,
         };
         options.network_enabled = self.settings.network.torrents_enabled;
         Ok(options)
     }
-}
-
-fn cache_root(paths: &AppPaths, settings: &Settings) -> PathBuf {
-    settings
-        .cache_directory
-        .as_deref()
-        .unwrap_or_else(|| paths.cache_dir())
-        .join("torrents-v1")
 }
 
 fn managed_cache_ancestor(parent: &Path) -> bool {
@@ -2394,10 +2323,6 @@ fn parse_library_target(row: &str) -> Option<PlaybackTarget> {
         media_id: MediaId::new(id).ok()?,
         episode,
     })
-}
-
-fn open_cache(paths: &AppPaths, settings: &Settings) -> Result<CacheManager, kadr_cache::Error> {
-    CacheManager::open(cache_root(paths, settings), settings.cache_limit_bytes)
 }
 
 fn media_record(media: &Media) -> Option<MediaRecord> {

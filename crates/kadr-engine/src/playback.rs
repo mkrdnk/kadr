@@ -3,7 +3,7 @@ use std::{io, path::PathBuf, sync::Arc, time::Duration};
 use kadr_cache::{CacheLease, CacheManager};
 use kadr_core::source::ManualSource;
 use kadr_media::{ByteSource, LocalFile, RemoteSource, Server, ServerOptions};
-use kadr_storage::{RateLimit, Settings};
+use kadr_storage::{NetworkLimits, RateLimit};
 use kadr_torrent::engine::{EngineOptions, PlaybackTorrent, PreparedTorrent};
 use tokio_util::sync::CancellationToken;
 
@@ -59,7 +59,6 @@ pub(crate) fn validate_preferences(preferences: &crate::PlaybackPreferences) -> 
 /// corresponding options. Legacy free-text stored labels are not CLI input.
 pub(crate) fn player_preferences(
     preferences: &crate::PlaybackPreferences,
-    stored: &crate::SourcePreferences,
 ) -> io::Result<kadr_media::players::PlayerPlaybackOptions> {
     validate_preferences(preferences)?;
     Ok(kadr_media::players::PlayerPlaybackOptions {
@@ -67,12 +66,11 @@ pub(crate) fn player_preferences(
         audio_language: preferences
             .preferred_language
             .as_deref()
-            .or(stored.preferred_language.as_deref())
             .and_then(preferred_audio_language),
     })
 }
 
-pub(super) fn engine_options(settings: &Settings) -> io::Result<EngineOptions> {
+pub(super) fn engine_options(network: &NetworkLimits) -> io::Result<EngineOptions> {
     fn rate(limit: RateLimit) -> io::Result<kadr_torrent::engine::RateLimit> {
         Ok(match limit {
             RateLimit::Paused => kadr_torrent::engine::RateLimit::Paused,
@@ -90,12 +88,12 @@ pub(super) fn engine_options(settings: &Settings) -> io::Result<EngineOptions> {
         })
     }
     Ok(EngineOptions {
-        network_enabled: settings.network.torrents_enabled,
+        network_enabled: network.torrents_enabled,
         discovery_enabled: true,
         initial_peers: Vec::new(),
-        download_limit: rate(settings.network.download)?,
-        upload_limit: rate(settings.network.upload)?,
-        peer_limit: usize::from(settings.network.max_connections),
+        download_limit: rate(network.download)?,
+        upload_limit: rate(network.upload)?,
+        peer_limit: usize::from(network.max_connections),
     })
 }
 
@@ -291,32 +289,34 @@ mod tests {
 
     #[test]
     fn direct_player_preferences_use_only_validated_language_and_subtitle_capabilities() {
-        let stored = crate::SourcePreferences {
+        let stored = kadr_storage::UserSettings {
             preferred_language: Some("RU".into()),
+            preferred_resolution: Some(720),
+            subtitles: crate::SubtitlePreference::Off,
             ..Default::default()
         };
-        let inherited =
-            player_preferences(&crate::PlaybackPreferences::default(), &stored).unwrap();
+        let inherited = crate::PlaybackOverrides::default().resolve(&stored);
+        assert_eq!(inherited.preferred_resolution.as_deref(), Some("720p"));
+        let inherited = player_preferences(&inherited).unwrap();
         assert_eq!(inherited.audio_language.as_deref(), Some("ru"));
-        assert!(!inherited.subtitles_off);
-        let explicit = player_preferences(
-            &crate::PlaybackPreferences {
-                preferred_resolution: Some("1080p".into()),
-                preferred_language: Some("EN-us".into()),
-                subtitles_off: true,
-            },
-            &stored,
-        )
-        .unwrap();
-        assert_eq!(explicit.audio_language.as_deref(), Some("en"));
-        assert!(explicit.subtitles_off);
-        // Storage historically accepts labels; those labels are not CLI options.
-        let stored = crate::SourcePreferences {
-            preferred_language: Some("Russian --script=unsafe".into()),
-            ..Default::default()
+        assert!(inherited.subtitles_off);
+        let overrides = crate::PlaybackOverrides {
+            preferred_resolution: Some(Some("1080p".into())),
+            preferred_language: Some(Some("EN-us".into())),
+            subtitles: Some(crate::SubtitlePreference::PlayerDefault),
         };
+        let explicit = player_preferences(&overrides.resolve(&stored)).unwrap();
+        assert_eq!(explicit.audio_language.as_deref(), Some("en"));
+        assert!(!explicit.subtitles_off);
+        let automatic = crate::PlaybackOverrides {
+            preferred_resolution: Some(None),
+            preferred_language: Some(None),
+            subtitles: None,
+        };
+        let automatic = automatic.resolve(&stored);
+        assert!(automatic.preferred_resolution.is_none());
         assert!(
-            player_preferences(&crate::PlaybackPreferences::default(), &stored)
+            player_preferences(&automatic)
                 .unwrap()
                 .audio_language
                 .is_none()
