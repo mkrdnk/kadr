@@ -184,12 +184,16 @@ impl SettingsWindow {
             }
             Setting::Disk => {
                 let stats = &self.model.cache_stats;
+                let limit = match (stats.limit_bytes, stats.used_bytes) {
+                    (None, Some(_)) => "Авто".into(),
+                    (limit, _) => disk_value(limit),
+                };
                 row = row.child(
                     button_bar()
                         .gap(px(16.))
-                        .child(disk_stat("Занято кэшем", stats.used_bytes))
-                        .child(disk_stat("Лимит кэша", stats.limit_bytes))
-                        .child(disk_stat("Свободно на диске", stats.free_bytes)),
+                        .child(disk_stat("Занято кэшем", disk_value(stats.used_bytes)))
+                        .child(disk_stat("Лимит кэша", limit))
+                        .child(disk_stat("Свободно на диске", disk_value(stats.free_bytes))),
                 );
             }
             Setting::ClearCache => {
@@ -687,11 +691,11 @@ fn status(status: Option<&SettingsStatus>, applied: &'static str) -> Option<Div>
     Some(div().text_size(px(12.)).text_color(rgb(color)).child(label))
 }
 
-fn disk_stat(label: &'static str, value: Option<u64>) -> Div {
+fn disk_stat(label: &'static str, value: String) -> Div {
     column()
         .gap_1()
         .child(body(label))
-        .child(div().child(disk_value(value)))
+        .child(div().child(value))
 }
 
 fn toggle(
