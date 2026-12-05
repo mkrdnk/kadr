@@ -169,6 +169,29 @@ fn initial_failure_is_not_silently_retried_on_back() {
 }
 
 #[test]
+fn unavailable_catalog_retries_the_selected_filters_and_recovers() {
+    let mut state = CatalogState::default();
+    state.dispatch(MOVIES, CatalogAction::Genre(Some("drama".into())));
+    let filtered = state
+        .dispatch(MOVIES, CatalogAction::Year(Some(2024)))
+        .unwrap();
+    assert!(state.apply_failure(&filtered, "Каталог недоступен."));
+    let retry = state.dispatch(MOVIES, CatalogAction::Retry).unwrap();
+    assert_eq!(retry.query, filtered.query);
+    assert_eq!(retry.page, 1);
+    assert_ne!(retry.id, filtered.id);
+    assert!(state.apply_page(
+        &retry,
+        CatalogPage {
+            items: vec![card("recovered", MOVIES)],
+            next_page: None,
+        },
+    ));
+    assert!(state.contains("recovered"));
+    assert!(state.dispatch(MOVIES, CatalogAction::Retry).is_none());
+}
+
+#[test]
 fn kinds_and_back_keep_independent_query_cards_and_scroll() {
     let mut state = CatalogState::default();
     loaded(&mut state);

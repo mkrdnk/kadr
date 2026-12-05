@@ -2,14 +2,13 @@
 
 use kadr_engine::{
     CacheUsage, FileChoice, LibraryItem, PlayerPreference, RateLimit, Settings, SourceCandidate,
-    SourcePreferences, TorznabConfig, TransferStatus,
+    TransferStatus,
     catalog::{Media, MediaKind},
     source::SourceKind,
 };
 use kadr_ui::{
     EpisodeRow, LibraryRow, MediaCard, PlayerChoice, PreferencesDraft, RateLimit as UiRateLimit,
-    SourceKind as UiSourceKind, SourcePreferencesDraft, SourceRow, TorrentFileRow, TorznabDraft,
-    TransferView,
+    SourceKind as UiSourceKind, SourceRow, TorrentFileRow, TorrentTransferView, TransferView,
 };
 
 pub(super) fn catalog_kind(kind: kadr_ui::MediaKind) -> MediaKind {
@@ -119,6 +118,7 @@ pub(super) fn preferences_draft(settings: &Settings) -> PreferencesDraft {
         torrents_enabled: settings.network.torrents_enabled,
         catalog_enabled: settings.catalog_enabled,
         catalog_proxy: settings.catalog_proxy.clone(),
+        trakt_client_id: settings.trakt_client_id.clone(),
         cache_directory: settings
             .cache_directory
             .as_ref()
@@ -141,6 +141,7 @@ pub(super) fn settings_from_draft(
     settings.network.max_connections = peers;
     settings.network.torrents_enabled = draft.torrents_enabled;
     settings.catalog_enabled = draft.catalog_enabled;
+    settings.trakt_client_id = draft.trakt_client_id.clone();
     settings.catalog_proxy = draft
         .catalog_proxy
         .as_deref()
@@ -233,62 +234,6 @@ pub(super) fn media_card(media: Media) -> MediaCard {
     }
 }
 
-pub(super) fn source_preferences_draft(settings: &SourcePreferences) -> SourcePreferencesDraft {
-    SourcePreferencesDraft {
-        rutracker_enabled: settings.rutracker_enabled,
-        commons_enabled: settings.commons_enabled,
-        popcorn_enabled: settings.popcorn_enabled,
-        auto_discover: settings.auto_discover,
-        torznab: settings
-            .torznab
-            .iter()
-            .map(|endpoint| TorznabDraft {
-                name: endpoint.name.clone(),
-                base_url: endpoint.base_url.clone(),
-                api_key_env: endpoint.api_key_env.clone(),
-                enabled: endpoint.enabled,
-            })
-            .collect(),
-        preferred_resolution: settings.preferred_resolution.clone(),
-        preferred_language: settings.preferred_language.clone(),
-    }
-}
-
-pub(super) fn source_preferences(
-    draft: &SourcePreferencesDraft,
-) -> Result<SourcePreferences, &'static str> {
-    fn optional(value: &Option<String>) -> Option<String> {
-        value
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-    }
-    let torznab = draft
-        .torznab
-        .iter()
-        .map(|endpoint| TorznabConfig {
-            name: endpoint.name.trim().to_owned(),
-            base_url: endpoint.base_url.trim().to_owned(),
-            api_key_env: optional(&endpoint.api_key_env),
-            enabled: endpoint.enabled,
-        })
-        .collect();
-    let preferences = SourcePreferences {
-        rutracker_enabled: draft.rutracker_enabled,
-        commons_enabled: draft.commons_enabled,
-        popcorn_enabled: draft.popcorn_enabled,
-        auto_discover: draft.auto_discover,
-        torznab,
-        preferred_resolution: optional(&draft.preferred_resolution),
-        preferred_language: optional(&draft.preferred_language),
-    };
-    preferences.validate().map_err(
-        |_| "Проверьте названия, адреса и имена переменных KADR_TORZNAB_… в настройках источников.",
-    )?;
-    Ok(preferences)
-}
-
 pub(super) fn source_row(source: SourceCandidate) -> SourceRow {
     SourceRow {
         index: source.index,
@@ -325,9 +270,13 @@ pub(super) fn torrent_file(file: FileChoice) -> TorrentFileRow {
 pub(super) fn transfer_view(transfer: TransferStatus) -> TransferView {
     TransferView {
         stage: transfer.stage,
-        download_bps: transfer.download_bps,
-        upload_bps: transfer.upload_bps,
-        peers: transfer.peers,
+        viewing: transfer.viewing,
+        torrent: transfer.torrent.map(|torrent| TorrentTransferView {
+            indexed_seeds: torrent.indexed_seeds,
+            download_bps: torrent.download_bps,
+            upload_bps: torrent.upload_bps,
+            peers: torrent.peers,
+        }),
         done: transfer.done,
         total: transfer.total,
         buffered: transfer.buffered,
@@ -367,6 +316,27 @@ pub(super) fn library_row(item: LibraryItem) -> LibraryRow {
     }
 }
 
+pub(super) fn resume_row(item: kadr_engine::ResumeItem) -> Option<kadr_ui::ResumeRow> {
+    let action = match item.action {
+        kadr_engine::ResumeAction::Continue {
+            position_seconds,
+            duration_seconds,
+        } => kadr_ui::ResumeAction::Continue {
+            position: seconds(position_seconds)?,
+            duration: duration_seconds.and_then(|duration| seconds(duration.ceil())),
+        },
+        kadr_engine::ResumeAction::NextEpisode => kadr_ui::ResumeAction::NextEpisode,
+    };
+    Some(kadr_ui::ResumeRow {
+        id: item.id,
+        media_id: item.media_id,
+        title: item.title,
+        poster_url: item.poster_url,
+        episode: item.episode.map(|episode| (episode.season, episode.number)),
+        action,
+    })
+}
+
 pub(super) fn cache_usage(usage: &CacheUsage) -> String {
     format!(
         "Временный кэш: {} байт; зарезервировано: {} байт; лимит: {} байт. Активных записей: {}.",
@@ -392,148 +362,6 @@ pub(super) fn suggested_filename(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn commons_preference_round_trips_both_states_without_changing_other_providers() {
-        assert!(SourcePreferencesDraft::default().commons_enabled);
-        for commons_enabled in [true, false] {
-            for rutracker_enabled in [true, false] {
-                let preferences = SourcePreferences {
-                    commons_enabled,
-                    rutracker_enabled,
-                    popcorn_enabled: false,
-                    auto_discover: !commons_enabled,
-                    torznab: vec![TorznabConfig {
-                        name: "Local".into(),
-                        base_url: "http://localhost:9696/api".into(),
-                        api_key_env: Some("KADR_TORZNAB_LOCAL".into()),
-                        enabled: false,
-                    }],
-                    preferred_resolution: Some("1080p".into()),
-                    preferred_language: Some("ru".into()),
-                };
-                let draft = source_preferences_draft(&preferences);
-                assert_eq!(draft.commons_enabled, commons_enabled);
-                assert_eq!(draft.rutracker_enabled, rutracker_enabled);
-                assert_eq!(source_preferences(&draft).unwrap(), preferences);
-            }
-        }
-    }
-
-    #[test]
-    fn popcorn_preference_round_trips_both_states_independently() {
-        assert!(!SourcePreferencesDraft::default().popcorn_enabled);
-        for popcorn_enabled in [false, true] {
-            for other_providers_enabled in [false, true] {
-                let preferences = SourcePreferences {
-                    popcorn_enabled,
-                    commons_enabled: other_providers_enabled,
-                    rutracker_enabled: other_providers_enabled,
-                    auto_discover: false,
-                    torznab: vec![TorznabConfig {
-                        name: "Local".into(),
-                        base_url: "http://localhost:9696/api".into(),
-                        api_key_env: None,
-                        enabled: other_providers_enabled,
-                    }],
-                    preferred_resolution: Some("1080p".into()),
-                    preferred_language: Some("ru".into()),
-                };
-                let mut draft = source_preferences_draft(&preferences);
-                assert_eq!(draft.popcorn_enabled, popcorn_enabled);
-                assert_eq!(source_preferences(&draft).unwrap(), preferences);
-                draft.popcorn_enabled = !popcorn_enabled;
-                assert_eq!(
-                    source_preferences(&draft).unwrap(),
-                    SourcePreferences {
-                        popcorn_enabled: !popcorn_enabled,
-                        ..preferences
-                    }
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn source_preferences_preserve_multiple_endpoints_and_independent_rutracker_toggle() {
-        let draft = SourcePreferencesDraft {
-            rutracker_enabled: false,
-            commons_enabled: true,
-            popcorn_enabled: true,
-            auto_discover: true,
-            torznab: vec![
-                TorznabDraft {
-                    name: " Public ".into(),
-                    base_url: " https://public.example/torznab ".into(),
-                    api_key_env: None,
-                    enabled: true,
-                },
-                TorznabDraft {
-                    name: "Private".into(),
-                    base_url: "http://localhost:9696/api/v1/indexer".into(),
-                    api_key_env: Some(" KADR_TORZNAB_PRIVATE ".into()),
-                    enabled: false,
-                },
-            ],
-            preferred_resolution: Some(" 1080p ".into()),
-            preferred_language: Some(" ru ".into()),
-        };
-        let preferences = source_preferences(&draft).unwrap();
-        assert!(!preferences.rutracker_enabled);
-        assert!(preferences.commons_enabled);
-        assert!(preferences.popcorn_enabled);
-        assert!(preferences.auto_discover);
-        assert_eq!(preferences.torznab.len(), 2);
-        assert!(preferences.torznab[0].enabled);
-        assert_eq!(preferences.torznab[0].name, "Public");
-        assert_eq!(
-            preferences.torznab[0].base_url,
-            "https://public.example/torznab"
-        );
-        assert!(preferences.torznab[0].api_key_env.is_none());
-        assert!(!preferences.torznab[1].enabled);
-        assert_eq!(
-            preferences.torznab[1].api_key_env.as_deref(),
-            Some("KADR_TORZNAB_PRIVATE")
-        );
-        let confirmed = source_preferences_draft(&preferences);
-        assert_eq!(confirmed.preferred_resolution.as_deref(), Some("1080p"));
-        assert_eq!(confirmed.preferred_language.as_deref(), Some("ru"));
-        assert_eq!(confirmed.torznab[1].name, "Private");
-    }
-
-    #[test]
-    fn source_preferences_accept_only_optional_prefixed_environment_names() {
-        let mut draft = SourcePreferencesDraft {
-            rutracker_enabled: true,
-            commons_enabled: false,
-            popcorn_enabled: false,
-            auto_discover: false,
-            torznab: vec![TorznabDraft {
-                name: "Endpoint".into(),
-                base_url: "http://localhost:9696".into(),
-                api_key_env: None,
-                enabled: true,
-            }],
-            preferred_resolution: Some(" ".into()),
-            preferred_language: None,
-        };
-        for name in ["", " ", "KADR_TORZNAB_LOCAL", "KADR_TORZNAB_123"] {
-            draft.torznab[0].api_key_env = Some(name.into());
-            let preferences = source_preferences(&draft).unwrap();
-            assert!(preferences.preferred_resolution.is_none());
-        }
-        for name in [
-            "API_KEY",
-            "key-value",
-            "KADR_TORZNAB_",
-            "KADR_TORZNAB_KEY=value",
-            "KADR_TORZNAB_A B",
-        ] {
-            draft.torznab[0].api_key_env = Some(name.into());
-            assert!(source_preferences(&draft).is_err());
-        }
-    }
 
     #[test]
     fn preferences_round_trip_without_interpreting_paused_as_unlimited() {
@@ -865,16 +693,23 @@ mod tests {
         assert_eq!(seconds(61.9), Some(61));
         let transfer = transfer_view(TransferStatus {
             stage: "Получение метаданных".into(),
-            download_bps: None,
-            upload_bps: None,
-            peers: None,
+            viewing: true,
+            torrent: Some(kadr_engine::TorrentTransferStatus {
+                indexed_seeds: Some(23),
+                download_bps: None,
+                upload_bps: None,
+                peers: None,
+            }),
             done: None,
             total: None,
             buffered: None,
             saving: String::new(),
         });
-        assert_eq!(transfer.download_bps, None);
-        assert_eq!(transfer.peers, None);
+        assert_eq!(transfer.remaining(), None);
+        let torrent = transfer.torrent.unwrap();
+        assert_eq!(torrent.indexed_seeds, Some(23));
+        assert_eq!(torrent.download_bps, None);
+        assert_eq!(torrent.peers, None);
         assert_eq!(transfer.total, None);
     }
 

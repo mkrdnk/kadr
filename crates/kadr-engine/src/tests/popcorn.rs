@@ -157,10 +157,10 @@ fn enabled_popcorn_reaches_only_the_configured_proxy_and_reports_failure() {
     let mut settings = settings(true, true);
     settings.catalog_proxy = Some(format!("http://{}", listener.local_addr().unwrap()));
     let mut app = start(&paths, &settings, &preferences(true), movie());
-    app.command(Command::FindSources);
+    app.command(Command::FindPopcornSources { refresh: false });
     let deadline = Instant::now() + WAIT;
     let mut hosts = Vec::new();
-    for _ in 0..6 {
+    for _ in 0..4 {
         let mut socket = loop {
             match accept_http(&listener) {
                 Ok((socket, _)) => break socket,
@@ -211,9 +211,7 @@ fn enabled_popcorn_reaches_only_the_configured_proxy_and_reports_failure() {
             "fusme.link:443",
             "jfper.link:443",
             "uxert.link:443",
-            "yrkde.link:443",
-            "yts.gg:443",
-            "yts.lt:443"
+            "yrkde.link:443"
         ]
     );
     let Event::SourceDiscovery {
@@ -230,11 +228,7 @@ fn enabled_popcorn_reaches_only_the_configured_proxy_and_reports_failure() {
     };
     assert!(rows.is_empty());
     assert_eq!(succeeded, 0);
-    assert_eq!(
-        failures.len(),
-        2,
-        "both independent index failures must reach the client"
-    );
+    assert_eq!(failures.len(), 1, "only Popcorn is searched by the desktop");
     app.finish();
     assert!(
         matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
@@ -250,7 +244,7 @@ fn live_engine_bbb_metadata_only() {
     let paths = paths(root.path());
     let mut app = start(&paths, &settings(true, true), &preferences(true), movie());
     eprintln!("Popcorn live acceptance: fixture {TITLE} (2008), IMDb {IMDB}; API discovery");
-    app.command(Command::FindSources);
+    app.command(Command::FindPopcornSources { refresh: false });
     let Event::SourceDiscovery {
         rows,
         succeeded,
@@ -270,8 +264,8 @@ fn live_engine_bbb_metadata_only() {
     );
     assert_eq!(
         succeeded + failures.len(),
-        2,
-        "Popcorn and YTS must both finish"
+        1,
+        "only Popcorn is searched by the desktop"
     );
     let row = rows
         .iter()

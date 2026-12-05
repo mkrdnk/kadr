@@ -1,6 +1,9 @@
 use gpui::{FontWeight, MouseButton, rgba};
 
 use super::*;
+use crate::screens::{bytes, metric, rate_metric};
+
+pub(super) const SESSION_CLEARANCE: f32 = 88.;
 
 impl KadrView {
     pub(super) fn run_search(&mut self, open_result: bool, cx: &mut Context<Self>) {
@@ -33,23 +36,28 @@ impl KadrView {
         cx.notify();
     }
 
-    pub(super) fn overlay(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Option<Div> {
-        if self.model.preparing {
-            return Some(self.modal_layer(None, self.preparation_dialog(width, height, cx), cx));
-        }
+    pub(super) fn overlay(
+        &self,
+        width: f32,
+        height: f32,
+        clearance: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let height = (height - clearance).max(0.);
         self.modal_from?;
         let dialog = match self.model.section {
             Section::Search => self.search_dialog(width, height, cx),
             Section::Sources => self.sources_dialog(width, height, cx),
             _ => return None,
         };
-        Some(self.modal_layer(Some(Command::CloseOverlay), dialog, cx))
+        Some(self.modal_layer(clearance, dialog, cx))
     }
 
-    fn modal_layer(&self, close: Option<Command>, dialog: Div, cx: &mut Context<Self>) -> Div {
+    fn modal_layer(&self, clearance: f32, dialog: Div, cx: &mut Context<Self>) -> Div {
         div()
             .absolute()
             .inset_0()
+            .bottom(px(clearance))
             .flex()
             .items_center()
             .justify_center()
@@ -62,11 +70,9 @@ impl KadrView {
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            if let Some(close) = &close {
-                                this.run_command(close, cx);
-                            }
+                            this.run_command(&Command::CloseOverlay, cx);
                         }),
                     ),
             )
@@ -102,8 +108,6 @@ impl KadrView {
             .gap(px(11.))
             .h(px(56.))
             .px(px(16.))
-            .border_b_1()
-            .border_color(rgb(BORDER))
             .child(icon("search", 20., MUTED))
             .child(div().flex_1().min_w_0().child(inputs.search.clone()))
             .child(
@@ -125,7 +129,7 @@ impl KadrView {
                     .px(px(9.))
                     .py(px(12.))
                     .text_size(px(10.))
-                    .text_color(rgb(DIM))
+                    .text_color(rgb(MUTED))
                     .child(message),
             )
             .when(
@@ -147,15 +151,19 @@ impl KadrView {
                 let selected = index == self.search_cursor;
                 let event = UiEvent::OpenMedia(media.id.clone());
                 let enabled = self.accepts(&event);
-                self.poster_action(("search-result", index), Command::Emit(event), enabled, cx)
+                self.action(("search-result", index), Command::Emit(event), enabled, cx)
                     .flex()
                     .items_center()
                     .gap(px(11.))
                     .h(px(58.))
                     .px(px(9.))
                     .rounded(px(5.))
-                    .hover(|row| row.bg(rgb(HOVER)))
-                    .when(selected, |row| row.bg(rgb(HOVER)))
+                    .when(enabled, |row| {
+                        row.hover(|style| {
+                            style.bg(rgb(if selected { SELECTED_HOVER } else { HOVER }))
+                        })
+                    })
+                    .when(selected, |row| row.bg(rgb(SELECTED)))
                     .child(self.poster_image(media.poster_url.as_deref(), media.kind, 31.))
                     .child(
                         div()
@@ -198,110 +206,92 @@ impl KadrView {
             .min_h(px(35.))
             .px(px(14.))
             .py(px(7.))
-            .border_t_1()
-            .border_color(rgb(BORDER))
+            .bg(rgb(PANEL))
             .child(hint("↑ ↓", "Выбрать"))
             .child(hint("↵", "Найти / открыть"))
             .child(hint("Esc", "Закрыть"));
         modal::surface(width, height, 640., 480., header, content, footer)
     }
 
-    fn preparation_dialog(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
-        let media = self.model.media.as_ref();
+    pub(super) fn session_bar(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let transfer = self.model.transfer.as_ref();
-        let percent = transfer
-            .and_then(|transfer| transfer.done.zip(transfer.total))
-            .filter(|(_, total)| *total > 0)
-            .map(|(done, total)| (done.min(total) as f32 / total as f32).clamp(0., 1.));
-        let speed = transfer
-            .and_then(|transfer| transfer.download_bps)
-            .map(|bytes| format!("{:.1} МБ/с", bytes as f64 / 1_000_000.));
-        let header = div()
-            .px(px(20.))
-            .py(px(15.))
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            .child(eyebrow("ПОДГОТОВКА ПОТОКА"));
-        let content = div()
-            .id("preparation-body")
-            .overflow_y_scroll()
-            .p(px(20.))
+        let stage = if self.model.session_stopping {
+            "Останавливаем сеанс…"
+        } else {
+            transfer.map_or("Подготовка видео…", |transfer| {
+                transfer.stage.as_str()
+            })
+        };
+        let title = self.model.media.as_ref().map(|media| media.title.as_str());
+        let label = match (title, self.model.selected_episode) {
+            (Some(title), Some((season, number))) => {
+                format!("{stage} · S{season:02}E{number:02} · {title}")
+            }
+            (Some(title), None) => format!("{stage} · {title}"),
+            _ => stage.to_owned(),
+        };
+        div()
+            .absolute()
+            .right(px(12.))
+            .bottom(px(10.))
+            .w(px((width - 24.).clamp(0., 500.)))
+            .h(px(72.))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .rounded(px(7.))
+            .bg(rgb(ELEVATED))
+            .shadow_md()
+            .occlude()
             .child(
-                div()
-                    .flex()
-                    .gap(px(20.))
-                    .when_some(media, |content, media| {
-                        content.child(self.poster_image(
-                            media.poster_url.as_deref(),
-                            media.kind,
-                            82.,
-                        ))
-                    })
+                column()
+                    .min_w_0()
+                    .flex_1()
+                    .gap(px(3.))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_size(px(19.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(
-                                        media
-                                            .map_or(
-                                                "Запуск воспроизведения",
-                                                |media| media.title.as_str(),
-                                            )
-                                            .to_owned(),
-                                    ),
-                            )
-                            .child(body(self.model.default_player.label()))
-                            .when_some(percent, |content, value| {
-                                content.child(
-                                    div()
-                                        .w_full()
-                                        .h(px(4.))
-                                        .mt(px(6.))
-                                        .rounded_full()
-                                        .overflow_hidden()
-                                        .bg(rgb(BORDER))
-                                        .child(
-                                            div().h_full().w(gpui::relative(value)).bg(rgb(ACCENT)),
-                                        ),
-                                )
-                            })
-                            .child(body(transfer.map_or(
-                                "Открываем внешний плеер…",
-                                |transfer| transfer.stage.as_str(),
-                            )))
-                            .when_some(speed, |content, speed| {
-                                content.child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(ACCENT))
-                                        .child(speed),
-                                )
-                            }),
-                    ),
-            );
-        let footer = div()
-            .flex()
-            .justify_end()
-            .p(px(14.))
-            .border_t_1()
-            .border_color(rgb(BORDER))
-            .child(self.button(
-                "cancel-preparation",
-                "Отменить",
-                Command::Emit(UiEvent::Stop),
-                false,
-                true,
-                cx,
-            ));
-        modal::surface(width, height, 470., 320., header, content, footer)
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label),
+                    )
+                    .when_some(transfer.and_then(session_metrics), |content, metrics| {
+                        content.child(
+                            div()
+                                .grid()
+                                .grid_cols(2)
+                                .gap_x(px(12.))
+                                .text_size(px(11.))
+                                .text_color(rgb(MUTED))
+                                .children(metrics.into_iter().map(|text| div().child(text))),
+                        )
+                    }),
+            )
+            .child(
+                self.button(
+                    "stop-session",
+                    "Стоп",
+                    Command::Emit(UiEvent::Stop),
+                    false,
+                    self.model.accepts(&UiEvent::Stop),
+                    cx,
+                )
+                .flex_shrink_0()
+                .bg(rgb(PANEL))
+                .h(px(32.)),
+            )
     }
+}
+
+fn session_metrics(transfer: &TransferView) -> Option<[String; 4]> {
+    let torrent = transfer.torrent.as_ref()?;
+    let remaining = transfer.remaining().map_or_else(|| "—".into(), bytes);
+    Some([
+        format!("Сиды по индексу: {}", metric(torrent.indexed_seeds)),
+        format!("Подключённые пиры: {}", metric(torrent.peers)),
+        format!("Загрузка: {}", rate_metric(torrent.download_bps)),
+        format!("Осталось в файле: {remaining}"),
+    ])
 }
 
 fn keycap(label: &'static str) -> Div {
@@ -326,4 +316,45 @@ fn hint(key: &'static str, label: &'static str) -> Div {
         .text_color(rgb(DIM))
         .child(keycap(key))
         .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_metrics_distinguish_indexed_seeds_live_peers_and_selected_file_bytes() {
+        let mut transfer = TransferView {
+            done: Some(1_024),
+            total: Some(3_072),
+            ..TransferView::default()
+        };
+        assert_eq!(session_metrics(&transfer), None);
+
+        transfer.torrent = Some(TorrentTransferView {
+            indexed_seeds: None,
+            peers: Some(0),
+            download_bps: Some(512),
+            ..TorrentTransferView::default()
+        });
+        assert_eq!(
+            session_metrics(&transfer).unwrap(),
+            [
+                "Сиды по индексу: —",
+                "Подключённые пиры: 0",
+                "Загрузка: 512 Б/с",
+                "Осталось в файле: 2.0 КиБ",
+            ]
+        );
+        transfer.done = transfer.total;
+        assert_eq!(
+            session_metrics(&transfer).unwrap()[3],
+            "Осталось в файле: 0 Б"
+        );
+        transfer.done = None;
+        assert_eq!(
+            session_metrics(&transfer).unwrap()[3],
+            "Осталось в файле: —"
+        );
+    }
 }

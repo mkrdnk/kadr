@@ -17,7 +17,6 @@ mod model;
 mod navigation;
 mod screens;
 mod source_dialog;
-mod source_preferences;
 
 pub use catalog_page::{CatalogGenre, CatalogPage, CatalogRequest, CatalogSort};
 pub use detail::{DetailRating, EpisodeProgress, PlaybackProgress};
@@ -26,7 +25,7 @@ pub use model::*;
 
 use gpui::{
     Context, Div, ElementId, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ScrollHandle,
-    Stateful, Window, div, prelude::*, px, rgb,
+    Stateful, Window, div, prelude::*, px, rgb, rgba,
 };
 use icons::icon;
 use model::ShellModel;
@@ -36,6 +35,8 @@ const SIDEBAR: u32 = 0x19191c;
 const PANEL: u32 = 0x202023;
 const ELEVATED: u32 = 0x28282c;
 const HOVER: u32 = 0x303034;
+const SELECTED: u32 = 0x343d24;
+const SELECTED_HOVER: u32 = 0x424e2d;
 const BORDER: u32 = 0x343438;
 const TEXT: u32 = 0xf4f4f4;
 const MUTED: u32 = 0xa1a1aa;
@@ -43,9 +44,6 @@ const DIM: u32 = 0x71717a;
 const ACCENT: u32 = 0xd5fa72;
 const WARNING: u32 = 0xf0cb87;
 const ERROR: u32 = 0xf2a6a6;
-
-const CATALOG_ONBOARDING: &str = "В настроенной релизной сборке каталог Trakt работает без аккаунта, пользовательского токена \
-     и собственного сервера. Вход через OAuth и личные секреты не нужны.";
 
 /// Reusable root view. Playback URIs remain controller-owned; configured
 /// provider URLs are transient preferences input.
@@ -62,9 +60,11 @@ pub struct KadrView {
     applied_catalog_enabled: bool,
     detail_open: bool,
     detail_from: Section,
+    detail_from_search: bool,
     modal_from: Option<Section>,
     modal_focus: modal::ModalFocus,
     source_dialog: source_dialog::SourceDialogState,
+    playback_error: Option<String>,
     sidebar_collapsed: bool,
     catalogs: catalog_page::CatalogState,
     detail: detail::DetailState,
@@ -73,19 +73,14 @@ pub struct KadrView {
     search_last: String,
     search_cursor: usize,
     search_scroll: ScrollHandle,
+    resume_scroll: ScrollHandle,
+    resume_focus: std::collections::HashMap<String, (FocusHandle, FocusHandle)>,
+    resume_focused: Option<usize>,
+    resume_undo_focus: Option<FocusHandle>,
+    focus_resume_undo: bool,
     source_quality: SourceQuality,
     source_order_seeds: bool,
-    rutracker_login: Option<RuTrackerLogin>,
-    rutracker_focus: Option<FocusHandle>,
-    focus_login: bool,
-    source_preferences: source_preferences::SourcePreferencesEditor,
-    source_preferences_status: String,
     navigation_revision: u64,
-}
-
-struct RuTrackerLogin {
-    message: Option<String>,
-    pending: bool,
 }
 
 impl EventEmitter<UiEvent> for KadrView {}
@@ -96,6 +91,7 @@ enum Command {
     Emit(UiEvent),
     Search,
     OpenSearch,
+    HomeSearch,
     OpenSource,
     ToggleSidebar,
     CloseOverlay,
@@ -103,6 +99,7 @@ enum Command {
     SourceDialog(source_dialog::SourceDialogCommand),
     SelectDetailSeason(u16),
     ToggleDetailSeasons,
+    TogglePlaybackOptions,
     SetDetailResolution(Option<String>),
     SetDetailLanguage(Option<String>),
     SetDetailSubtitlesOff(bool),
@@ -115,17 +112,8 @@ enum Command {
     ToggleTorrents,
     ToggleCatalog,
     FilterLibrary(screens::LibraryFilter),
+    ScrollResume(i8),
     BackToResults,
-    SignInRuTracker,
-    DismissRuTracker,
-    SaveSourcePreferences,
-    ToggleCommons,
-    ToggleAutoDiscover,
-    ToggleRuTracker,
-    TogglePopcorn,
-    AddTorznab,
-    RemoveTorznab(usize),
-    ToggleTorznab(usize),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -276,8 +264,13 @@ impl KadrView {
     }
 
     pub fn set_source_preview(&mut self, source: Option<SourcePreview>, cx: &mut Context<Self>) {
-        self.clear_rutracker_login(cx);
+        self.playback_error = None;
         self.model.source = source;
+        cx.notify();
+    }
+
+    pub fn set_playback_error(&mut self, message: String, cx: &mut Context<Self>) {
+        self.playback_error = Some(message);
         cx.notify();
     }
 
@@ -291,10 +284,60 @@ impl KadrView {
     /// Keeps duplicate Play and source replacement disabled until stopped.
     pub fn set_playback_active(&mut self, active: bool, cx: &mut Context<Self>) {
         self.model.playback_active = active;
+        if !active {
+            self.model.session_stopping = false;
+        }
         cx.notify();
     }
 
+    pub fn begin_session_preparation(
+        &mut self,
+        message: &str,
+        release: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let torrent = if let Some(index) = release {
+            self.model
+                .sources
+                .iter()
+                .find(|row| row.index == index && row.kind.is_torrent())
+                .map(|row| TorrentTransferView {
+                    indexed_seeds: row.seeds,
+                    ..TorrentTransferView::default()
+                })
+        } else {
+            self.model
+                .source
+                .as_ref()
+                .filter(|source| source.kind.is_torrent())
+                .map(|_| TorrentTransferView::default())
+        };
+        self.set_transfer(
+            Some(TransferView {
+                stage: message.into(),
+                viewing: true,
+                torrent,
+                ..TransferView::default()
+            }),
+            cx,
+        );
+        self.set_preparing(true, cx);
+        self.close_source_after_launch(cx);
+    }
+
+    pub fn set_session_stopping(&mut self, cx: &mut Context<Self>) {
+        self.model.session_stopping = true;
+        cx.notify();
+    }
+
+    pub fn is_session_stopping(&self) -> bool {
+        self.model.session_stopping
+    }
+
     pub fn set_preparing(&mut self, preparing: bool, cx: &mut Context<Self>) {
+        if preparing {
+            self.playback_error = None;
+        }
         self.model.preparing = preparing;
         cx.notify();
     }
@@ -372,7 +415,6 @@ impl KadrView {
     fn change_section(&mut self, section: Section, cx: &mut Context<Self>) {
         // Also invalidate completed discovery: queued provider events may still arrive.
         if let Some(event) = self.source_exit_event(section) {
-            self.clear_rutracker_login(cx);
             self.model.movie_watch_pending = false;
             // Invalidate the controller's selected offer and any in-flight login.
             cx.emit(event);
@@ -389,7 +431,7 @@ impl KadrView {
     }
 
     fn source_exit_event(&self, next: Section) -> Option<UiEvent> {
-        if next == self.model.section {
+        if next == self.model.section || self.model.preparing || self.model.playback_active {
             None
         } else if self.model.movie_watch_pending
             || (next != Section::Sources && self.source_work_active())
@@ -410,7 +452,6 @@ impl KadrView {
                 .source_discovery
                 .as_ref()
                 .is_some_and(|value| value.pending > 0)
-            || self.rutracker_login.is_some()
             || (!self.model.discovering()
                 && matches!(
                     self.model.states[Section::Sources.index()],
@@ -419,9 +460,11 @@ impl KadrView {
     }
 
     fn cancel_detail_sources(&mut self, cx: &mut Context<Self>) {
+        if self.model.preparing || self.model.playback_active {
+            return;
+        }
         if self.source_work_active() || self.model.discovering() {
             self.model.movie_watch_pending = false;
-            self.clear_rutracker_login(cx);
             cx.emit(UiEvent::Cancel(Section::Sources));
         } else if self.detail_open {
             cx.emit(UiEvent::CancelMoviePrefetch);
@@ -455,12 +498,11 @@ impl KadrView {
         cx.notify();
     }
 
-    pub fn close_source_after_launch(&mut self, cx: &mut Context<Self>) {
+    fn close_source_after_launch(&mut self, cx: &mut Context<Self>) {
         if self.model.section == Section::Sources
             && let Some(section) = self.modal_from.take()
         {
             self.record_section_change(section);
-            self.clear_rutracker_login(cx);
             cx.notify();
         }
     }
@@ -502,7 +544,6 @@ impl KadrView {
         let changed = self.model.media.as_ref().map(|media| &media.id)
             != media.as_ref().map(|media| &media.id);
         if changed {
-            self.clear_rutracker_login(cx);
             self.detail_open = media.is_some() && self.page() == self.detail_from;
             self.model.selected_episode = None;
             self.detail = detail::DetailState::default();
@@ -639,77 +680,13 @@ impl KadrView {
     /// Unlike preparation, this keeps manual source actions and arrived rows usable.
     pub fn begin_source_discovery(&mut self, cx: &mut Context<Self>) {
         self.source_dialog.reset();
+        self.model.status = UiStatus::info("Поиск раздач…");
         self.model.source_discovery = None;
         self.model.source_discovery_starting = true;
         cx.notify();
     }
 
-    pub fn set_source_preferences(
-        &mut self,
-        draft: SourcePreferencesDraft,
-        cx: &mut Context<Self>,
-    ) {
-        self.source_preferences = source_preferences::SourcePreferencesEditor::new(draft, cx);
-        cx.notify();
-    }
-
-    pub fn set_source_preferences_status(
-        &mut self,
-        message: impl Into<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.source_preferences_status = message.into();
-        cx.notify();
-    }
-
-    /// Show the inline Sources account prompt only after the controller needs login.
-    /// Messages must be safe for display, never raw authentication errors or secrets.
-    /// `None, false` dismisses it. The controller owns vault access and cancellation.
-    /// Leaving Sources emits `Cancel(Sources)`; ignore stale login responses then.
-    /// Replacing media, source preview or files also clears the prompt.
-    /// Streaming discovery rows do not interrupt an account prompt.
-    pub fn set_rutracker_login(
-        &mut self,
-        message: Option<String>,
-        pending: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self.model.section != Section::Sources || (message.is_none() && !pending) {
-            self.clear_rutracker_login(cx);
-        } else {
-            self.focus_login |= self
-                .rutracker_login
-                .as_ref()
-                .is_none_or(|login| login.pending != pending);
-            if pending {
-                self.clear_rutracker_password(cx);
-            }
-            self.rutracker_login = Some(RuTrackerLogin { message, pending });
-        }
-        cx.notify();
-    }
-
-    fn clear_rutracker_password(&mut self, cx: &mut Context<Self>) {
-        if let Some(inputs) = &self.inputs {
-            inputs.rutracker_password.update(cx, |input, cx| {
-                input.set_value(String::new(), cx);
-            });
-        }
-    }
-
-    fn clear_rutracker_login(&mut self, cx: &mut Context<Self>) {
-        self.rutracker_login = None;
-        self.focus_login = false;
-        self.clear_rutracker_password(cx);
-        if let Some(inputs) = &self.inputs {
-            inputs.rutracker_username.update(cx, |input, cx| {
-                input.set_value(String::new(), cx);
-            });
-        }
-    }
-
     pub fn set_torrent_files(&mut self, rows: Vec<TorrentFileRow>, cx: &mut Context<Self>) {
-        self.clear_rutracker_login(cx);
         self.model.files = rows;
         self.model.selected_file = None;
         cx.notify();
@@ -718,6 +695,53 @@ impl KadrView {
     pub fn set_library(&mut self, rows: Vec<LibraryRow>, cx: &mut Context<Self>) {
         self.model.library = rows;
         self.refresh_detail_progress();
+        cx.notify();
+    }
+
+    pub fn set_resume_items(&mut self, rows: Vec<ResumeRow>, cx: &mut Context<Self>) {
+        let mut focus = std::mem::take(&mut self.resume_focus);
+        for row in &rows {
+            let handles = focus.remove(&row.media_id).unwrap_or_else(|| {
+                (
+                    cx.focus_handle().tab_stop(true),
+                    cx.focus_handle().tab_stop(true),
+                )
+            });
+            self.resume_focus.insert(row.media_id.clone(), handles);
+        }
+        if self
+            .model
+            .resume_undo
+            .as_ref()
+            .is_some_and(|(id, _)| rows.iter().any(|row| row.media_id == *id))
+        {
+            self.model.resume_undo = None;
+        }
+        self.model.resume = rows;
+        cx.notify();
+    }
+
+    pub fn set_resume_hidden(&mut self, media_id: String, hidden: bool, cx: &mut Context<Self>) {
+        if hidden {
+            if let Some(row) = self
+                .model
+                .resume
+                .iter()
+                .find(|row| row.media_id == media_id)
+            {
+                self.model.resume_undo = Some((media_id, row.title.clone()));
+                self.resume_undo_focus
+                    .get_or_insert_with(|| cx.focus_handle().tab_stop(true));
+                self.focus_resume_undo = true;
+            }
+        } else if self
+            .model
+            .resume_undo
+            .as_ref()
+            .is_some_and(|(id, _)| *id == media_id)
+        {
+            self.model.resume_undo = None;
+        }
         cx.notify();
     }
 
@@ -730,12 +754,18 @@ impl KadrView {
         if let Some(inputs) = &self.inputs {
             inputs.set_preferences(&preferences, cx);
         }
-        if !preferences.catalog_enabled {
+        if !preferences.catalog_enabled
+            || preferences.trakt_client_id != self.model.preferences.trakt_client_id
+        {
             self.catalogs.reset();
             self.model.movies.clear();
             self.model.shows.clear();
             self.model.results.clear();
-            self.model.browse_state = SectionState::Unavailable("Сетевой каталог отключён.".into());
+            self.model.browse_state = if preferences.catalog_enabled {
+                SectionState::Empty("Каталог ещё не загружен.".into())
+            } else {
+                SectionState::Unavailable("Сетевой каталог отключён.".into())
+            };
         } else if !self.applied_catalog_enabled {
             self.model.browse_state = SectionState::Empty("Каталог ещё не загружен.".into());
         }
@@ -754,6 +784,16 @@ impl KadrView {
 
     fn run_command(&mut self, command: &Command, cx: &mut Context<Self>) {
         match command {
+            Command::HomeSearch => {
+                self.run_command(&Command::OpenSearch, cx);
+                if self
+                    .inputs
+                    .as_ref()
+                    .is_some_and(|inputs| !inputs.search.read(cx).value().trim().is_empty())
+                {
+                    self.run_search(false, cx);
+                }
+            }
             Command::Navigate(Section::Search) | Command::OpenSearch => {
                 self.show_overlay(Section::Search, cx);
                 self.search_focus = true;
@@ -777,9 +817,6 @@ impl KadrView {
             Command::ToggleSidebar => {
                 cx.emit(UiEvent::SetSidebarCollapsed(!self.sidebar_collapsed))
             }
-            Command::CloseOverlay if self.model.preparing => {
-                self.run_command(&Command::Emit(UiEvent::Stop), cx);
-            }
             Command::CloseOverlay => {
                 self.record_navigation();
                 self.dismiss_overlay(cx);
@@ -801,6 +838,10 @@ impl KadrView {
                 }),
                 cx,
             ),
+            Command::TogglePlaybackOptions => {
+                self.detail.options_open = !self.detail.options_open;
+                cx.notify();
+            }
             Command::SetDetailResolution(value) => {
                 self.detail.preferred_resolution = value.clone();
                 cx.notify();
@@ -849,41 +890,29 @@ impl KadrView {
                 cx.notify();
             }
             Command::Emit(event) if self.accepts(event) => {
-                if matches!(
-                    event,
-                    UiEvent::ChooseSource(_)
-                        | UiEvent::WatchSource(_)
-                        | UiEvent::ChooseTorrentFile(_)
-                        | UiEvent::WatchMovie
-                        | UiEvent::WatchDetail { .. }
-                        | UiEvent::FindSources
-                        | UiEvent::SelectEpisode { .. }
-                        | UiEvent::UnlinkMedia
-                        | UiEvent::ForgetRuTracker
-                        | UiEvent::Cancel(Section::Sources)
-                        | UiEvent::Retry(Section::Sources)
-                ) && self.rutracker_login.is_some()
-                {
-                    self.clear_rutracker_login(cx);
-                    cx.notify();
-                }
                 match event {
                     UiEvent::WatchMovie | UiEvent::WatchDetail { .. } | UiEvent::FindSources => {
                         self.model.movie_watch_pending = !matches!(event, UiEvent::FindSources);
-                        self.source_quality = SourceQuality::All;
-                        self.source_order_seeds = false;
+                        if self.model.sources.is_empty() {
+                            self.source_quality = SourceQuality::All;
+                            self.source_order_seeds = false;
+                        }
                         cx.notify();
                     }
                     UiEvent::Cancel(Section::Sources) => {
                         self.model.movie_watch_pending = false;
                         cx.notify();
                     }
-                    UiEvent::OpenMedia(_) | UiEvent::OpenLibrary(_) => {
+                    UiEvent::OpenMedia(_)
+                    | UiEvent::OpenLibrary(_)
+                    | UiEvent::ResumeLibrary(_)
+                    | UiEvent::OpenNextEpisode(_) => {
                         // Opening another card can keep the same section.
                         if self.model.section != Section::Sources || self.detail_open {
                             self.cancel_detail_sources(cx);
                         }
                         self.record_navigation();
+                        self.detail_from_search = self.model.section == Section::Search;
                         self.detail_from = self.page();
                         self.modal_from = None;
                         self.detail_open = false;
@@ -926,41 +955,6 @@ impl KadrView {
             Command::Emit(_) => {}
             Command::Search => self.run_search(false, cx),
             Command::SavePreferences => self.submit_preferences(cx),
-            Command::SaveSourcePreferences => {
-                match self.source_preferences.draft(cx) {
-                    Ok(draft) => cx.emit(UiEvent::SaveSourcePreferences(draft)),
-                    Err(message) => self.source_preferences_status = message.into(),
-                }
-                cx.notify();
-            }
-            Command::ToggleCommons => {
-                self.source_preferences.toggle_commons();
-                cx.notify();
-            }
-            Command::ToggleAutoDiscover => {
-                self.source_preferences.toggle_auto_discover();
-                cx.notify();
-            }
-            Command::ToggleRuTracker => {
-                self.source_preferences.toggle_rutracker();
-                cx.notify();
-            }
-            Command::TogglePopcorn => {
-                self.source_preferences.toggle_popcorn();
-                cx.notify();
-            }
-            Command::AddTorznab => {
-                self.source_preferences.add(cx);
-                cx.notify();
-            }
-            Command::RemoveTorznab(id) => {
-                self.source_preferences.remove(*id);
-                cx.notify();
-            }
-            Command::ToggleTorznab(id) => {
-                self.source_preferences.toggle(*id);
-                cx.notify();
-            }
             Command::AssignEpisode => self.submit_episode(cx),
             Command::ToggleTorrents => {
                 self.model.preferences.torrents_enabled = !self.model.preferences.torrents_enabled;
@@ -974,19 +968,23 @@ impl KadrView {
                 self.library_filter = *filter;
                 cx.notify();
             }
+            Command::ScrollResume(direction) => {
+                let mut offset = self.resume_scroll.offset();
+                let width = self.resume_scroll.bounds().size.width;
+                let step = (width - px(100.)).max(px(100.));
+                offset.x = (offset.x - step * f32::from(*direction))
+                    .clamp(-self.resume_scroll.max_offset().width, px(0.));
+                self.resume_scroll.set_offset(offset);
+                cx.notify();
+            }
             Command::BackToResults => {
                 self.cancel_detail_sources(cx);
                 self.record_navigation();
                 self.detail_open = false;
-                cx.notify();
-            }
-            Command::SignInRuTracker => self.submit_rutracker_login(cx),
-            Command::DismissRuTracker => {
-                if self.rutracker_login.is_some() {
-                    self.clear_rutracker_login(cx);
-                    cx.emit(UiEvent::Cancel(Section::Sources));
-                    cx.notify();
+                if self.detail_from_search {
+                    self.run_command(&Command::OpenSearch, cx);
                 }
+                cx.notify();
             }
         }
     }
@@ -996,7 +994,56 @@ impl KadrView {
         id: impl Into<ElementId>,
         label: impl Into<String>,
         command: Command,
+        primary: bool,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.labeled_action(id, label, command, enabled, cx)
+            .bg(rgb(if primary { ACCENT } else { ELEVATED }))
+            .text_color(rgb(if primary { BACKGROUND } else { TEXT }))
+            .when(enabled, |button| {
+                button.hover(|style| style.bg(rgb(if primary { 0xe0ff8d } else { HOVER })))
+            })
+            .when(primary && enabled, |button| {
+                button.focus(|style| {
+                    style
+                        .border_color(rgb(BACKGROUND))
+                        .shadow(vec![gpui::BoxShadow {
+                            color: rgb(ACCENT).into(),
+                            offset: gpui::point(px(0.), px(0.)),
+                            blur_radius: px(1.),
+                            spread_radius: px(2.),
+                        }])
+                })
+            })
+    }
+
+    fn choice(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<String>,
+        command: Command,
         selected: bool,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.labeled_action(id, label, command, enabled, cx)
+            .when(selected, |button| button.bg(rgb(SELECTED)))
+            .text_color(rgb(if selected { ACCENT } else { MUTED }))
+            .when(enabled, |button| {
+                button.hover(|style| {
+                    style
+                        .bg(rgb(if selected { SELECTED_HOVER } else { HOVER }))
+                        .text_color(rgb(if selected { ACCENT } else { TEXT }))
+                })
+            })
+    }
+
+    fn labeled_action(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<String>,
+        command: Command,
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -1006,17 +1053,9 @@ impl KadrView {
             .justify_center()
             .h(px(38.))
             .px(px(16.))
-            .rounded(px(5.))
-            .border_1()
-            .border_color(rgb(if selected { ACCENT } else { BORDER }))
-            .bg(rgb(if selected { ACCENT } else { ELEVATED }))
             .text_size(px(13.))
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(rgb(if selected { BACKGROUND } else { TEXT }))
             .child(label.into())
-            .when(enabled, |button| {
-                button.hover(|style| style.bg(rgb(if selected { 0xe0ff8d } else { HOVER })))
-            })
     }
 
     fn action(
@@ -1029,14 +1068,21 @@ impl KadrView {
         let keyboard_command = command.clone();
         div()
             .id(id)
+            .rounded(px(5.))
+            .border_1()
+            .border_color(rgba(0))
             .when(!enabled, |button| button.opacity(0.45))
             .when(enabled, |button| {
                 button
                     .tab_index(0)
                     .cursor_pointer()
                     .focus(|style| style.border_color(rgb(ACCENT)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.run_command(&command, cx);
+                    .on_click(cx.listener(move |this, event, _, cx| {
+                        // GPUI also synthesizes a click on Enter/Space key-up.
+                        // Handle those keys below so they take priority over shell shortcuts.
+                        if matches!(event, gpui::ClickEvent::Mouse(_)) {
+                            this.run_command(&command, cx);
+                        }
                     }))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                         if matches!(event.keystroke.key.as_str(), "enter" | "space")
@@ -1056,7 +1102,8 @@ impl KadrView {
             SectionState::Loading(_) => ACCENT,
             _ => MUTED,
         };
-        panel()
+        tonal_panel()
+            .items_start()
             .child(
                 div()
                     .text_lg()
@@ -1135,13 +1182,15 @@ impl KadrView {
 
     fn settings(&self, cx: &mut Context<Self>) -> Div {
         column()
+            .gap_8()
+            .max_w(px(760.))
             .child(
-                panel()
-                    .child(eyebrow("ВОСПРОИЗВЕДЕНИЕ"))
-                    .child(div().text_lg().child("Плеер по умолчанию"))
+                column()
+                    .gap_3()
+                    .child(section_heading("Плеер по умолчанию"))
                     .child(div().flex().flex_wrap().gap_2().children(
                         PlayerChoice::ALL.into_iter().map(|player| {
-                            self.button(
+                            self.choice(
                                 player.id(),
                                 player.label(),
                                 Command::Emit(UiEvent::SetDefaultPlayer(player)),
@@ -1155,43 +1204,24 @@ impl KadrView {
                         "Выбор не означает, что плеер установлен. Доступность проверяется \
                          приложением при запуске; kadr не устанавливает плееры.",
                     ))
-                    .child(body(self.model.preferences_status.clone())),
-            )
-            .when(
-                self.model.default_player == PlayerChoice::Browser,
-                |content| content.child(browser_warning()),
+                    .when(!self.model.preferences_status.is_empty(), |content| {
+                        content.child(body(self.model.preferences_status.clone()))
+                    })
+                    .when(
+                        self.model.default_player == PlayerChoice::Browser,
+                        |content| content.child(browser_warning()),
+                    ),
             )
             .child(self.preference_fields(cx))
-            .child(self.source_preference_fields(cx))
-            .child(
-                panel()
-                    .child(eyebrow("АККАУНТ RUTRACKER"))
-                    .child(body(
-                        "Вход запрашивается в «Источниках», только если для выбранного предложения \
-                         не удалось получить magnet. По умолчанию данные запоминаются в системном \
-                         хранилище секретов. Если оно недоступно, вход действует только в текущей \
-                         сессии; в конфигурацию пароль не записывается.",
-                    ))
-                    .child(self.button(
-                        "forget-rutracker",
-                        "Забыть аккаунт RuTracker",
-                        Command::Emit(UiEvent::ForgetRuTracker),
-                        false,
-                        true,
-                        cx,
-                    )),
-            )
             .when(
                 self.show_state(Section::Settings, self.preferences_loaded),
                 |content| content.child(self.state_card(Section::Settings, cx)),
             )
             .child(
-                panel()
-                    .child(eyebrow("ЛОКАЛЬНО И БЕЗ СЕРВЕРА KADR"))
+                column()
+                    .gap_2()
                     .child(body(
-                        "Аудиодорожки и субтитры выбираются во внешнем плеере. \
-                         Встроенного видеоплеера, аккаунта kadr и облачной синхронизации нет. \
-                         Аккаунт RuTracker необязателен.",
+                        "Аудиодорожки и субтитры выбираются во внешнем плеере.",
                     ))
                     .child(body(
                         "Сворачивание не останавливает воспроизведение. \
@@ -1206,8 +1236,6 @@ impl Render for KadrView {
         if self.inputs.is_none() {
             input::init(cx);
             self.inputs = Some(screens::Inputs::new(&self.model.preferences, cx));
-            self.source_preferences.ensure_inputs(cx);
-            self.rutracker_focus = Some(cx.focus_handle());
         }
         // Establish the root keyboard focus once. Subsequent renders preserve
         // the user's focused control. This is GPUI state, not platform IO.
@@ -1217,7 +1245,7 @@ impl Render for KadrView {
             self.focus = Some(focus);
         }
         self.sync_source_dialog();
-        let modal_active = self.model.preparing || self.modal_from.is_some();
+        let modal_active = self.modal_from.is_some();
         self.modal_focus.update(modal_active, window, cx);
         if self.search_focus && self.model.section == Section::Search {
             if let Some(inputs) = &self.inputs {
@@ -1225,7 +1253,7 @@ impl Render for KadrView {
             }
             self.search_focus = false;
         } else if !modal_active
-            && self.model.section != Section::Search
+            && (self.detail_open || self.model.section != Section::Home)
             && self.inputs.as_ref().is_some_and(|inputs| {
                 inputs
                     .search
@@ -1236,39 +1264,34 @@ impl Render for KadrView {
         {
             window.focus(self.focus.as_ref().expect("focus initialized above"));
         }
-        if self.focus_login && self.model.section == Section::Sources {
-            if self
-                .rutracker_login
-                .as_ref()
-                .is_some_and(|login| login.pending)
-            {
-                window.focus(
-                    self.rutracker_focus
-                        .as_ref()
-                        .expect("login focus initialized"),
-                );
-            } else if let Some(inputs) = &self.inputs {
-                cx.focus_view(&inputs.rutracker_username, window);
-            }
-            self.focus_login = false;
-        }
-        // Restore shell navigation when the focused form (including its buttons)
-        // disappears. GPUI cannot route keys to a removed focus node.
-        if !modal_active
-            && (self.model.section != Section::Sources || self.rutracker_login.is_none())
-            && self
-                .rutracker_focus
-                .as_ref()
-                .is_some_and(|focus| focus.contains_focused(window, cx))
-        {
-            window.focus(self.focus.as_ref().expect("focus initialized above"));
-        }
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width);
         let collapsed = self.sidebar_collapsed || width < 600.;
         let content_width = (width - navigation::sidebar_width(width, collapsed)).max(1.);
         let section = self.page();
         let detail = self.detail_open && self.model.media.is_some();
+        if !modal_active && !detail {
+            if self.model.resume_undo.is_none()
+                && self
+                    .resume_undo_focus
+                    .as_ref()
+                    .is_some_and(|focus| focus.is_focused(window))
+            {
+                window.focus(self.focus.as_ref().expect("focus initialized above"));
+            }
+            if matches!(section, Section::Home | Section::Search | Section::Sources) {
+                self.reveal_resume_focus(window);
+            }
+            if (section == Section::Home
+                || section == Section::Library
+                    && self.library_filter == screens::LibraryFilter::Resume)
+                && std::mem::take(&mut self.focus_resume_undo)
+                && self.model.resume_undo.is_some()
+                && let Some(focus) = &self.resume_undo_focus
+            {
+                window.focus(focus);
+            }
+        }
         let listing = (!detail).then(|| catalog_kind(section)).flatten();
         let catalog_scroll = listing.map(|kind| self.catalogs.listing(kind).scroll().clone());
         let content = if detail {
@@ -1290,7 +1313,13 @@ impl Render for KadrView {
             StatusLevel::Error => ERROR,
         };
 
-        let overlay = self.overlay(width, f32::from(viewport.height), cx);
+        let session_visible = self.model.session_visible();
+        let clearance = if session_visible {
+            dialogs::SESSION_CLEARANCE
+        } else {
+            0.
+        };
+        let overlay = self.overlay(width, f32::from(viewport.height), clearance, cx);
         div()
             .id("kadr-shell")
             .track_focus(self.focus.as_ref().expect("focus initialized above"))
@@ -1298,7 +1327,7 @@ impl Render for KadrView {
             .tab_stop(false)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
-                if key == "tab" && (this.model.preparing || this.modal_from.is_some()) {
+                if key == "tab" && this.modal_from.is_some() {
                     this.modal_focus
                         .cycle(event.keystroke.modifiers.shift, window, cx);
                 } else if !this.model.preparing
@@ -1307,16 +1336,13 @@ impl Render for KadrView {
                     && !event.is_held
                 {
                     this.run_command(&Command::OpenSource, cx);
-                } else if !this.model.preparing
-                    && key == "k"
-                    && event.keystroke.modifiers.secondary()
-                {
+                } else if key == "k" && event.keystroke.modifiers.secondary() {
                     this.run_command(&Command::OpenSearch, cx);
-                } else if key == "escape" && this.model.preparing {
-                    this.run_command(&Command::Emit(UiEvent::Stop), cx);
                 } else if key == "escape" && this.modal_from.is_some() {
                     this.run_command(&Command::CloseOverlay, cx);
-                } else if this.model.section == Section::Search && !this.model.preparing {
+                } else if key == "escape" && this.model.preparing {
+                    this.run_command(&Command::Emit(UiEvent::Stop), cx);
+                } else if this.model.section == Section::Search {
                     match key {
                         "up" | "down" => this.move_search_cursor(key == "down", cx),
                         "enter" if !event.is_held => this.run_search(true, cx),
@@ -1391,9 +1417,16 @@ impl Render for KadrView {
                                     )
                                 },
                             ),
-                    ),
+                    )
+                    .when(session_visible, |layout| layout.pb(px(clearance))),
             )
+            .when(session_visible, |root| {
+                root.child(div().absolute().inset_0().bg(gpui::rgba(0x08080a18)))
+            })
             .when_some(overlay, |root, layer| root.child(layer))
+            .when(session_visible, |root| {
+                root.child(self.session_bar(width, cx))
+            })
     }
 }
 
@@ -1413,30 +1446,38 @@ fn utility_page(section: Section, content: Div) -> Div {
         .px(px(30.))
         .pt(px(28.))
         .pb(px(48.))
-        .child(
-            div().child(eyebrow("KADR")).child(
-                div()
-                    .mt(px(3.))
-                    .text_size(px(27.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(section.title()),
-            ),
-        )
+        .child(page_title(section.title()))
         .child(content)
+}
+
+fn page_title(text: &'static str) -> Div {
+    div()
+        .text_size(px(27.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(text)
+}
+
+fn section_heading(text: &'static str) -> Div {
+    div()
+        .text_size(px(17.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(text)
 }
 
 fn column() -> Div {
     div().flex().flex_col().gap_4().w_full()
 }
 
-fn panel() -> Div {
+fn tonal_panel() -> Div {
     column()
         .p(px(16.))
         .gap(px(10.))
         .rounded(px(7.))
         .bg(rgb(PANEL))
-        .border_1()
-        .border_color(rgb(BORDER))
+}
+
+fn panel() -> Div {
+    tonal_panel().border_1().border_color(rgb(BORDER))
 }
 
 fn eyebrow(text: &'static str) -> Div {
@@ -1454,43 +1495,15 @@ fn body(text: impl Into<String>) -> Div {
         .child(text.into())
 }
 
-const COMMONS_DISCLOSURE: &str = "Встроенный Wikimedia Commons работает без аккаунта и API-ключа: только ограниченный набор \
-     проверенных фильмов Blender, не универсальный каталог видео. Для поиска нужно разрешение \
-     внешнего каталога, но BitTorrent не нужен.";
-
-const POPCORN_DISCLOSURE: &str = "Popcorn API / YTS выключен по умолчанию; прежнее согласие не переносится. \
-     При поиске источников передаётся IMDb ID: \
-     Popcorn (fusme.link, jfper.link, uxert.link, yrkde.link) — фильмы и нумерованные эпизоды, включая аниме с IMDb; \
-     YTS (yts.lt, yts.gg) — только фильмы. Нужную серию kadr выбирает локально из ответа по IMDb ID сериала. \
-     При открытии карточки или выборе эпизода запросы идут только с отдельно включённым автоматическим поиском. \
-     Фильмы могут запрашиваться в обеих группах независимо. \
-     В каждой группе резервные зеркала используются при временных сбоях, но не при 401/403/429. \
-     Только YTS: один переход на https://yts.pw с тем же путём и параметрами запроса; \
-     другие перенаправления запрещены. Нужны разрешения каталога и BitTorrent.";
-
-const MOVIE_PREFETCH_DISCLOSURE: &str = "При открытии карточки фильма kadr может заранее найти раздачи и magnet-ссылки RuTracker, \
-     если RuTracker включён, а внешний каталог и BitTorrent разрешены. \
-     Фоновый поиск не запрашивает пароль и не запускает скачивание видео или воспроизведение. \
-     Для остальных поставщиков нужен явный запрос или отдельно разрешённый поиск при открытии.";
-
-const SOURCE_DISCLOSURE: &str = "Trakt предоставляет только метаданные и ссылки на изображения, не видео. \
-     При сетевом поиске приложение обращается только к включённым поставщикам: \
-     Wikimedia Commons, RuTracker, настроенным Torznab API и Popcorn API. \
-     Отключение внешнего каталога отключает сетевой поиск источников. \
-     Отключение BitTorrent отключает поиск RuTracker, Torznab и Popcorn API, не Commons. \
-     Данные раздач RuTracker/Torznab/Popcorn API и права на их контент не проверены. \
-     Вход не включает BitTorrent: разрешение на обмен частями файлов задаётся отдельно в настройках.";
-
 fn source_disclosure() -> Div {
-    column()
-        .child(body(COMMONS_DISCLOSURE))
-        .child(body(SOURCE_DISCLOSURE))
-        .child(body(MOVIE_PREFETCH_DISCLOSURE))
+    body(
+        "Trakt предоставляет каталог. При поиске раздач kadr передаёт Popcorn идентификатор IMDb выбранного фильма или сериала.",
+    )
 }
 
 fn browser_warning() -> Div {
-    panel()
-        .border_color(rgb(0x79633f))
+    tonal_panel()
+        .bg(rgb(0x30271c))
         .child(
             div()
                 .text_sm()
@@ -1506,6 +1519,63 @@ fn browser_warning() -> Div {
 #[cfg(test)]
 mod shell_tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn preparing_session_releases_the_picker_and_keeps_navigation_and_stop_available() {
+        gpui::Application::headless().run(|cx| {
+            let view = cx.new(|_| KadrView::new());
+            let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let _subscription = cx.subscribe(&view, {
+                let events = events.clone();
+                move |_, event, _| events.borrow_mut().push(event.clone())
+            });
+            view.update(cx, |view, cx| {
+                view.show_source_overlay(cx);
+                view.set_sources(vec![source(7, Some("1080p"), Some(17))], cx);
+                view.set_playback_active(true, cx);
+                view.begin_session_preparation("Подготовка видео…", Some(7), cx);
+                view.set_section_state(
+                    Section::Sources,
+                    SectionState::Loading("Метаданные".into()),
+                    cx,
+                );
+                assert!(view.modal_from.is_none());
+                assert!(view.model.session_visible());
+                assert_eq!(
+                    view.model
+                        .transfer
+                        .as_ref()
+                        .unwrap()
+                        .torrent
+                        .as_ref()
+                        .unwrap()
+                        .indexed_seeds,
+                    Some(17)
+                );
+                view.show_section(Section::Movies, cx);
+                view.run_command(&Command::OpenSearch, cx);
+                view.set_section_state(Section::Search, SectionState::Loading("Поиск".into()), cx);
+                view.run_command(&Command::CloseOverlay, cx);
+                assert_eq!(view.page(), Section::Movies);
+                assert!(view.model.session_visible());
+                view.run_command(&Command::Emit(UiEvent::Stop), cx);
+                view.set_session_stopping(cx);
+                view.run_command(&Command::Emit(UiEvent::Stop), cx);
+
+                view.set_preparing(false, cx);
+                view.set_playback_active(false, cx);
+                assert!(!view.model.session_visible());
+                assert!(!view.model.accepts(&UiEvent::Stop));
+            });
+            assert_eq!(
+                events.borrow().as_slice(),
+                [UiEvent::Cancel(Section::Search), UiEvent::Stop]
+            );
+            cx.spawn(async |cx| cx.update(|cx| cx.quit()).unwrap())
+                .detach();
+        });
+    }
 
     #[test]
     fn cards_from_catalog_pages_can_open_without_home_shelves_or_search_results() {
@@ -1541,64 +1611,6 @@ mod shell_tests {
         view.catalogs.reset();
         assert!(!view.accepts(&open_movie));
         assert!(!view.accepts(&open_show));
-    }
-
-    #[test]
-    fn source_disclosure_distinguishes_commons_scope_and_consent_from_torrents() {
-        for text in [
-            "Wikimedia Commons",
-            "без аккаунта и API-ключа",
-            "ограниченный набор",
-            "проверенных фильмов Blender",
-            "не универсальный каталог видео",
-            "внешнего каталога",
-            "BitTorrent не нужен",
-        ] {
-            assert!(COMMONS_DISCLOSURE.contains(text), "{text}");
-        }
-        for text in [
-            "Trakt предоставляет только метаданные",
-            "только к включённым поставщикам",
-            "Отключение внешнего каталога отключает сетевой поиск источников",
-            "Wikimedia Commons, RuTracker, настроенным Torznab API и Popcorn API",
-            "Отключение BitTorrent отключает поиск RuTracker, Torznab и Popcorn API, не Commons",
-            "Данные раздач RuTracker/Torznab/Popcorn API и права на их контент не проверены",
-            "Вход не включает BitTorrent",
-        ] {
-            assert!(SOURCE_DISCLOSURE.contains(text), "{text}");
-        }
-        for text in [
-            "При открытии карточки фильма",
-            "RuTracker включён",
-            "внешний каталог и BitTorrent разрешены",
-            "не запрашивает пароль",
-            "не запускает скачивание видео или воспроизведение",
-            "Для остальных поставщиков нужен явный запрос или отдельно разрешённый поиск при открытии",
-        ] {
-            assert!(MOVIE_PREFETCH_DISCLOSURE.contains(text), "{text}");
-        }
-    }
-
-    #[test]
-    fn popcorn_disclosure_explains_opt_in_scope_privacy_and_permissions() {
-        for text in [
-            "выключен по умолчанию",
-            "прежнее согласие не переносится",
-            "При поиске источников передаётся IMDb ID",
-            "Popcorn (fusme.link, jfper.link, uxert.link, yrkde.link)",
-            "фильмы и нумерованные эпизоды, включая аниме с IMDb",
-            "YTS (yts.lt, yts.gg) — только фильмы",
-            "Нужную серию kadr выбирает локально",
-            "При открытии карточки или выборе эпизода запросы идут только с отдельно включённым автоматическим поиском",
-            "Фильмы могут запрашиваться в обеих группах независимо",
-            "В каждой группе резервные зеркала используются при временных сбоях, но не при 401/403/429",
-            "Только YTS: один переход на https://yts.pw с тем же путём и параметрами запроса",
-            "другие перенаправления запрещены",
-            "каталога и BitTorrent",
-        ] {
-            assert!(POPCORN_DISCLOSURE.contains(text), "{text}");
-        }
-        assert!(!POPCORN_DISCLOSURE.contains("Для сериалов запросов нет"));
     }
 
     fn source(index: usize, quality: Option<&str>, seeds: Option<u32>) -> SourceRow {
@@ -1885,7 +1897,7 @@ mod shell_tests {
     }
 
     #[test]
-    fn leaving_sources_cancels_pending_search_or_login_but_keeps_completed_lookup() {
+    fn leaving_sources_cancels_pending_search_but_keeps_completed_lookup() {
         let mut view = KadrView::new();
         view.model.section = Section::Sources;
         view.model.source_discovery = Some(SourceDiscovery {
@@ -1901,20 +1913,7 @@ mod shell_tests {
             SectionState::Unavailable("Disabled".into()),
         ] {
             view.model.states[Section::Sources.index()] = state;
-            for pending in [false, true] {
-                view.rutracker_login = Some(RuTrackerLogin {
-                    message: None,
-                    pending,
-                });
-                for next in Section::ALL {
-                    assert_eq!(
-                        view.source_exit_event(next),
-                        (next != Section::Sources).then_some(UiEvent::Cancel(Section::Sources))
-                    );
-                }
-                view.rutracker_login = None;
-                assert_eq!(view.source_exit_event(Section::Home), None);
-            }
+            assert_eq!(view.source_exit_event(Section::Home), None);
         }
         view.model.source_discovery.as_mut().unwrap().pending = 1;
         assert_eq!(

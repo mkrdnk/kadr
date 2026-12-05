@@ -22,7 +22,7 @@ use kadr_media::{
 };
 use kadr_storage::{
     AppPaths, EpisodeKey, MediaId, MediaRecord, PlaybackProgress, PlaybackTarget, PlayerPreference,
-    ProgressOrigin, SavedFile, Settings, SourceId, Storage, StoredSource,
+    ProgressOrigin, ResumeAction, SavedFile, Settings, SourceId, Storage, StoredSource,
 };
 use kadr_torrent::engine::{EngineState, PreparedTorrent};
 use sha2::{Digest, Sha256};
@@ -35,11 +35,18 @@ use tokio_util::sync::CancellationToken;
 use super::playback::{Stream, engine_options};
 use super::{
     AsyncState, BrowseCatalog, Command, Event, FileChoice, Level, PlaybackPreferences, Request,
-    TransferStatus, catalog,
+    TorrentTransferStatus, TransferStatus, catalog,
 };
 
 mod discovery;
 mod tracker;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LibraryOpen {
+    Restore,
+    Desktop,
+    NextEpisode,
+}
 
 #[derive(Clone)]
 enum Origin {
@@ -80,6 +87,7 @@ impl Origin {
 struct Selection {
     origin: Origin,
     file_id: Option<usize>,
+    indexed_seeds: Option<u32>,
     title: String,
     filename: String,
     target: Option<PlaybackTarget>,
@@ -152,6 +160,7 @@ impl Selection {
 
 struct Active {
     stream: Stream,
+    indexed_seeds: Option<u32>,
     player: Option<PlayerSession>,
     browser: bool,
     stop: CancellationToken,
@@ -207,6 +216,7 @@ struct Worker {
     episode: Option<Episode>,
     episode_explicit: bool,
     discovery: discovery::Discovery,
+    popcorn_only: bool,
     source_preferences: super::SourcePreferences,
     tracker: tracker::Account,
     tracker_search: CancellationToken,
@@ -304,6 +314,7 @@ pub(super) async fn run(
         episode: None,
         episode_explicit: false,
         discovery: discovery::Discovery::default(),
+        popcorn_only: false,
         source_preferences,
         tracker,
         tracker_search: shutdown.child_token(),
@@ -370,11 +381,12 @@ pub(super) async fn run(
 }
 
 fn catalog_client(settings: &Settings) -> Result<Client, kadr_catalog::Error> {
-    Client::new_with_proxy(
+    Client::with_settings(
         Options {
             enabled: settings.catalog_enabled,
         },
         settings.catalog_proxy.as_deref(),
+        settings.trakt_client_id.as_deref(),
     )
 }
 
@@ -394,6 +406,11 @@ impl Worker {
         self.status(level, message);
     }
 
+    fn playback_failed(&self, message: &str) {
+        self.send(Event::PlaybackFailed(message.into()));
+        self.status(Level::Error, message);
+    }
+
     fn idle(&self) -> bool {
         if self.active.is_some() {
             self.status(
@@ -409,6 +426,18 @@ impl Worker {
     async fn command(&mut self, request: Request) {
         let cancel = request.cancel;
         if cancel.is_cancelled() {
+            if self.active.is_none()
+                && matches!(
+                    request.command,
+                    Command::Play { .. }
+                        | Command::PlayWithPreferences { .. }
+                        | Command::WatchRelease(_)
+                        | Command::WatchRecommended { .. }
+                        | Command::WatchSource { .. }
+                )
+            {
+                self.send(Event::PlaybackActive(false));
+            }
             return;
         }
         match request.command {
@@ -470,6 +499,9 @@ impl Worker {
                     });
                 });
             }
+            Command::CancelSearch => {
+                self.send(Event::SearchState(AsyncState::Ready(Vec::new())));
+            }
             #[cfg(test)]
             Command::OpenFixtureMovie(media) => {
                 self.catalog_answer(CatalogResult {
@@ -504,7 +536,21 @@ impl Worker {
             }
             Command::PrefetchMovieSources(id) => self.prefetch_movie(&id, cancel),
             Command::CancelMoviePrefetch => self.discovery.cancel_movie_prefetch(),
+            Command::FindPopcornSources { refresh } => {
+                if self.idle() {
+                    self.reset_tracker_prompt();
+                    if !self.popcorn_only {
+                        self.discovery.clear();
+                    }
+                    self.popcorn_only = true;
+                    self.resolve_sources(cancel, refresh);
+                }
+            }
             Command::FindSources => {
+                if self.popcorn_only {
+                    self.discovery.clear();
+                    self.popcorn_only = false;
+                }
                 if self.idle() {
                     self.reset_tracker_prompt();
                     self.find_sources(cancel);
@@ -534,13 +580,17 @@ impl Worker {
                         Origin::Manual {
                             source,
                             prepared: None,
-                        } if source.http_url().is_none() => {
-                            Some((source.clone(), selection.file_id, selection.target.clone()))
-                        }
+                        } if source.http_url().is_none() => Some((
+                            source.clone(),
+                            selection.file_id,
+                            selection.target.clone(),
+                            selection.indexed_seeds,
+                        )),
                         _ => None,
                     });
-                if let Some((source, file_id, target)) = retry {
-                    self.select_source(source, file_id, target, cancel).await;
+                if let Some((source, file_id, target, indexed_seeds)) = retry {
+                    self.select_source(source, file_id, target, indexed_seeds, cancel)
+                        .await;
                 } else {
                     self.resolve_sources(cancel, true);
                 }
@@ -587,13 +637,13 @@ impl Worker {
                             episode: None,
                         });
                     }
-                    self.select_source(source, None, None, cancel).await;
+                    self.select_source(source, None, None, None, cancel).await;
                 }
             }
             Command::SelectSource(source) => {
                 if self.idle() {
                     self.reset_tracker_prompt();
-                    self.select_source(source, None, None, cancel).await;
+                    self.select_source(source, None, None, None, cancel).await;
                 }
             }
             Command::ChooseSource(index) => {
@@ -698,12 +748,36 @@ impl Worker {
             }
             Command::Stop => {
                 self.close_active("Сессия остановлена.").await;
+                self.send(Event::PlaybackStopped);
             }
             Command::SaveTo(path) => self.save_to(path, cancel).await,
             Command::SetFavorite { media_id, favorite } => self.favorite(media_id, favorite),
+            Command::SetResumeHidden { media_id, hidden } => {
+                self.set_resume_hidden(media_id, hidden)
+            }
+            Command::OpenNextEpisode(id) => {
+                if self.idle() {
+                    self.open_library(&id, cancel, LibraryOpen::NextEpisode)
+                        .await;
+                }
+            }
+            Command::OpenDesktopLibrary(id) => {
+                if self.idle() {
+                    self.open_library(&id, cancel, LibraryOpen::Desktop).await;
+                }
+            }
+            Command::PrepareLibraryPlayback(id) => {
+                if self.idle() {
+                    self.open_library(&id, cancel.clone(), LibraryOpen::Desktop)
+                        .await;
+                    self.send(Event::LibraryPreparationFinished(super::DiscoveryStamp(
+                        cancel,
+                    )));
+                }
+            }
             Command::OpenLibrary(id) => {
                 if self.idle() {
-                    self.open_library(&id, cancel).await;
+                    self.open_library(&id, cancel, LibraryOpen::Restore).await;
                 }
             }
             Command::UpdateSettings(mut settings) => {
@@ -861,6 +935,9 @@ impl Worker {
                         .ok()
                         .and_then(|id| self.storage.library_entry(&id).ok().flatten())
                         .is_some_and(|entry| entry.favorite);
+                    if let Some(record) = media_record(&media) {
+                        self.save_catalog_snapshot(&record, &media.episodes);
+                    }
                     self.media = Some(*media);
                     self.send(Event::MediaSelected {
                         media: self.media.clone().map(Box::new),
@@ -885,14 +962,8 @@ impl Worker {
                         return;
                     }
                     let record = media_record(&media);
-                    if record
-                        .as_ref()
-                        .is_some_and(|record| self.storage.upsert_media(record).is_err())
-                    {
-                        self.status(
-                            Level::Warning,
-                            "Карточка получена, но метаданные не удалось сохранить.",
-                        );
+                    if let Some(record) = &record {
+                        self.save_catalog_snapshot(record, &media.episodes);
                     }
                     let favorite = record
                         .and_then(|record| self.storage.library_entry(&record.id).ok().flatten())
@@ -934,6 +1005,7 @@ impl Worker {
         source: ManualSource,
         file_id: Option<usize>,
         target: Option<PlaybackTarget>,
+        indexed_seeds: Option<u32>,
         cancel: CancellationToken,
     ) {
         self.selection = Some(Selection {
@@ -942,6 +1014,7 @@ impl Worker {
                 prepared: None,
             },
             file_id,
+            indexed_seeds,
             target: target.clone(),
             title: "Метаданные не получены".into(),
             filename: "video.mp4".into(),
@@ -972,8 +1045,11 @@ impl Worker {
                         .and_then(|bytes| PreparedTorrent::from_bytes(bytes.into()).map_err(|_| io::Error::other("Некорректные метаданные .torrent."))),
                 },
                 SourceKind::Magnet => match self.torrent_options() {
-                    Ok(options) => PreparedTorrent::from_magnet(source.magnet_uri().expect("validated magnet"), options, cancel.clone()).await
-                        .map_err(|_| io::Error::other("Не удалось получить magnet-метаданные. Разрешите BitTorrent, проверьте пиры или откройте .torrent.")),
+                    Ok(options) => tokio::time::timeout(
+                        Duration::from_secs(45),
+                        PreparedTorrent::from_magnet(source.magnet_uri().expect("validated magnet"), options, cancel.clone()),
+                    ).await.map_err(|_| io::Error::other("Пиры не ответили за 45 секунд. Выберите другую раздачу."))
+                        .and_then(|result| result.map_err(|_| io::Error::other("Не удалось получить список файлов от пиров. Выберите другую раздачу."))),
                     Err(error) => Err(error),
                 },
                 SourceKind::Http => unreachable!(),
@@ -1016,6 +1092,7 @@ impl Worker {
         self.finish_selection(Selection {
             origin: Origin::Manual { source, prepared },
             file_id,
+            indexed_seeds,
             title,
             filename,
             target,
@@ -1242,7 +1319,7 @@ impl Worker {
     ) {
         if let Err(error) = super::playback::validate_preferences(&preferences) {
             self.send(Event::PlaybackActive(false));
-            self.status(Level::Error, &error.to_string());
+            self.playback_failed(&error.to_string());
             return;
         }
         if self.active.is_some() {
@@ -1258,20 +1335,18 @@ impl Worker {
             Ok(active) => self.active = Some(active),
             Err(error) => {
                 self.send(Event::PlaybackActive(false));
-                self.status(
-                    if cancel.is_cancelled() {
-                        Level::Info
-                    } else {
-                        Level::Error
-                    },
-                    &error.to_string(),
-                );
+                if !cancel.is_cancelled() {
+                    self.playback_failed(&error.to_string());
+                }
                 return;
             }
         }
-        if let Err(error) = self.launch_player(player, resume, &preferences).await {
+        self.status(Level::Info, "Открываем плеер…");
+        if let Err(error) = self.launch_player(player, resume, &preferences, true).await {
             self.close_active("").await;
-            self.status(Level::Error, &error.to_string());
+            if !cancel.is_cancelled() {
+                self.playback_failed(&error.to_string());
+            }
         } else {
             self.send(Event::PlaybackActive(true));
             self.publish_transfer();
@@ -1369,6 +1444,7 @@ impl Worker {
         }
         Ok(Active {
             stream,
+            indexed_seeds: selection.indexed_seeds,
             player: None,
             browser: false,
             stop: cancel,
@@ -1387,6 +1463,7 @@ impl Worker {
         preference: PlayerPreference,
         restore: bool,
         preferences: &PlaybackPreferences,
+        explicit_launch: bool,
     ) -> io::Result<()> {
         let active = self
             .active
@@ -1419,6 +1496,7 @@ impl Worker {
             };
             let mut options = PlayerOptions::for_player(kind);
             options.headless = self.headless;
+            options.sequential_http = active.stream.sequential_http;
             #[cfg(target_os = "macos")]
             {
                 let candidates = match kind {
@@ -1469,10 +1547,13 @@ impl Worker {
                 ProgressOrigin::Vlc
             };
         }
-        let history_failed = self
-            .storage
-            .record_opened_target(&active.target, &active.source_id, now())
-            .is_err();
+        let record_open = if explicit_launch {
+            Storage::record_opened_target
+        } else {
+            Storage::record_reopened_target
+        };
+        let history_failed =
+            record_open(&mut self.storage, &active.target, &active.source_id, now()).is_err();
         let warning = active.stream.proxy_warning;
         self.status(
             if history_failed || warning || preference != PlayerPreference::Mpv { Level::Warning } else { Level::Info },
@@ -1493,11 +1574,17 @@ impl Worker {
             active.browser = false;
         }
         if let Err(error) = self
-            .launch_player(preference, true, &PlaybackPreferences::default())
+            .launch_player(preference, true, &PlaybackPreferences::default(), false)
             .await
         {
-            self.status(Level::Error, &error.to_string());
-            // Keep the source/cache available for another explicit player choice.
+            let cancelled = self
+                .active
+                .as_ref()
+                .is_some_and(|active| active.stop.is_cancelled());
+            self.close_active("").await;
+            if !cancelled {
+                self.playback_failed(&error.to_string());
+            }
         }
         self.publish_transfer();
     }
@@ -1549,14 +1636,36 @@ impl Worker {
                         active.progress_failed = result.is_err();
                         active.progress_saved |= result.is_ok();
                         active.last_progress = Some(progress);
+                    } else if snapshot.completed {
+                        active.progress_failed = self
+                            .storage
+                            .record_resume_eof(&active.target, now())
+                            .is_err();
                     }
                     exited = snapshot.exit.map(|exit| exit.success());
                 }
                 Err(_) => exited = Some(false),
             }
         }
-        if let Some(success) = exited {
+        if active.stop.is_cancelled() {
+            return;
+        }
+        let torrent_failed = active.stream.torrent.as_ref().is_some_and(|torrent| {
+            matches!(
+                torrent.stats().state,
+                EngineState::Error | EngineState::Stopped
+            )
+        });
+        if exited == Some(false) || torrent_failed {
+            self.close_active("").await;
+            self.playback_failed(if torrent_failed {
+                "Торрент остановился с ошибкой. Выберите другой источник."
+            } else {
+                "Плеер или связь IPC завершились с ошибкой. Выберите другой источник или плеер."
+            });
+        } else if exited == Some(true) {
             if self.save.is_some() {
+                self.publish_library();
                 if let Some(active) = &mut self.active
                     && let Some(mut player) = active.player.take()
                 {
@@ -1567,12 +1676,7 @@ impl Worker {
                     "Плеер завершён; сохранение файла продолжается. «Стоп» отменит его.",
                 );
             } else {
-                self.close_active(if success {
-                    "Плеер завершил работу."
-                } else {
-                    "Плеер или связь IPC завершились с ошибкой; выберите другой источник/плеер."
-                })
-                .await;
+                self.close_active("Плеер завершил работу.").await;
             }
         }
         self.publish_transfer();
@@ -1718,7 +1822,6 @@ impl Worker {
         }
         self.save_generation = self.save_generation.wrapping_add(1);
         let Some(mut active) = self.active.take() else {
-            self.send(Event::PlaybackActive(false));
             return;
         };
         if let Some(mut player) = active.player.take() {
@@ -1782,51 +1885,53 @@ impl Worker {
         let Some(active) = &self.active else {
             return;
         };
-        let (stage, down, up, peers, done, total, buffered) =
-            if let Some(torrent) = &active.stream.torrent {
-                let stats = torrent.stats();
-                (
-                    match stats.state {
-                        EngineState::Initializing => "Проверка и подключение к пирам",
-                        EngineState::Downloading if stats.peers == 0 => {
-                            "Нет пиров — ожидание подключения"
-                        }
-                        EngineState::Downloading => "Буферизация / загрузка",
-                        EngineState::Ready => "Файл загружен и проверен",
-                        EngineState::Paused => "Сеть приостановлена",
-                        EngineState::Stopped => "Торрент остановлен",
-                        EngineState::Error => "Ошибка торрента",
-                    },
-                    Some(stats.download_bps),
-                    Some(stats.upload_bps),
-                    Some(stats.peers),
-                    Some(stats.selected_file_bytes),
-                    active.stream.total,
-                    Some(stats.selected_file_bytes),
-                )
-            } else {
-                (
-                    if active.browser {
-                        "Локальный поток открыт в браузере"
-                    } else {
-                        "Воспроизведение HTTP / локального файла"
-                    },
-                    None,
-                    None,
-                    None,
-                    None,
-                    active.stream.total,
-                    None,
-                )
+        let viewing = active.player.is_some() || active.browser;
+        let (stage, torrent, done) = if let Some(torrent) = &active.stream.torrent {
+            let stats = torrent.stats();
+            let stage = match stats.state {
+                EngineState::Initializing => "Проверка файла и подключение к пирам",
+                EngineState::Downloading if stats.peers == 0 => "Ожидание пиров",
+                EngineState::Downloading => "Загрузка файла",
+                EngineState::Ready => "Файл загружен",
+                EngineState::Paused => "Загрузка приостановлена",
+                EngineState::Stopped => "Торрент остановлен",
+                EngineState::Error => "Ошибка торрента",
             };
+            let initialized =
+                !matches!(stats.state, EngineState::Initializing | EngineState::Error);
+            (
+                stage,
+                Some(TorrentTransferStatus {
+                    indexed_seeds: active.indexed_seeds,
+                    download_bps: initialized.then_some(stats.download_bps),
+                    upload_bps: initialized.then_some(stats.upload_bps),
+                    peers: initialized.then_some(stats.peers),
+                }),
+                initialized.then_some(stats.selected_file_bytes),
+            )
+        } else {
+            (
+                if active.browser {
+                    "Воспроизведение в браузере"
+                } else {
+                    "Воспроизведение"
+                },
+                None,
+                None,
+            )
+        };
         self.send(Event::Transfer(Some(TransferStatus {
-            stage: stage.into(),
-            download_bps: down,
-            upload_bps: up,
-            peers,
+            stage: if viewing {
+                stage
+            } else {
+                "Сохранение файла"
+            }
+            .into(),
+            viewing,
+            torrent,
             done,
-            total,
-            buffered,
+            total: active.stream.total,
+            buffered: done,
             saving: self.saving.clone(),
         })));
     }
@@ -1843,6 +1948,49 @@ impl Worker {
                 Level::Error,
                 "Не удалось прочитать библиотеку. Данные не сброшены.",
             ),
+        }
+        self.publish_resume();
+    }
+
+    fn publish_resume(&self) {
+        match self.storage.resume_items(1000) {
+            Ok(items) => self.send(Event::ResumeItems(
+                items
+                    .into_iter()
+                    .map(super::ResumeItem::from_storage)
+                    .collect(),
+            )),
+            Err(_) => self.status(Level::Error, "Не удалось прочитать список продолжения."),
+        }
+    }
+
+    fn set_resume_hidden(&mut self, media_id: String, hidden: bool) {
+        let saved =
+            MediaId::new(&media_id).and_then(|id| self.storage.set_resume_hidden(&id, hidden));
+        if saved.is_ok() {
+            self.send(Event::ResumeHidden { media_id, hidden });
+            self.publish_resume();
+        } else {
+            self.status(Level::Error, "Не удалось изменить список продолжения.");
+        }
+    }
+
+    fn save_catalog_snapshot(&mut self, record: &MediaRecord, episodes: &[Episode]) {
+        let episodes: Vec<_> = episodes
+            .iter()
+            .filter_map(|episode| EpisodeKey::new(episode.season, episode.number).ok())
+            .collect();
+        if self
+            .storage
+            .upsert_media_with_episodes(record, &episodes)
+            .is_err()
+        {
+            self.status(
+                Level::Warning,
+                "Карточка получена, но метаданные не удалось сохранить.",
+            );
+        } else if !episodes.is_empty() {
+            self.publish_resume();
         }
     }
 
@@ -1884,7 +2032,7 @@ impl Worker {
         }
     }
 
-    async fn open_library(&mut self, id: &str, cancel: CancellationToken) {
+    async fn open_library(&mut self, id: &str, cancel: CancellationToken, mode: LibraryOpen) {
         // Replacing a library item must never leave the previous input ready
         // for an unrelated card after an error or a later settings update.
         self.reset_tracker_prompt();
@@ -1897,13 +2045,47 @@ impl Worker {
             playable: false,
             suggested_filename: String::new(),
         });
-        let item = parse_library_target(id)
-            .and_then(|target| self.storage.library_target(&target).ok().flatten());
-        let Some(item) = item else {
-            self.status(Level::Error, "Запись библиотеки не найдена.");
+        let item = parse_library_target(id).and_then(|target| {
+            if mode != LibraryOpen::NextEpisode {
+                return self.storage.library_target(&target).ok().flatten();
+            }
+            let resume = self.storage.resume_item(&target.media_id).ok().flatten()?;
+            if resume.target != target || resume.action != ResumeAction::NextEpisode {
+                return None;
+            }
+            let entry = self
+                .storage
+                .library_entry(&target.media_id)
+                .ok()
+                .flatten()?;
+            Some(kadr_storage::LibraryItem {
+                entry,
+                media: resume.media,
+                target,
+                opened_at: None,
+                progress: None,
+                source: None,
+            })
+        });
+        let Some(mut item) = item else {
+            self.source_error(Level::Error, "Запись библиотеки не найдена.");
             return;
         };
+        let desktop = mode != LibraryOpen::Restore;
+        if desktop && matches!(item.source, Some(StoredSource::RuTracker { .. })) {
+            item.source = None;
+        }
         let target = item.target;
+        let saved = (mode != LibraryOpen::NextEpisode)
+            .then(|| self.storage.saved_file(&target).ok().flatten())
+            .flatten();
+        let episodes = self
+            .storage
+            .media_episodes(&target.media_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(snapshot_episode)
+            .collect();
         self.media = item.media.map(|record| Media {
             id: record.id.as_str().to_owned(),
             external: Default::default(),
@@ -1924,19 +2106,12 @@ impl Worker {
             poster_url: super::dto::public_catalog_poster(record.poster_url),
             backdrop_url: None,
             attribution: record.attribution,
-            episodes: Vec::new(),
+            episodes,
             license: None,
             source_page: String::new(),
         });
-        self.episode = target.episode.map(|key| Episode {
-            season: key.season,
-            number: key.episode,
-            title: format!("S{:02}E{:02}", key.season, key.episode),
-            description: String::new(),
-            runtime_minutes: None,
-            screenshot_url: None,
-        });
-        self.episode_explicit = false;
+        self.episode = target.episode.map(snapshot_episode);
+        self.episode_explicit = desktop && self.episode.is_some();
         self.send(Event::MediaSelected {
             media: self.media.clone().map(Box::new),
             favorite: item.entry.favorite,
@@ -1952,16 +2127,29 @@ impl Worker {
             let client = self.catalog.clone();
             let output = self.catalog_results.clone();
             let cancel = cancel.clone();
-            self.catalog_jobs.spawn(async move {
-                if let Ok(media) = client.details(&id, &cancel).await {
-                    let _ = output.send(CatalogResult {
-                        cancel,
-                        answer: CatalogAnswer::LibraryDetails(Box::new(media)),
+            if desktop && item.source.is_none() && saved.is_none() {
+                // Older local snapshots have no external IDs. Restore the IMDb
+                // identity before the controller offers alternative releases.
+                if let Ok(details) = client.details(&id, &cancel).await {
+                    self.catalog_answer(CatalogResult {
+                        cancel: cancel.clone(),
+                        answer: CatalogAnswer::LibraryDetails(Box::new(details)),
                     });
                 }
-            });
+                if cancel.is_cancelled() {
+                    return;
+                }
+            } else {
+                self.catalog_jobs.spawn(async move {
+                    if let Ok(media) = client.details(&id, &cancel).await {
+                        let _ = output.send(CatalogResult {
+                            cancel,
+                            answer: CatalogAnswer::LibraryDetails(Box::new(media)),
+                        });
+                    }
+                });
+            }
         }
-        let saved = self.storage.saved_file(&target).ok().flatten();
         self.send(Event::LibraryOpened {
             source_available: saved.is_some() || item.source.is_some(),
         });
@@ -1984,6 +2172,7 @@ impl Worker {
                     source_id,
                 },
                 file_id: None,
+                indexed_seeds: None,
                 title: filename.clone(),
                 filename,
                 target: Some(target),
@@ -2006,15 +2195,15 @@ impl Worker {
             let file_id = descriptor.file_id();
             match descriptor.manual_source() {
                 Ok(source) => {
-                    self.select_source(source, file_id, Some(target), cancel)
+                    self.select_source(source, file_id, Some(target), None, cancel)
                         .await
                 }
-                Err(_) => self.status(
+                Err(_) => self.source_error(
                     Level::Error,
-                    "Сохранённый источник повреждён. Добавьте другой; история сохранена.",
+                    "Сохранённый источник повреждён. Выберите другой для продолжения.",
                 ),
             }
-        } else {
+        } else if mode != LibraryOpen::NextEpisode {
             self.status(
                 Level::Warning,
                 "У записи пока нет источника. Откройте карточку и добавьте ссылку или .torrent.",
@@ -2029,6 +2218,14 @@ impl Worker {
             self.send(Event::BrowseState(AsyncState::Error(
                 "Запрос каталога отменён изменением настроек.".into(),
             )));
+        }
+        if settings
+            .trakt_client_id
+            .as_deref()
+            .is_some_and(|id| !kadr_core::catalog::valid_trakt_client_id(id))
+        {
+            self.reject_settings("Проверьте Trakt Client ID. Допустимы латинские буквы, цифры, дефис и подчёркивание, до 256 символов.");
+            return;
         }
         if let Some(endpoint) = &settings.catalog_proxy
             && !kadr_core::proxy::is_valid_endpoint(endpoint)
@@ -2231,6 +2428,17 @@ fn media_record(media: &Media) -> Option<MediaRecord> {
             }
         ),
     })
+}
+
+fn snapshot_episode(key: EpisodeKey) -> Episode {
+    Episode {
+        season: key.season,
+        number: key.episode,
+        title: format!("S{:02}E{:02}", key.season, key.episode),
+        description: String::new(),
+        runtime_minutes: None,
+        screenshot_url: None,
+    }
 }
 
 fn storage_error(_: kadr_storage::Error) -> io::Error {

@@ -839,26 +839,16 @@ fn client_id_validation_precedence_and_diagnostics_are_safe() {
         assert!(header.is_sensitive());
         assert!(!format!("{header:?}").contains(raw));
     }
-    for (runtime, compiled, expected) in [
-        (None, None, None),
-        (None, Some(FAKE_CLIENT_ID), Some(FAKE_CLIENT_ID)),
-        (Some("runtime-id"), Some(FAKE_CLIENT_ID), Some("runtime-id")),
-        (Some("runtime-id"), None, Some("runtime-id")),
-        (Some(""), Some(FAKE_CLIENT_ID), None),
-        (Some("invalid id"), Some(FAKE_CLIENT_ID), None),
-        (None, Some("invalid id"), None),
-        (None, Some(""), None),
-    ] {
-        let actual = configured_client_id(runtime, compiled);
-        assert_eq!(actual.as_ref().and_then(|h| h.to_str().ok()), expected);
-        assert!(actual.as_ref().is_none_or(HeaderValue::is_sensitive));
-    }
+    let configured = Client::with_settings(Options::default(), None, Some(FAKE_CLIENT_ID)).unwrap();
+    assert_eq!(
+        configured.client_id.as_ref().unwrap().to_str().unwrap(),
+        FAKE_CLIENT_ID
+    );
     assert!(!format!("{:?}", client()).contains(FAKE_CLIENT_ID));
     let message = Error::MissingClientId.to_string();
     assert!(message.contains("[TRAKT_MISSING_CLIENT_ID]"));
-    assert!(message.contains("KADR_TRAKT_CLIENT_ID"));
+    assert!(message.contains("настройках"));
     assert!(message.to_lowercase().contains("client"));
-    assert!(message.to_lowercase().contains("restart"));
     for error in [
         Error::MissingClientId,
         Error::Network,
@@ -873,12 +863,8 @@ fn client_id_validation_precedence_and_diagnostics_are_safe() {
 
 #[tokio::test]
 async fn construction_without_client_id_and_consent_cancellation_gates() {
-    // Inspect only presence, never print real runtime or compiled client IDs.
     let mut client = Client::new(Options { enabled: false }).unwrap();
-    let runtime = std::env::var("KADR_TRAKT_CLIENT_ID").ok();
-    let expected = configured_client_id(runtime.as_deref(), option_env!("KADR_TRAKT_CLIENT_ID"));
-    assert_eq!(client.client_id.is_some(), expected.is_some());
-    client.client_id = None;
+    assert!(client.client_id.is_none());
     let cancel = CancellationToken::new();
     assert_eq!(client.search("query", &cancel).await, Err(Error::Disabled));
     assert_eq!(client.browse(&cancel).await, Err(Error::Disabled));

@@ -141,6 +141,42 @@ async fn playback_preferences_are_real_startup_argv_before_the_media_separator()
 }
 
 #[tokio::test]
+async fn range_ignoring_http_selects_the_sequential_backend_only_for_mpv() {
+    let url = "https://example.test/owned.mp4?part=1&edition=2";
+    for kind in [PlayerKind::Mpv, PlayerKind::Vlc] {
+        let fake = Fake::new("normal");
+        let mut options = fake.options(kind);
+        options.sequential_http = true;
+        let mut session = PlayerSession::launch(
+            kind,
+            PlayRequest {
+                media: url.into(),
+                resume: None,
+            },
+            options,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let record = fake.record();
+        let args = record["args"].as_array().unwrap();
+        let mpv = kind == PlayerKind::Mpv;
+        let expected = if mpv {
+            format!("ffmpeg://{url}")
+        } else {
+            url.into()
+        };
+        assert_eq!(args[args.len() - 2], "--");
+        assert_eq!(args.last().unwrap(), &expected);
+        assert_eq!(
+            args.iter().any(|arg| arg == "--stream-lavf-o=seekable=0"),
+            mpv
+        );
+        session.stop().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn legacy_launch_and_default_preferences_have_identical_argv() {
     assert_eq!(
         PlayerPlaybackOptions::default(),
@@ -382,6 +418,62 @@ async fn unavailable_is_not_zero_or_estimated_progress() {
 }
 
 #[tokio::test]
+async fn late_mpv_reply_skips_one_sample_and_reconnects_to_the_same_player() {
+    let fake = Fake::new("late_reply");
+    let mut session = fake.launch(PlayerKind::Mpv).await;
+    let record = fake.record();
+    let cancel = CancellationToken::new();
+
+    let initial = session.snapshot(&cancel).await.unwrap();
+    assert_eq!(initial.position, Telemetry::Seconds(12.5));
+    assert_eq!(initial.duration, Telemetry::Seconds(60.0));
+
+    let missed = session.snapshot(&cancel).await.unwrap();
+    assert_eq!(missed.position, Telemetry::Unavailable);
+    assert_eq!(missed.duration, Telemetry::Unavailable);
+    assert!(missed.exit.is_none());
+    assert!(!missed.completed);
+
+    let recovered = session.snapshot(&cancel).await.unwrap();
+    assert_eq!(recovered.position, Telemetry::Seconds(27.5));
+    assert_eq!(recovered.duration, Telemetry::Seconds(60.0));
+    assert!(recovered.exit.is_none());
+    assert!(!recovered.completed);
+    assert_eq!(fake.record()["pid"], record["pid"]);
+    assert!(session.stop().await.unwrap().success());
+    assert_reaped(record["pid"].as_u64().unwrap() as u32).await;
+}
+
+#[tokio::test]
+async fn silent_mpv_recovery_fails_closed_after_another_timeout_or_cancellation() {
+    for kind in [io::ErrorKind::TimedOut, io::ErrorKind::Interrupted] {
+        let fake = Fake::new("silent_twice");
+        let mut session = fake.launch(PlayerKind::Mpv).await;
+        let cancel = CancellationToken::new();
+        let initial = session.snapshot(&cancel).await.unwrap();
+        assert_eq!(initial.position, Telemetry::Seconds(12.5));
+        let missed = session.snapshot(&cancel).await.unwrap();
+        assert_eq!(missed.position, Telemetry::Unavailable);
+        assert!(missed.exit.is_none());
+
+        if kind == io::ErrorKind::Interrupted {
+            cancel.cancel();
+        }
+        assert_eq!(session.snapshot(&cancel).await.unwrap_err().kind(), kind);
+        assert_eq!(
+            session
+                .snapshot(&CancellationToken::new())
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotConnected
+        );
+        session.stop().await.unwrap();
+        assert_reaped(fake.record()["pid"].as_u64().unwrap() as u32).await;
+    }
+}
+
+#[tokio::test]
 async fn invalid_disconnected_oversized_or_stalled_ipc_fails_closed() {
     for mode in [
         "malformed",
@@ -419,8 +511,7 @@ async fn startup_timeout_and_cancel_join_the_child() {
     for cancel_launch in [false, true] {
         let fake = Fake::new("no_connect");
         let cancel = CancellationToken::new();
-        let mut options = fake.options(PlayerKind::Mpv);
-        options.connect_timeout = Duration::from_millis(150);
+        let options = fake.options(PlayerKind::Mpv);
         let launch = PlayerSession::launch(PlayerKind::Mpv, request(), options, &cancel);
         let cancellation = async {
             let record = fake.wait_for_record().await;
@@ -619,6 +710,17 @@ async fn eof_during_a_property_request_survives_the_transport_exit_race() {
     assert_eq!(snapshot.position, Telemetry::Unavailable);
     assert_eq!(snapshot.duration, Telemetry::Unavailable);
     session.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn eof_queued_before_a_failed_property_write_is_drained_on_exit() {
+    let fake = Fake::new("eof_before_next_write");
+    let mut session = fake.launch(PlayerKind::Mpv).await;
+    let snapshot = session.snapshot(&CancellationToken::new()).await.unwrap();
+    assert!(snapshot.exit.unwrap().success());
+    assert!(snapshot.completed);
+    assert_eq!(snapshot.position, Telemetry::Unavailable);
+    assert_eq!(snapshot.duration, Telemetry::Unavailable);
 }
 
 #[tokio::test]

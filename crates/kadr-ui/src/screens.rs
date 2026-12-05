@@ -11,10 +11,9 @@ pub(super) struct Inputs {
     upload: Entity<TextInput>,
     peers: Entity<TextInput>,
     catalog_proxy: Entity<TextInput>,
+    trakt_client_id: Entity<TextInput>,
     pub season: Entity<TextInput>,
     pub episode: Entity<TextInput>,
-    pub rutracker_username: Entity<TextInput>,
-    pub rutracker_password: Entity<TextInput>,
 }
 
 fn rate_text(rate: RateLimit) -> String {
@@ -25,7 +24,7 @@ fn rate_text(rate: RateLimit) -> String {
     }
 }
 
-fn proxy_value(value: &str) -> Option<String> {
+fn optional_text(value: &str) -> Option<String> {
     let value = value.trim();
     (!value.is_empty()).then(|| value.to_owned())
 }
@@ -46,11 +45,16 @@ fn parse_rate(value: &str) -> Result<RateLimit, &'static str> {
 impl Inputs {
     pub fn new(preferences: &PreferencesDraft, cx: &mut Context<KadrView>) -> Self {
         Self {
-            search: cx.new(|cx| TextInput::new("", "Название фильма или сериала", cx)),
+            search: cx.new(|cx| TextInput::new("", "Найти фильм или сериал", cx)),
             cache_limit: cx
                 .new(|cx| TextInput::new(preferences.cache_limit_bytes.to_string(), "Байты", cx)),
-            cache_directory: cx
-                .new(|cx| TextInput::new(preferences.cache_directory.clone(), "Каталог кэша", cx)),
+            cache_directory: cx.new(|cx| {
+                TextInput::new(
+                    preferences.cache_directory.clone(),
+                    "Системный каталог кэша",
+                    cx,
+                )
+            }),
             download: cx.new(|cx| {
                 TextInput::new(
                     rate_text(preferences.download_limit),
@@ -74,15 +78,24 @@ impl Inputs {
                     cx,
                 )
             }),
+            trakt_client_id: cx.new(|cx| {
+                TextInput::new(
+                    preferences.trakt_client_id.clone().unwrap_or_default(),
+                    "Client ID вашего приложения Trakt",
+                    cx,
+                )
+            }),
             season: cx.new(|cx| TextInput::new("", "Сезон", cx)),
             episode: cx.new(|cx| TextInput::new("", "Эпизод", cx)),
-            rutracker_username: cx.new(|cx| TextInput::new("", "Имя пользователя RuTracker", cx)),
-            rutracker_password: cx.new(|cx| TextInput::password("Пароль RuTracker", cx)),
         }
     }
 
     pub fn set_preferences(&self, value: &PreferencesDraft, cx: &mut Context<KadrView>) {
         for (input, value) in [
+            (
+                &self.trakt_client_id,
+                value.trakt_client_id.clone().unwrap_or_default(),
+            ),
             (&self.cache_limit, value.cache_limit_bytes.to_string()),
             (&self.cache_directory, value.cache_directory.clone()),
             (&self.download, rate_text(value.download_limit)),
@@ -119,10 +132,9 @@ impl Inputs {
             .filter(|n| *n > 0)
             .ok_or("Число пиров должно быть положительным целым.")?;
         let cache_directory = self.cache_directory.read(cx).value().trim().to_string();
-        if cache_directory.is_empty() {
-            return Err("Укажите каталог кэша или выберите его кнопкой.");
-        }
+        let trakt_client_id = optional_text(self.trakt_client_id.read(cx).value());
         Ok(PreferencesDraft {
+            trakt_client_id,
             cache_limit_bytes,
             peer_limit,
             cache_directory,
@@ -130,7 +142,7 @@ impl Inputs {
             upload_limit: parse_rate(self.upload.read(cx).value())?,
             torrents_enabled: current.torrents_enabled,
             catalog_enabled: current.catalog_enabled,
-            catalog_proxy: proxy_value(self.catalog_proxy.read(cx).value()),
+            catalog_proxy: optional_text(self.catalog_proxy.read(cx).value()),
         })
     }
 }
@@ -149,7 +161,7 @@ impl LibraryFilter {
         match self {
             Self::All => true,
             Self::Favorites => row.favorite,
-            Self::Resume => row.can_resume(),
+            Self::Resume => false, // Uses the per-media shelf supplied by the engine.
             Self::History => row.has_history(),
         }
     }
@@ -168,16 +180,10 @@ impl KadrView {
             self.model.preferences.torrents_enabled,
         ) {
             (false, _) => Some(
-                "Сетевой поиск источников (Wikimedia Commons / RuTracker / Torznab / Popcorn API) недоступен: разрешите внешний каталог \
-                 в настройках и сохраните изменения. Trakt предоставляет только метаданные и ссылки на изображения, не видео. \
-                 Для Commons BitTorrent не нужен; RuTracker, Torznab и Popcorn API требуют отдельного разрешения BitTorrent. \
-                 Свой HTTP(S)-источник можно открыть без поиска.",
+                "Для поиска нужен доступ к каталогу Trakt и Popcorn. Воспроизведение использует BitTorrent и может передавать части файла другим участникам.",
             ),
             (true, false) => Some(
-                "Поиск RuTracker / Torznab / Popcorn API недоступен: разрешите BitTorrent в настройках и сохраните изменения. \
-                 Поиск Wikimedia Commons доступен, если поставщик включён; он ограничен проверенными фильмами Blender. \
-                 BitTorrent обменивается частями файлов с другими участниками сети. \
-                 Свой HTTP(S)-источник можно открыть без BitTorrent.",
+                "Для просмотра разрешите BitTorrent. kadr получит раздачи с Popcorn и сможет передавать части файла другим участникам.",
             ),
             (true, true) => None,
         }
@@ -196,150 +202,6 @@ impl KadrView {
                 cx.emit(UiEvent::Search(query));
             }
         }
-    }
-
-    pub(super) fn can_submit_rutracker_login(&self) -> bool {
-        self.model.section == Section::Sources
-            && self
-                .rutracker_login
-                .as_ref()
-                .is_some_and(|login| !login.pending)
-    }
-
-    pub(super) fn submit_rutracker_login(&mut self, cx: &mut Context<Self>) {
-        if !self.can_submit_rutracker_login() {
-            return;
-        }
-        let Some(inputs) = &self.inputs else {
-            return;
-        };
-        let username = inputs
-            .rutracker_username
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        if username.is_empty() || inputs.rutracker_password.read(cx).value().is_empty() {
-            if let Some(login) = &mut self.rutracker_login {
-                login.message = Some("Введите имя пользователя и пароль.".into());
-            }
-            cx.notify();
-            return;
-        }
-        let password = inputs.rutracker_password.read(cx).value().to_string();
-        self.clear_rutracker_password(cx);
-        self.rutracker_login = Some(RuTrackerLogin {
-            message: None,
-            pending: true,
-        });
-        self.focus_login = true;
-        cx.notify();
-        // Never put a secret-bearing event in a retained button command.
-        cx.emit(UiEvent::SignInRuTracker(RuTrackerCredentials {
-            username,
-            password,
-        }));
-    }
-
-    pub(super) fn rutracker_login_form(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let login = self.rutracker_login.as_ref().expect("visible login prompt");
-        let inputs = self.inputs.as_ref().expect("inputs initialized");
-        panel()
-            .id("rutracker-login")
-            .gap_4()
-            .track_focus(
-                self.rutracker_focus
-                    .as_ref()
-                    .expect("login focus initialized"),
-            )
-            .tab_stop(false)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(icon("bookmark", 22., ACCENT))
-                    .child(
-                        column().gap_1().child(eyebrow("АККАУНТ ИСТОЧНИКА")).child(
-                            div()
-                                .text_lg()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child("Вход в RuTracker"),
-                        ),
-                    ),
-            )
-            .child(body(
-                "Вход используется только на RuTracker. Браузер и отдельный сервер kadr не нужны.",
-            ))
-            .when_some(login.message.clone(), |form, message| {
-                form.child(
-                    div()
-                        .p_3()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(BORDER))
-                        .text_sm()
-                        .text_color(rgb(WARNING))
-                        .child(message),
-                )
-            })
-            .when(!login.pending, |form| {
-                form.child(field("Имя пользователя", inputs.rutracker_username.clone()))
-                    .child(field("Пароль", inputs.rutracker_password.clone()))
-            })
-            .when(login.pending, |form| {
-                form.child(
-                    div()
-                        .py_3()
-                        .text_sm()
-                        .text_color(rgb(ACCENT))
-                        .child("Выполняется вход…"),
-                )
-            })
-            .child(body(
-                "По умолчанию запоминаем вход только в системном хранилище секретов. \
-                 Если оно недоступно — только текущая сессия, без записи пароля в конфигурацию. \
-                 Удалить сохранённый вход можно в «Настройках».",
-            ))
-            .child(source_disclosure())
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(self.button(
-                        "rutracker-sign-in",
-                        "Войти и продолжить",
-                        Command::SignInRuTracker,
-                        true,
-                        !login.pending,
-                        cx,
-                    ))
-                    .child(self.button(
-                        "rutracker-dismiss",
-                        "Отменить вход",
-                        Command::DismissRuTracker,
-                        false,
-                        true,
-                        cx,
-                    )),
-            )
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.is_held {
-                    return;
-                }
-                match event.keystroke.key.as_str() {
-                    "enter" => {
-                        cx.stop_propagation();
-                        this.submit_rutracker_login(cx);
-                    }
-                    "escape" => {
-                        cx.stop_propagation();
-                        this.run_command(&Command::DismissRuTracker, cx);
-                    }
-                    _ => {}
-                }
-            }))
     }
 
     pub(super) fn submit_preferences(&mut self, cx: &mut Context<Self>) {
@@ -375,8 +237,10 @@ impl KadrView {
             return column();
         }
         let inputs = self.inputs.as_ref().expect("inputs initialized");
-        panel()
-            .child(eyebrow("ВИДЕОФАЙЛЫ ТОРРЕНТА"))
+        column()
+            .gap_2()
+            .mt_4()
+            .child(section_heading("Видеофайлы торрента"))
             .child(body(
                 "Выберите файл. Неоднозначную нумерацию можно исправить ниже.",
             ))
@@ -385,9 +249,12 @@ impl KadrView {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .py_3()
-                    .border_t_1()
-                    .border_color(rgb(BORDER))
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .when(self.model.selected_file == Some(file.index), |row| {
+                        row.bg(rgb(SELECTED))
+                    })
                     .child(icon(
                         "film",
                         18.,
@@ -445,9 +312,7 @@ impl KadrView {
                 content.child(
                     column()
                         .pt_4()
-                        .border_t_1()
-                        .border_color(rgb(BORDER))
-                        .child(eyebrow("ИСПРАВИТЬ СЕЗОН И ЭПИЗОД"))
+                        .child(section_heading("Исправить сезон и эпизод"))
                         .child(
                             div()
                                 .flex()
@@ -490,38 +355,26 @@ impl KadrView {
         };
         let mut content = column().gap_5().when(!history, |content| {
             content.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .p_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .bg(rgb(BACKGROUND))
-                    .children(
-                        [
-                            (LibraryFilter::All, "Все"),
-                            (LibraryFilter::Favorites, "Избранное"),
-                            (LibraryFilter::Resume, "Продолжить"),
-                            (LibraryFilter::History, "История"),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, (candidate, label))| {
-                            self.button(
-                                ("library-filter", index),
-                                label,
-                                Command::FilterLibrary(candidate),
-                                filter == candidate,
-                                true,
-                                cx,
-                            )
-                            .text_size(px(11.))
-                            .px_3()
-                            .py_2()
-                        }),
-                    ),
+                div().flex().flex_wrap().gap_2().children(
+                    [
+                        (LibraryFilter::All, "Все"),
+                        (LibraryFilter::Favorites, "Избранное"),
+                        (LibraryFilter::Resume, "Продолжить"),
+                        (LibraryFilter::History, "История"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (candidate, label))| {
+                        self.choice(
+                            ("library-filter", index),
+                            label,
+                            Command::FilterLibrary(candidate),
+                            filter == candidate,
+                            true,
+                            cx,
+                        )
+                    }),
+                ),
             )
         });
         let rows: Vec<_> = self
@@ -530,7 +383,16 @@ impl KadrView {
             .iter()
             .filter(|row| filter.matches(row))
             .collect();
-        let empty = rows.is_empty();
+        let empty = if filter == LibraryFilter::Resume {
+            self.model.resume.is_empty()
+        } else {
+            rows.is_empty()
+        };
+        if filter == LibraryFilter::Resume
+            && let Some(undo) = self.resume_undo(cx)
+        {
+            content = content.child(undo);
+        }
         let state = &self.model.states[section.index()];
         if empty && matches!(state, SectionState::Empty(_)) {
             let (heading, message) = match filter {
@@ -544,7 +406,7 @@ impl KadrView {
                 ),
                 LibraryFilter::Resume => (
                     "Пока нечего продолжить",
-                    "Здесь появятся незавершённые просмотры с известной позицией воспроизведения.",
+                    "Здесь появятся незавершённые просмотры и следующие серии.",
                 ),
                 LibraryFilter::History => (
                     "История пока пуста",
@@ -583,9 +445,19 @@ impl KadrView {
                     ))),
             );
         }
+        if filter == LibraryFilter::Resume {
+            return content.child(
+                div().flex().flex_wrap().gap_3().children(
+                    self.model
+                        .resume
+                        .iter()
+                        .map(|row| self.resume_card(row, super::cinema::RESUME_CARD_WIDTH, cx)),
+                ),
+            );
+        }
         content = content.child(column().gap_3().children(rows.into_iter().enumerate().map(
             |(index, row)| {
-                panel()
+                tonal_panel()
                     .gap_2()
                     .child(
                         self.poster_action(
@@ -724,57 +596,44 @@ impl KadrView {
                                     ),
                             ),
                     )
-                    .child(
-                        column()
-                            .gap_2()
-                            .child(div().text_xs().text_color(rgb(MUTED)).child(progress))
-                            .when_some(
-                                measured_fraction(transfer.done, transfer.total),
-                                |content, fraction| content.child(progress_track(fraction)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_5()
-                            .child(source_metric(
-                                "Загрузка",
-                                &transfer
-                                    .download_bps
-                                    .map(|n| format!("{}/с", bytes(n)))
-                                    .unwrap_or_else(|| "Неизвестно".into()),
-                            ))
-                            .child(source_metric(
-                                "Отдача",
-                                &transfer
-                                    .upload_bps
-                                    .map(|n| format!("{}/с", bytes(n)))
-                                    .unwrap_or_else(|| "Неизвестно".into()),
-                            ))
-                            .child(source_metric(
-                                "Пиры",
-                                &transfer
-                                    .peers
-                                    .map(|n| n.to_string())
-                                    .unwrap_or_else(|| "Неизвестно".into()),
-                            )),
-                    )
-                    .child(
-                        column()
-                            .gap_2()
-                            .pt_4()
-                            .border_t_1()
-                            .border_color(rgb(BORDER))
-                            .child(body(format!(
-                                "Проверенные данные выбранного файла: {}",
-                                transfer
-                                    .buffered
-                                    .map(bytes)
-                                    .unwrap_or_else(|| "неизвестно".into())
-                            )))
-                            .child(body(format!("Сохранение: {}", transfer.saving))),
-                    ),
+                    .when_some(transfer.torrent.as_ref(), |panel, torrent| {
+                        let remaining = transfer.remaining().map_or_else(|| "—".into(), bytes);
+                        panel
+                            .child(
+                                column()
+                                    .gap_2()
+                                    .child(body(format!("{progress} · Осталось: {remaining}")))
+                                    .when_some(
+                                        measured_fraction(transfer.done, transfer.total),
+                                        |content, fraction| content.child(progress_track(fraction)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_5()
+                                    .child(source_metric(
+                                        "Сиды по индексу",
+                                        &metric(torrent.indexed_seeds),
+                                    ))
+                                    .child(source_metric(
+                                        "Подключённые пиры",
+                                        &metric(torrent.peers),
+                                    ))
+                                    .child(source_metric(
+                                        "Загрузка",
+                                        &rate_metric(torrent.download_bps),
+                                    ))
+                                    .child(source_metric(
+                                        "Отдача",
+                                        &rate_metric(torrent.upload_bps),
+                                    )),
+                            )
+                    })
+                    .when(!transfer.saving.is_empty(), |panel| {
+                        panel.child(body(transfer.saving.clone()))
+                    }),
             );
         }
         if self.show_state(Section::Transfers, self.model.transfer.is_some()) {
@@ -830,32 +689,25 @@ impl KadrView {
 
     pub(super) fn preference_fields(&self, cx: &mut Context<Self>) -> Div {
         let inputs = self.inputs.as_ref().expect("inputs initialized");
-        column().gap_5()
-            .child(panel().gap_4()
-                .child(eyebrow("О ПРИЛОЖЕНИИ И ИСТОЧНИКАХ ДАННЫХ"))
-                .child(div().text_size(px(28.)).font_weight(gpui::FontWeight::SEMIBOLD).child("KADR"))
+        column().gap_8()
+            .child(column().gap_3()
+                .child(section_heading("Каталог Trakt"))
+                .child(field("Trakt Client ID", inputs.trakt_client_id.clone()))
+                .child(body("Скопируйте Client ID своего приложения в разделе My Apps на trakt.tv."))
+                .child(div().flex().child(self.button("save-trakt-preferences", "Сохранить настройки", Command::SavePreferences, true, true, cx)))
                 .child(div().text_sm().child("Метаданные фильмов и сериалов, рейтинги и ссылки на изображения — Trakt. Не источник видео."))
                 .child(div().text_sm().text_color(rgb(TEXT))
                     .child("kadr uses Trakt but is not endorsed or certified by Trakt."))
-                .child(body("https://trakt.tv/"))
-                .child(body(CATALOG_ONBOARDING))
-                .child(body("Для разработки: KADR_TRAKT_CLIENT_ID — публичный ID приложения Trakt; \
-                    его можно задать вне приложения, в окружении процесса. Это не личный токен и не client secret."))
-                .child(body(COMMONS_DISCLOSURE))
-                .child(body(MOVIE_PREFETCH_DISCLOSURE))
-                .child(body("RuTracker, настроенные Torznab API и включённый Popcorn API используются для поиска источников. Для них внешний каталог и BitTorrent должны быть разрешены. \
-                    Данные раздач и права на контент не проверены.")))
-            .child(panel().gap_4()
-                .child(eyebrow("ХРАНИЛИЩЕ"))
-                .child(div().text_lg().font_weight(gpui::FontWeight::MEDIUM).child("Кэш"))
+                .child(body("Раздачи фильмов и сериалов предоставляет Popcorn.")))
+            .child(column().gap_3()
+                .child(section_heading("Кэш"))
                 .child(field("Максимальный объём кэша, байты", inputs.cache_limit.clone()))
                 .child(field("Каталог кэша", inputs.cache_directory.clone()))
                 .child(div().flex().flex_wrap().items_center().gap_3()
                     .child(self.button("choose-cache-dir", "Выбрать каталог…", Command::Emit(UiEvent::ChooseCacheDirectory), false, true, cx)))
                 .child(body("Смена каталога доступна после остановки сессии и очищает прежний неактивный кэш. Сохранённые файлы не затрагиваются.")))
-            .child(panel().gap_4()
-                .child(eyebrow("СЕТЬ"))
-                .child(div().text_lg().font_weight(gpui::FontWeight::MEDIUM).child("BitTorrent и каталог"))
+            .child(column().gap_3()
+                .child(section_heading("Сеть"))
                 .child(div().flex().flex_wrap().gap_4()
                     .child(field("Лимит загрузки, байт/с", inputs.download.clone()).flex_1().min_w(px(180.)))
                     .child(field("Лимит отдачи, байт/с", inputs.upload.clone()).flex_1().min_w(px(180.))))
@@ -863,24 +715,26 @@ impl KadrView {
                 .child(field("Максимум пиров", inputs.peers.clone()))
                 .child(field("Прокси", inputs.catalog_proxy.clone()))
                 .child(body("http://, https://, socks5:// или socks5h:// — без имени пользователя и пароля. Пустое поле — прямое соединение."))
-                .child(body("Для Trakt, постеров и API Wikimedia Commons, RuTracker, Torznab и Popcorn API / YTS. Не применяется к BitTorrent, HTTP-видео, внешним плеерам и локальному серверу воспроизведения. При недоступности прокси автоматического перехода на прямое соединение нет."))
-                .child(div().flex().flex_wrap().items_center().gap_4().pt_4().border_t_1().border_color(rgb(BORDER))
+                .child(body("Для Trakt, постеров и Popcorn. Не применяется к BitTorrent, HTTP-видео, внешним плеерам и локальному серверу воспроизведения. При недоступности прокси автоматического перехода на прямое соединение нет."))
+                .child(div().flex().flex_wrap().items_center().gap_4().pt_3()
                     .child(column().gap_1().flex_1().min_w(px(180.))
                         .child(div().text_sm().child("Обмен BitTorrent"))
-                        .child(body("Может отдавать загруженные части другим участникам сети. Отключение блокирует поиск RuTracker/Torznab/Popcorn API, но не Wikimedia Commons.")))
-                    .child(self.button("enable-torrents",
+                        .child(body("Может отдавать загруженные части другим участникам сети. Требуется для просмотра раздач Popcorn.")))
+                    .child(self.choice("enable-torrents",
                         if self.model.preferences.torrents_enabled { "Включён" } else { "Выключен" },
-                        Command::ToggleTorrents, self.model.preferences.torrents_enabled, true, cx)))
-                .child(div().flex().flex_wrap().items_center().gap_4().pt_4().border_t_1().border_color(rgb(BORDER))
+                        Command::ToggleTorrents, self.model.preferences.torrents_enabled, true, cx)
+                        .when(!self.model.preferences.torrents_enabled, |button| button.bg(rgb(ELEVATED)))))
+                .child(div().flex().flex_wrap().items_center().gap_4().pt_3()
                     .child(column().gap_1().flex_1().min_w(px(180.))
                         .child(div().text_sm().child("Внешний каталог"))
-                        .child(body("Разрешает получать метаданные и изображения Trakt и обращаться к включённым сетевым поставщикам, включая Wikimedia Commons. Привязанные ручные источники остаются доступны без сетевого поиска. BitTorrent включается отдельно.")))
-                    .child(self.button("enable-catalog",
+                        .child(body("Разрешает получать метаданные и изображения Trakt и искать раздачи в Popcorn. Привязанные ручные источники остаются доступны без сетевого поиска. BitTorrent включается отдельно.")))
+                    .child(self.choice("enable-catalog",
                         if self.model.preferences.catalog_enabled { "Включён" } else { "Выключен" },
-                        Command::ToggleCatalog, self.model.preferences.catalog_enabled, true, cx)))
+                        Command::ToggleCatalog, self.model.preferences.catalog_enabled, true, cx)
+                        .when(!self.model.preferences.catalog_enabled, |button| button.bg(rgb(ELEVATED)))))
                 .child(source_disclosure()))
             .child(div().flex().child(self.button("save-preferences", "Сохранить настройки", Command::SavePreferences, true, true, cx)))
-            .child(panel().child(eyebrow("ОЧИСТКА ЛОКАЛЬНЫХ ДАННЫХ"))
+            .child(column().gap_3().child(section_heading("Очистка локальных данных"))
                 .child(body("Очистка кэша не удаляет сохранённые вами файлы. Очистка истории удаляет позиции просмотра."))
                 .child(div().flex().flex_wrap().gap_2()
                     .child(self.button("clear-cache", "Очистить кэш…", Command::Emit(UiEvent::ClearCache), false, true, cx))
@@ -891,8 +745,16 @@ impl KadrView {
 fn field(label: &'static str, input: Entity<TextInput>) -> Div {
     column()
         .gap_2()
-        .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(label))
+        .child(div().text_size(px(12.)).text_color(rgb(TEXT)).child(label))
         .child(input)
+}
+
+pub(super) fn metric(value: Option<impl ToString>) -> String {
+    value.map_or_else(|| "—".into(), |value| value.to_string())
+}
+
+pub(super) fn rate_metric(bps: Option<u64>) -> String {
+    bps.map_or_else(|| "—".into(), |bps| format!("{}/с", bytes(bps)))
 }
 
 fn source_metric(label: &'static str, value: &str) -> Div {
@@ -923,7 +785,7 @@ fn progress_track(fraction: f32) -> Div {
         .child(div().h_full().w(gpui::relative(fraction)).bg(rgb(ACCENT)))
 }
 
-fn bytes(value: u64) -> String {
+pub(super) fn bytes(value: u64) -> String {
     for (scale, suffix) in [(1_u64 << 30, "ГиБ"), (1 << 20, "МиБ"), (1 << 10, "КиБ")] {
         if value >= scale {
             return format!("{:.1} {suffix}", value as f64 / scale as f64);
@@ -949,7 +811,7 @@ mod tests {
     fn proxy_field_normalizes_only_whitespace_and_leaves_validation_to_storage() {
         assert_eq!(PreferencesDraft::default().catalog_proxy, None);
         for value in ["", " \n\t "] {
-            assert_eq!(proxy_value(value), None);
+            assert_eq!(optional_text(value), None);
         }
         for value in [
             "http://proxy.example:8080",
@@ -958,7 +820,7 @@ mod tests {
             "socks5h://127.0.0.1:1080",
             "not a proxy",
         ] {
-            assert_eq!(proxy_value(&format!("  {value}\t")), Some(value.into()));
+            assert_eq!(optional_text(&format!("  {value}\t")), Some(value.into()));
         }
     }
 
@@ -974,30 +836,6 @@ mod tests {
     }
 
     #[test]
-    fn login_requires_visible_requested_prompt_and_cannot_submit_twice() {
-        let mut view = KadrView::new();
-        assert!(!view.can_submit_rutracker_login());
-        view.rutracker_login = Some(RuTrackerLogin {
-            message: Some("Войдите для выбранного источника.".into()),
-            pending: false,
-        });
-        assert!(
-            !view.can_submit_rutracker_login(),
-            "Home does not expose the form"
-        );
-        view.model.section = Section::Sources;
-        assert!(view.can_submit_rutracker_login());
-        view.rutracker_login.as_mut().unwrap().pending = true;
-        assert!(!view.can_submit_rutracker_login());
-        view.rutracker_login.as_mut().unwrap().pending = false;
-        view.model.section = Section::Settings;
-        assert!(!view.can_submit_rutracker_login());
-        view.model.section = Section::Sources;
-        view.rutracker_login = None;
-        assert!(!view.can_submit_rutracker_login());
-    }
-
-    #[test]
     fn poster_requests_require_acknowledged_opt_in() {
         let mut view = KadrView::default();
         assert!(!view.catalog_images_enabled());
@@ -1007,64 +845,6 @@ mod tests {
         assert!(view.catalog_images_enabled());
         view.model.preferences.catalog_enabled = false;
         assert!(!view.catalog_images_enabled());
-    }
-
-    #[test]
-    fn source_search_notice_explains_each_disabled_permission_and_draft_enable() {
-        let mut view = KadrView::default();
-        let notice = view.source_search_notice().unwrap();
-        assert!(notice.contains("Сетевой поиск источников"));
-        assert!(notice.contains("Wikimedia Commons"));
-        assert!(notice.contains("RuTracker"));
-        assert!(notice.contains("Popcorn API"));
-        assert!(notice.contains("внешний каталог"));
-        assert!(notice.contains("Trakt"));
-        assert!(notice.contains("только метаданные"));
-        assert!(notice.contains("Для Commons BitTorrent не нужен"));
-        view.applied_catalog_enabled = true;
-        assert!(view.source_search_notice().is_none());
-        view.model.preferences.torrents_enabled = false;
-        let notice = view.source_search_notice().unwrap();
-        assert!(notice.contains("разрешите BitTorrent"));
-        assert!(notice.contains("Popcorn API"));
-        assert!(notice.contains("Поиск Wikimedia Commons доступен, если поставщик включён"));
-        assert!(!notice.contains("Сетевой поиск источников"));
-        assert!(notice.contains("HTTP(S)"));
-        view.model.preferences.catalog_enabled = false;
-        let notice = view.source_search_notice().unwrap();
-        assert!(notice.contains("Сетевой поиск источников"));
-        assert!(notice.contains("разрешите внешний каталог"));
-        assert!(!notice.contains("разрешите BitTorrent"));
-        view.model.preferences.catalog_enabled = true;
-        view.applied_catalog_enabled = false;
-        assert!(
-            view.source_search_notice()
-                .unwrap()
-                .contains("сохраните изменения")
-        );
-    }
-
-    #[test]
-    fn source_search_notice_does_not_treat_a_disabled_commons_provider_as_enabled() {
-        let mut view = KadrView {
-            applied_catalog_enabled: true,
-            source_preferences: source_preferences::SourcePreferencesEditor::from(
-                SourcePreferencesDraft {
-                    commons_enabled: false,
-                    ..SourcePreferencesDraft::default()
-                },
-            ),
-            ..KadrView::default()
-        };
-        view.model.preferences.torrents_enabled = false;
-        assert!(
-            view.source_search_notice()
-                .unwrap()
-                .contains("доступен, если поставщик включён")
-        );
-        // Permission notices explain consent, not unsaved provider flags.
-        view.model.preferences.torrents_enabled = true;
-        assert!(view.source_search_notice().is_none());
     }
 
     #[test]
@@ -1088,7 +868,7 @@ mod tests {
     }
 
     #[test]
-    fn library_filters_do_not_invent_history_or_resume() {
+    fn library_filters_keep_history_independent_of_favorites_and_progress() {
         let mut row = LibraryRow {
             id: "local:item".into(),
             media_id: "local:item".into(),
@@ -1105,17 +885,13 @@ mod tests {
         assert!(LibraryFilter::All.matches(&row));
         assert!(LibraryFilter::Favorites.matches(&row));
         assert!(!LibraryFilter::History.matches(&row));
+        row.position = Some(25);
+        row.duration = Some(100);
+        assert!(!LibraryFilter::History.matches(&row));
         assert!(!LibraryFilter::Resume.matches(&row));
 
         row.opened_at = Some(100);
         assert!(LibraryFilter::History.matches(&row));
-        assert!(!LibraryFilter::Resume.matches(&row));
-
-        row.position = Some(25);
-        row.duration = Some(100);
-        assert!(LibraryFilter::Resume.matches(&row));
-        row.completed = true;
-        assert!(!LibraryFilter::Resume.matches(&row));
     }
 
     #[test]

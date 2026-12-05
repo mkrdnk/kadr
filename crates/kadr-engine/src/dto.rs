@@ -93,6 +93,7 @@ pub struct Settings {
     pub catalog_enabled: bool,
     /// Explicit proxy endpoint for catalog requests and artwork, not playback.
     pub catalog_proxy: Option<String>,
+    pub trakt_client_id: Option<String>,
     /// Persisting this does not move files. None uses the default cache directory.
     pub cache_directory: Option<PathBuf>,
     pub sidebar_collapsed: bool,
@@ -118,6 +119,7 @@ impl Settings {
             cache_limit_bytes: value.cache_limit_bytes,
             catalog_enabled: value.catalog_enabled,
             catalog_proxy: value.catalog_proxy,
+            trakt_client_id: value.trakt_client_id,
             cache_directory: value.cache_directory,
             sidebar_collapsed: value.sidebar_collapsed,
         }
@@ -130,6 +132,7 @@ impl Settings {
             cache_limit_bytes: self.cache_limit_bytes,
             catalog_enabled: self.catalog_enabled,
             catalog_proxy: self.catalog_proxy,
+            trakt_client_id: self.trakt_client_id,
             cache_directory: self.cache_directory,
             sidebar_collapsed: self.sidebar_collapsed,
         }
@@ -272,32 +275,47 @@ pub struct LibraryProgress {
     pub completed: bool,
 }
 
+#[derive(Clone, PartialEq)]
+pub struct ResumeItem {
+    pub id: String,
+    pub media_id: String,
+    pub title: String,
+    pub poster_url: Option<String>,
+    pub episode: Option<LibraryEpisode>,
+    pub action: kadr_storage::ResumeAction,
+}
+
+impl fmt::Debug for ResumeItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ResumeItem([redacted])")
+    }
+}
+
+impl ResumeItem {
+    pub(crate) fn from_storage(value: kadr_storage::ResumeItem) -> Self {
+        let (title, poster_url) = library_artwork(value.media);
+        Self {
+            id: library_target_id(&value.target),
+            media_id: value.target.media_id.as_str().to_owned(),
+            title,
+            poster_url,
+            episode: value.target.episode.map(LibraryEpisode::from),
+            action: value.action,
+        }
+    }
+}
+
 impl LibraryItem {
     pub(crate) fn from_storage(value: kadr_storage::LibraryItem) -> Self {
-        let id = match value.target.episode {
-            Some(episode) => format!(
-                "{}@{}:{}",
-                value.target.media_id.as_str(),
-                episode.season,
-                episode.episode
-            ),
-            None => value.target.media_id.as_str().to_owned(),
-        };
-        let (title, poster_url) = value.media.map_or_else(
-            || ("Ручной источник".into(), None),
-            |media| (media.title, public_catalog_poster(media.poster_url)),
-        );
+        let (title, poster_url) = library_artwork(value.media);
         Self {
-            id,
+            id: library_target_id(&value.target),
             media_id: value.target.media_id.as_str().to_owned(),
             title,
             poster_url,
             favorite: value.entry.favorite,
             opened_at: value.opened_at,
-            episode: value.target.episode.map(|episode| LibraryEpisode {
-                season: episode.season,
-                number: episode.episode,
-            }),
+            episode: value.target.episode.map(LibraryEpisode::from),
             progress: value.progress.map(|progress| LibraryProgress {
                 position_seconds: progress.position_seconds,
                 duration_seconds: progress.duration_seconds,
@@ -305,6 +323,30 @@ impl LibraryItem {
             }),
         }
     }
+}
+
+impl From<kadr_storage::EpisodeKey> for LibraryEpisode {
+    fn from(episode: kadr_storage::EpisodeKey) -> Self {
+        Self {
+            season: episode.season,
+            number: episode.episode,
+        }
+    }
+}
+
+fn library_target_id(target: &kadr_storage::PlaybackTarget) -> String {
+    let id = target.media_id.as_str();
+    match target.episode {
+        Some(episode) => format!("{id}@{}:{}", episode.season, episode.episode),
+        None => id.to_owned(),
+    }
+}
+
+fn library_artwork(media: Option<kadr_storage::MediaRecord>) -> (String, Option<String>) {
+    media.map_or_else(
+        || ("Ручной источник".into(), None),
+        |media| (media.title, public_catalog_poster(media.poster_url)),
+    )
 }
 
 /// Stored snapshots are not trusted as public assets.
@@ -378,6 +420,7 @@ mod tests {
                                 },
                                 cache_limit_bytes: 123_456_789,
                                 catalog_enabled: !enabled,
+                                trakt_client_id: Some("example-id".into()),
                                 catalog_proxy: enabled.then(|| "socks5h://127.0.0.1:1080".into()),
                                 cache_directory: directory,
                                 sidebar_collapsed: enabled,
