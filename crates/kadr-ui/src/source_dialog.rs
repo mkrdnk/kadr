@@ -14,7 +14,6 @@ pub(super) struct SourceDialogState {
 impl SourceDialogState {
     pub(super) fn show_picker(&mut self) {
         self.importing = false;
-        self.reset();
     }
 
     pub(super) fn reset(&mut self) {
@@ -47,7 +46,6 @@ pub(super) enum SourceDialogCommand {
     ToggleAttach,
     ImportClipboard,
     ImportTorrent,
-    Watch,
 }
 
 impl KadrView {
@@ -80,10 +78,10 @@ impl KadrView {
             SourceDialogCommand::BackToSources => self.source_dialog.importing = false,
             SourceDialogCommand::Select(index) => {
                 if self.visible_sources().iter().any(|row| row.index == *index)
-                    && self.model.accepts(&UiEvent::ChooseSource(*index))
+                    && self.model.accepts(&UiEvent::WatchSource(*index))
                 {
                     self.source_dialog.selected = Some(*index);
-                    self.source_dialog.manual_selection = false;
+                    self.source_dialog.manual_selection = true;
                     self.run_command(&Command::Emit(UiEvent::WatchSource(*index)), cx);
                 }
             }
@@ -103,14 +101,6 @@ impl KadrView {
                         }),
                         cx,
                     );
-                }
-            }
-            SourceDialogCommand::Watch => {
-                if let Some(index) = self.source_dialog.selected {
-                    self.source_dialog.manual_selection = false;
-                    self.run_command(&Command::Emit(UiEvent::WatchSource(index)), cx);
-                } else {
-                    self.run_command(&Command::Emit(UiEvent::Play), cx);
                 }
             }
         }
@@ -145,6 +135,12 @@ impl KadrView {
             .when(self.source_search_notice().is_none(), |content| {
                 content.child(self.compact_discovery_status(cx))
             })
+            .when_some(self.source_feedback(), |content, (message, color)| {
+                content.child(metric(message, color))
+            })
+            .when(self.player_retry_available(), |content| {
+                content.child(self.retry_player_choices(cx))
+            })
             .when(has_rows, |body| body.child(self.compact_source_toolbar(cx)))
             .children(
                 self.visible_source_groups()
@@ -169,7 +165,9 @@ impl KadrView {
             })
             .child(self.torrent_files(cx))
             .when(self.model.source.is_some(), |content| {
-                content.child(body(if self.model.can_play() {
+                content.child(body(if self.player_retry_available() {
+                    "Источник готов к повторному запуску."
+                } else if self.model.can_play() {
                     "Источник готов. Нажмите «Смотреть»."
                 } else if !self.model.files.is_empty() {
                     "Выберите видеофайл для просмотра."
@@ -180,10 +178,6 @@ impl KadrView {
             .when(self.browser_playback_started(), |content| {
                 content.child(browser_warning())
             });
-        let can_watch = self.source_dialog.selected.map_or_else(
-            || self.model.can_play(),
-            |index| self.model.accepts(&UiEvent::WatchSource(index)),
-        );
         let footer = self
             .source_footer(cx)
             .child(
@@ -212,10 +206,14 @@ impl KadrView {
             .when(self.model.can_play(), |footer| {
                 footer.child(self.button(
                     "watch-selected-source",
-                    "Смотреть",
-                    Command::SourceDialog(SourceDialogCommand::Watch),
+                    if self.player_retry_available() {
+                        "Повторить запуск"
+                    } else {
+                        "Смотреть"
+                    },
+                    Command::Emit(UiEvent::Play),
                     true,
-                    can_watch,
+                    true,
                     cx,
                 ))
             });
@@ -368,7 +366,11 @@ impl KadrView {
                     .child(div().flex_1().text_size(px(12.)).child(heading))
                     .child(self.button(
                         "retry-source-dialog",
-                        "Повторить",
+                        if self.model.media.is_some() {
+                            "Обновить список"
+                        } else {
+                            "Повторить"
+                        },
                         Command::Emit(UiEvent::Retry(Section::Sources)),
                         false,
                         self.model.accepts(&UiEvent::Retry(Section::Sources)),
@@ -390,9 +392,6 @@ impl KadrView {
                             .map(|message| body(message.clone())),
                     )
             })
-            .when_some(self.source_feedback(), |status, (message, color)| {
-                status.child(metric(message, color))
-            })
     }
 
     fn source_feedback(&self) -> Option<(&str, u32)> {
@@ -400,11 +399,46 @@ impl KadrView {
         match &self.model.states[Section::Sources.index()] {
             SectionState::Error(message) => Some((message, ERROR)),
             SectionState::Unavailable(message) => Some((message, WARNING)),
-            _ if status.level == StatusLevel::Error => Some((&status.message, ERROR)),
-            _ if status.level == StatusLevel::Warning => Some((&status.message, WARNING)),
-            _ if self.model.preparing => Some((&status.message, MUTED)),
-            _ => None,
+            _ => self
+                .playback_error
+                .as_deref()
+                .map(|message| (message, ERROR))
+                .or(match status.level {
+                    StatusLevel::Error => Some((&status.message, ERROR)),
+                    StatusLevel::Warning => Some((&status.message, WARNING)),
+                    StatusLevel::Info if self.model.preparing => Some((&status.message, MUTED)),
+                    StatusLevel::Info => None,
+                }),
         }
+    }
+
+    fn player_retry_available(&self) -> bool {
+        self.model.can_play() && self.playback_error.is_some()
+    }
+
+    fn retry_player_choices(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .child(body("Плеер по умолчанию"))
+            .children(
+                PlayerChoice::ALL
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, player)| {
+                        let selected = self.model.default_player == player;
+                        self.button(
+                            ("source-retry-player", index),
+                            player.label(),
+                            Command::Emit(UiEvent::SetDefaultPlayer(player)),
+                            selected,
+                            !selected,
+                            cx,
+                        )
+                    }),
+            )
     }
 
     fn compact_source_toolbar(&self, cx: &mut Context<Self>) -> Div {
@@ -467,7 +501,7 @@ impl KadrView {
                         self.action(
                             ("picker-source", row.index),
                             Command::SourceDialog(SourceDialogCommand::Select(row.index)),
-                            self.model.accepts(&UiEvent::ChooseSource(row.index)),
+                            self.model.accepts(&UiEvent::WatchSource(row.index)),
                             cx,
                         )
                         .flex_1()
@@ -564,6 +598,9 @@ impl KadrView {
             .when_some(self.source_feedback(), |content, (message, color)| {
                 content.child(metric(message, color))
             })
+            .when(self.player_retry_available(), |content| {
+                content.child(self.retry_player_choices(cx))
+            })
             .when(self.model.source.is_some(), |content| {
                 // SourcePreview.title may be derived from a private locator.
                 content.child(body("Источник добавлен.")).child(self.torrent_files(cx))
@@ -600,7 +637,11 @@ impl KadrView {
             ))
             .child(self.button(
                 "watch-import",
-                "Смотреть",
+                if self.player_retry_available() {
+                    "Повторить запуск"
+                } else {
+                    "Смотреть"
+                },
                 Command::Emit(UiEvent::Play),
                 true,
                 self.model.can_play(),
@@ -813,6 +854,154 @@ mod tests {
         assert!(view.source_loading());
         view.model.states[Section::Sources.index()] = SectionState::Error("Source failed".into());
         assert!(!view.source_loading());
+    }
+
+    #[test]
+    fn empty_release_search_keeps_refresh_and_manual_import_available() {
+        let mut view = KadrView::new();
+        view.model.media = Some(MediaCard {
+            kind: MediaKind::Series,
+            ..MediaCard::default()
+        });
+        view.model.selected_episode = Some((2, 4));
+        view.model.source_discovery = Some(SourceDiscovery {
+            succeeded: 1,
+            ..SourceDiscovery::default()
+        });
+        view.model.states[Section::Sources.index()] = SectionState::Empty("Поиск завершён.".into());
+        assert_eq!(view.compact_discovery_heading(), "Источники не найдены");
+        assert!(view.model.accepts(&UiEvent::Retry(Section::Sources)));
+        assert!(view.model.accepts(&UiEvent::PasteSource));
+        assert!(view.model.accepts(&UiEvent::OpenTorrent));
+        assert!(!view.model.accepts(&UiEvent::Play));
+        assert_eq!(view.model.selected_episode, Some((2, 4)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn metadata_timeout_returns_to_the_same_picker_and_allows_another_release() {
+        gpui::Application::headless().run(|cx| {
+            let view = cx.new(|_| KadrView::new());
+            let selected = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let _subscription = cx.subscribe(&view, {
+                let selected = selected.clone();
+                move |_, event, _| {
+                    if let UiEvent::WatchSource(index) = event {
+                        selected.borrow_mut().push(*index);
+                    }
+                }
+            });
+            view.update(cx, |view, cx| {
+                view.set_media_detail(
+                    Some(MediaCard {
+                        id: "series".into(),
+                        title: "Series".into(),
+                        kind: MediaKind::Series,
+                        ..MediaCard::default()
+                    }),
+                    cx,
+                );
+                view.set_catalog_episode(Some((2, 4)), cx);
+                view.show_source_overlay(cx);
+                view.set_sources(vec![row(41, false, false), row(9, true, false)], cx);
+                view.run_source_dialog_command(&SourceDialogCommand::Select(41), cx);
+                view.set_playback_active(true, cx);
+                view.set_preparing(true, cx);
+                view.set_section_state(
+                    Section::Sources,
+                    SectionState::Loading("Получение источников и метаданных…".into()),
+                    cx,
+                );
+                assert!(!view.model.accepts(&UiEvent::WatchSource(9)));
+
+                let timeout =
+                    "За 45 секунд не удалось получить список файлов от пиров. Выберите другую раздачу.";
+                view.set_section_state(Section::Sources, SectionState::Error(timeout.into()), cx);
+                view.set_preparing(false, cx);
+                view.set_playback_active(false, cx);
+                view.show_source_overlay(cx);
+                view.sync_source_dialog();
+                assert_eq!(view.source_feedback(), Some((timeout, ERROR)));
+                assert_eq!(view.source_dialog.selected, Some(41));
+                assert_eq!(
+                    view.source_dialog_subtitle().as_deref(),
+                    Some("Series · S02E04")
+                );
+                assert!(!view.model.accepts(&UiEvent::Play));
+                view.run_source_dialog_command(&SourceDialogCommand::Select(9), cx);
+            });
+            assert_eq!(selected.borrow().as_slice(), [41, 9]);
+            cx.spawn(async |cx| cx.update(|cx| cx.quit()).unwrap())
+                .detach();
+        });
+    }
+
+    #[test]
+    fn unrelated_catalog_error_does_not_offer_player_recovery() {
+        let mut view = KadrView::new();
+        view.model.source = Some(SourcePreview {
+            kind: SourceKind::Magnet,
+            title: "Popcorn".into(),
+        });
+        view.model.playback_available = true;
+        assert!(view.model.accepts(&UiEvent::Play));
+        view.model.status = UiStatus::error("Каталог недоступен.");
+        assert!(!view.player_retry_available());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn missing_mpv_keeps_the_prepared_file_available_after_player_change() {
+        gpui::Application::headless().run(|cx| {
+            let view = cx.new(|_| KadrView::new());
+            let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let _subscription = cx.subscribe(&view, {
+                let actions = actions.clone();
+                move |_, event, _| match event {
+                    UiEvent::SetDefaultPlayer(PlayerChoice::Vlc) => {
+                        actions.borrow_mut().push("vlc")
+                    }
+                    UiEvent::Play => actions.borrow_mut().push("play"),
+                    _ => {}
+                }
+            });
+            view.update(cx, |view, cx| {
+                view.set_source_preview(
+                    Some(SourcePreview {
+                        kind: SourceKind::Magnet,
+                        title: "Popcorn".into(),
+                    }),
+                    cx,
+                );
+                view.set_catalog_episode(Some((2, 4)), cx);
+                view.model.selected_file = Some(3);
+                view.set_playback_available(true, cx);
+                view.set_preparing(true, cx);
+                assert!(!view.model.accepts(&UiEvent::Play));
+
+                view.set_preparing(false, cx);
+                let missing = "Плеер не найден. Установите выбранный mpv/VLC или выберите другой.";
+                view.set_playback_error(missing.into(), cx);
+                assert_eq!(view.source_feedback(), Some((missing, ERROR)));
+                assert!(view.player_retry_available());
+                view.run_command(
+                    &Command::Emit(UiEvent::SetDefaultPlayer(PlayerChoice::Vlc)),
+                    cx,
+                );
+                assert_eq!(view.model.default_player, PlayerChoice::Mpv);
+
+                // The controller applies the new player only after PreferencesSaved.
+                view.set_default_player(PlayerChoice::Vlc, cx);
+                assert!(view.player_retry_available());
+                assert_eq!(view.model.selected_episode, Some((2, 4)));
+                assert_eq!(view.model.selected_file, Some(3));
+                assert_eq!(view.model.source.as_ref().unwrap().title, "Popcorn");
+                view.run_command(&Command::Emit(UiEvent::Play), cx);
+            });
+            assert_eq!(actions.borrow().as_slice(), ["vlc", "play"]);
+            cx.spawn(async |cx| cx.update(|cx| cx.quit()).unwrap())
+                .detach();
+        });
     }
 
     #[test]

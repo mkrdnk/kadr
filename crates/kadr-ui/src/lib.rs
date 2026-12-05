@@ -62,6 +62,7 @@ pub struct KadrView {
     modal_from: Option<Section>,
     modal_focus: modal::ModalFocus,
     source_dialog: source_dialog::SourceDialogState,
+    playback_error: Option<String>,
     sidebar_collapsed: bool,
     catalogs: catalog_page::CatalogState,
     detail: detail::DetailState,
@@ -255,7 +256,13 @@ impl KadrView {
     }
 
     pub fn set_source_preview(&mut self, source: Option<SourcePreview>, cx: &mut Context<Self>) {
+        self.playback_error = None;
         self.model.source = source;
+        cx.notify();
+    }
+
+    pub fn set_playback_error(&mut self, message: String, cx: &mut Context<Self>) {
+        self.playback_error = Some(message);
         cx.notify();
     }
 
@@ -273,6 +280,9 @@ impl KadrView {
     }
 
     pub fn set_preparing(&mut self, preparing: bool, cx: &mut Context<Self>) {
+        if preparing {
+            self.playback_error = None;
+        }
         self.model.preparing = preparing;
         cx.notify();
     }
@@ -775,8 +785,10 @@ impl KadrView {
                 match event {
                     UiEvent::WatchMovie | UiEvent::WatchDetail { .. } | UiEvent::FindSources => {
                         self.model.movie_watch_pending = !matches!(event, UiEvent::FindSources);
-                        self.source_quality = SourceQuality::All;
-                        self.source_order_seeds = false;
+                        if self.model.sources.is_empty() {
+                            self.source_quality = SourceQuality::All;
+                            self.source_order_seeds = false;
+                        }
                         cx.notify();
                     }
                     UiEvent::Cancel(Section::Sources) => {

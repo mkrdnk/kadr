@@ -51,6 +51,12 @@ pub(super) enum MovieChoice {
     },
 }
 
+impl MovieChoice {
+    pub(super) fn is_watching_release(self) -> bool {
+        matches!(self, Self::Launching { .. })
+    }
+}
+
 /// Untagged legacy events are meaningful only during explicit preparation.
 #[derive(Default)]
 pub(super) struct SourcePresentation {

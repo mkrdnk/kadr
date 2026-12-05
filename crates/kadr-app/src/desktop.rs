@@ -22,6 +22,7 @@ pub struct Desktop {
     closed: bool,
     active: bool,
     playable: bool,
+    awaiting_launch_status: bool,
     /// Last backend-confirmed settings. The view only displays acknowledged values.
     settings: Option<Settings>,
     /// Preserve consecutive edits while persistence acknowledgments are in flight.
@@ -164,6 +165,7 @@ impl Desktop {
         }
         view.show_source_overlay(cx);
         if !self.sources.discovering()
+            && !self.movie_choice.is_watching_release()
             && self.settings.as_ref().is_some_and(|settings| {
                 settings.catalog_enabled && settings.network.torrents_enabled
             })
@@ -172,19 +174,44 @@ impl Desktop {
         }
     }
 
-    fn start_player(&mut self, command: Command, view: &mut KadrView, cx: &mut Context<KadrView>) {
+    fn start_player(
+        &mut self,
+        command: Command,
+        view: &mut KadrView,
+        cx: &mut Context<KadrView>,
+    ) -> bool {
         self.source_requests.begin();
+        self.awaiting_launch_status = false;
         // Stop must work during metadata resolution and process launch, not just
         // after PlaybackActive(true) eventually arrives from the worker.
         self.active = true;
         view.set_playback_active(true, cx);
-        if self.dispatch(command, view, cx) {
-            view.set_preparing(true, cx);
-            view.set_status(UiStatus::info("Подготавливаем видео…"), cx);
-        } else {
+        if !self.dispatch(command, view, cx) {
             self.active = false;
             view.set_playback_active(false, cx);
+            return false;
         }
+        view.set_preparing(true, cx);
+        view.set_status(UiStatus::info("Подготавливаем видео…"), cx);
+        true
+    }
+
+    fn show_source_preparation(
+        &mut self,
+        status: SectionState,
+        view: &mut KadrView,
+        cx: &mut Context<KadrView>,
+    ) {
+        self.sources.prepare();
+        self.playable = false;
+        view.set_source_discovery(None, cx);
+        view.set_playback_available(false, cx);
+        // The worker still owns these handles while preparing one of them.
+        // A metadata failure can return to the same list.
+        if !self.movie_choice.is_watching_release() {
+            view.set_sources(Vec::new(), cx);
+        }
+        view.set_section_state(Section::Sources, status, cx);
     }
 
     pub fn join(&mut self) -> bool {
@@ -205,6 +232,7 @@ pub fn attach(
         closed: false,
         active: false,
         playable: false,
+        awaiting_launch_status: false,
         settings: None,
         requested_settings: None,
         source_requests: SourceRequests::default(),
@@ -337,6 +365,7 @@ pub fn attach(
                         view.show_source_overlay(cx);
                         if !state.sources.discovering()
                             && state.movie_choice != MovieChoice::Explicit
+                            && !state.movie_choice.is_watching_release()
                         {
                             state.discover(false, view, cx);
                         }
@@ -371,19 +400,25 @@ pub fn attach(
                     );
                 }
                 UiEvent::WatchSource(index) => {
-                    if !state.active {
-                        let resume = state.watch_resume;
-                        state.movie_choice = MovieChoice::Launching {
-                            navigation: view.navigation_revision(),
-                        };
-                        state.sources.prepare();
-                        view.set_source_discovery(None, cx);
-                        state.start_player(
+                    let resume = state.watch_resume;
+                    if !state.active
+                        && state.start_player(
                             Command::WatchSource {
                                 index: *index,
                                 preferences: models::playback_preferences(view.playback_options()),
                                 resume,
                             },
+                            view,
+                            cx,
+                        )
+                    {
+                        state.movie_choice = MovieChoice::Launching {
+                            navigation: view.navigation_revision(),
+                        };
+                        view.set_source_preview(None, cx);
+                        view.set_torrent_files(Vec::new(), cx);
+                        state.show_source_preparation(
+                            SectionState::Loading("Получение источников и метаданных…".into()),
                             view,
                             cx,
                         );
@@ -729,6 +764,9 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
         }
         Event::SourcePreferences(_) => {}
         Event::Status(level, message) => {
+            if std::mem::take(&mut state.awaiting_launch_status) && matches!(level, Level::Error) {
+                view.set_playback_error(message.clone(), cx);
+            }
             view.set_status(
                 match level {
                     Level::Info => UiStatus::info(message),
@@ -745,6 +783,10 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             view.set_sidebar_collapsed(collapsed, cx);
         }
         Event::PlaybackActive(active) => {
+            // A failed launch of a prepared source reports an error status after
+            // releasing playback. Metadata failures have their own SourcesState.
+            state.awaiting_launch_status =
+                !active && state.active && state.playable && view.is_preparing();
             state.active = active;
             view.set_preparing(false, cx);
             view.set_playback_active(active, cx);
@@ -953,14 +995,9 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
         Event::SourcesState(AsyncState::Ready(_)) if state.sources.discovering() => {}
         Event::SourcesState(result) => match result {
             AsyncState::Loading => {
-                state.sources.prepare();
-                view.set_source_discovery(None, cx);
-                state.playable = false;
-                view.set_playback_available(false, cx);
-                view.set_sources(Vec::new(), cx);
-                view.set_section_state(
-                    Section::Sources,
+                state.show_source_preparation(
                     SectionState::Loading("Получение источников и метаданных…".into()),
+                    view,
                     cx,
                 );
             }
@@ -989,12 +1026,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                         return;
                     }
                 }
-                state.sources.prepare();
-                view.set_source_discovery(None, cx);
-                state.playable = false;
-                view.set_playback_available(false, cx);
-                view.set_sources(Vec::new(), cx);
-                view.set_section_state(Section::Sources, SectionState::Error(message), cx);
+                state.show_source_preparation(SectionState::Error(message), view, cx);
             }
         },
         Event::SourceSelected {
