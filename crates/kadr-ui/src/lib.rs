@@ -16,6 +16,7 @@ mod modal;
 mod model;
 mod navigation;
 mod screens;
+pub mod settings_window;
 mod source_dialog;
 
 pub use catalog_page::{CatalogGenre, CatalogPage, CatalogRequest, CatalogSort};

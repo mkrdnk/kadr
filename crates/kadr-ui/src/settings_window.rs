@@ -1,0 +1,531 @@
+//! A standalone settings view. Subscribe to its intents before presenting it.
+//! The controller provides snapshots, reports apply results and handles actions.
+
+mod fields;
+mod layout;
+mod model;
+
+pub use model::*;
+
+use std::collections::{HashMap, HashSet};
+
+use gpui::{
+    AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ScrollHandle,
+    Subscription, Window, point, px,
+};
+
+use crate::{RateLimit, input::TextInput};
+use fields::{Draft, EditField, Setting};
+
+#[derive(Clone)]
+enum Command {
+    Change(SettingsChange),
+    Action(SettingsAction),
+    Custom(EditField),
+    Save(EditField),
+    Section(SettingsSection),
+    Cancel,
+    Confirm,
+}
+
+#[derive(Clone, Copy)]
+enum Confirmation {
+    Action(SettingsAction),
+    Torrents(bool),
+}
+
+struct Editor {
+    input: Entity<TextInput>,
+    draft: Draft,
+}
+
+struct Controls {
+    search: Entity<TextInput>,
+    root: FocusHandle,
+    cancel: FocusHandle,
+    confirm: FocusHandle,
+    navigation: HashMap<SettingsSection, FocusHandle>,
+    rows: HashMap<Setting, FocusHandle>,
+    editors: HashMap<EditField, Editor>,
+    _search_listener: Subscription,
+}
+
+/// Reusable native-window content. File, engine, clipboard and system actions
+/// are requested through [SettingsIntent].
+pub struct SettingsWindow {
+    model: SettingsModel,
+    section: SettingsSection,
+    controls: Option<Controls>,
+    query: String,
+    scroll: ScrollHandle,
+    visible_rows: Vec<(usize, Setting)>,
+    field_status: HashMap<SettingsField, SettingsStatus>,
+    action_status: HashMap<SettingsAction, SettingsStatus>,
+    custom: HashSet<EditField>,
+    confirmation: Option<Confirmation>,
+    return_focus: Option<FocusHandle>,
+    focus_editor: Option<EditField>,
+}
+
+impl EventEmitter<SettingsIntent> for SettingsWindow {}
+
+impl SettingsWindow {
+    pub fn new(model: SettingsModel) -> Self {
+        Self {
+            model,
+            section: SettingsSection::default(),
+            controls: None,
+            query: String::new(),
+            scroll: ScrollHandle::new(),
+            visible_rows: Vec::new(),
+            field_status: HashMap::new(),
+            action_status: HashMap::new(),
+            custom: HashSet::new(),
+            confirmation: None,
+            return_focus: None,
+            focus_editor: None,
+        }
+    }
+
+    pub fn with_section(mut self, section: SettingsSection) -> Self {
+        self.section = section;
+        self
+    }
+
+    pub fn section(&self) -> SettingsSection {
+        self.section
+    }
+
+    /// Also used for deep links. Navigation clears an active search.
+    pub fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        if self.section != section {
+            self.section = section;
+            cx.emit(SettingsIntent::SectionSelected(section));
+        }
+        if !self.query.is_empty() {
+            self.query.clear();
+            if let Some(controls) = &self.controls {
+                controls
+                    .search
+                    .update(cx, |input, cx| input.set_value(String::new(), cx));
+            }
+        }
+        self.reset_scroll();
+        cx.notify();
+    }
+
+    /// Publish the acknowledged snapshot before reporting a successful result.
+    /// An unrelated snapshot preserves any input the user is still editing.
+    pub fn update_model(&mut self, model: SettingsModel, cx: &mut Context<Self>) {
+        self.custom.retain(|edit| match edit {
+            EditField::Download => self.model.values.download == model.values.download,
+            EditField::Upload => self.model.values.upload == model.values.upload,
+            EditField::CacheLimit => self.model.values.cache_limit == model.values.cache_limit,
+            _ => false,
+        });
+        if let Some(controls) = &mut self.controls {
+            for (&field, editor) in &mut controls.editors {
+                let incoming = field.value(&model);
+                if editor
+                    .draft
+                    .synchronize(editor.input.read(cx).value(), incoming)
+                {
+                    editor.input.update(cx, |input, cx| {
+                        input.set_value(editor.draft.baseline.clone(), cx)
+                    });
+                }
+            }
+        }
+        self.model = model;
+        cx.notify();
+    }
+
+    pub fn set_field_status(
+        &mut self,
+        field: SettingsField,
+        status: SettingsStatus,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(controls) = &mut self.controls
+            && let Some(edit) = EditField::ALL
+                .into_iter()
+                .find(|edit| edit.field() == field)
+        {
+            let editor = controls.editors.get_mut(&edit).expect("editor initialized");
+            if status != SettingsStatus::Applying {
+                editor.draft.submitted = None;
+            }
+        }
+        self.field_status.insert(field, status);
+        cx.notify();
+    }
+
+    pub fn set_action_status(
+        &mut self,
+        action: SettingsAction,
+        status: SettingsStatus,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(
+            status,
+            SettingsStatus::Applied | SettingsStatus::NextSession
+        ) {
+            match action {
+                SettingsAction::Reset(section) => self.reset_drafts(Some(section), cx),
+                SettingsAction::RecoverConfig => self.reset_drafts(None, cx),
+                _ => {}
+            }
+        }
+        self.action_status.insert(action, status);
+        cx.notify();
+    }
+
+    fn reset_drafts(&mut self, section: Option<SettingsSection>, cx: &mut Context<Self>) {
+        let included =
+            |field: SettingsField| section.is_none_or(|section| field.section() == section);
+        self.custom.retain(|edit| !included(edit.field()));
+        self.field_status.retain(|&field, _| !included(field));
+        if let Some(controls) = &mut self.controls {
+            for (&field, editor) in &mut controls.editors {
+                if included(field.field()) {
+                    editor.draft.submitted = None;
+                    editor.input.update(cx, |input, cx| {
+                        input.set_value(editor.draft.baseline.clone(), cx)
+                    });
+                }
+            }
+        }
+    }
+
+    fn controls(&self) -> &Controls {
+        self.controls.as_ref().expect("settings initialized")
+    }
+
+    fn initialize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.controls.is_some() {
+            return;
+        }
+        // The text input uses the same IME and keyboard bindings as the shell.
+        // Register once for standalone use even when the shell was never shown.
+        if cx.try_global::<InputBindings>().is_none() {
+            crate::input::init(cx);
+            cx.set_global(InputBindings);
+        }
+        let search = cx.new(|cx| TextInput::new("", "Поиск настроек", cx));
+        let search_listener = cx.observe(&search, |view, input, cx| {
+            let value = input.read(cx).value();
+            if view.query != value {
+                view.query = value.into();
+                view.reset_scroll();
+                cx.notify();
+            }
+        });
+        let navigation = SettingsSection::ALL
+            .into_iter()
+            .map(|section| (section, cx.focus_handle().tab_index(0).tab_stop(true)))
+            .collect();
+        let rows = SettingsSection::ALL
+            .into_iter()
+            .flat_map(fields::settings)
+            .map(|&setting| (setting, cx.focus_handle().tab_stop(false)))
+            .collect();
+        let editors = EditField::ALL
+            .into_iter()
+            .map(|field| {
+                let baseline = field.value(&self.model);
+                let input = cx.new(|cx| TextInput::new(baseline.clone(), field.placeholder(), cx));
+                let draft = Draft {
+                    baseline,
+                    submitted: None,
+                };
+                (field, Editor { input, draft })
+            })
+            .collect();
+        cx.focus_view(&search, window);
+        self.controls = Some(Controls {
+            search,
+            root: cx.focus_handle(),
+            cancel: cx.focus_handle().tab_stop(true),
+            confirm: cx.focus_handle().tab_stop(true),
+            navigation,
+            rows,
+            editors,
+            _search_listener: search_listener,
+        });
+    }
+
+    fn reset_scroll(&self) {
+        self.scroll.set_offset(point(px(0.), px(0.)));
+    }
+
+    fn field_available(&self, field: SettingsField) -> bool {
+        self.model.config_error.is_none()
+            && self.field_status.get(&field) != Some(&SettingsStatus::Applying)
+            && self
+                .action_status
+                .get(&SettingsAction::Reset(field.section()))
+                != Some(&SettingsStatus::Applying)
+    }
+
+    fn action_available(&self, action: SettingsAction) -> bool {
+        if self.action_status.get(&action) == Some(&SettingsStatus::Applying) {
+            return false;
+        }
+        match action {
+            SettingsAction::Reset(section) => {
+                self.model.config_error.is_none()
+                    && !self.field_status.iter().any(|(field, status)| {
+                        field.section() == section && *status == SettingsStatus::Applying
+                    })
+                    && (section != SettingsSection::Cache
+                        || self.action_status.get(&SettingsAction::ChooseCacheFolder)
+                            != Some(&SettingsStatus::Applying))
+            }
+            SettingsAction::RecoverConfig => self.model.config_error.is_some(),
+            SettingsAction::ClearHistory => !self.model.playback_active,
+            SettingsAction::ChooseCacheFolder => self.field_available(SettingsField::CacheFolder),
+            SettingsAction::OpenCacheFolder => self.model.cache_folder.is_some(),
+            SettingsAction::OpenConfig | SettingsAction::CopyConfigPath => {
+                self.model.config_path.is_some()
+            }
+            _ => true,
+        }
+    }
+
+    fn emit_change(&mut self, change: SettingsChange, cx: &mut Context<Self>) {
+        self.set_field_status(change.field(), SettingsStatus::Applying, cx);
+        cx.emit(SettingsIntent::Change(change));
+    }
+
+    fn emit_action(&mut self, action: SettingsAction, cx: &mut Context<Self>) {
+        self.set_action_status(action, SettingsStatus::Applying, cx);
+        cx.emit(SettingsIntent::Action(action));
+    }
+
+    fn open_confirmation(
+        &mut self,
+        confirmation: Confirmation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirmation = Some(confirmation);
+        self.return_focus = window.focused(cx);
+        window.focus(&self.controls().cancel);
+        cx.notify();
+    }
+
+    fn close_confirmation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Confirmation> {
+        if let Some(focus) = self.return_focus.take() {
+            window.focus(&focus);
+        }
+        cx.notify();
+        self.confirmation.take()
+    }
+
+    fn change(&mut self, change: SettingsChange, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.field_available(change.field()) {
+            return;
+        }
+        let custom = match &change {
+            SettingsChange::Download(RateLimit::Paused | RateLimit::Unlimited) => {
+                Some(EditField::Download)
+            }
+            SettingsChange::Upload(RateLimit::Paused | RateLimit::Unlimited) => {
+                Some(EditField::Upload)
+            }
+            SettingsChange::CacheLimit(SettingsCacheLimit::Auto) => Some(EditField::CacheLimit),
+            _ => None,
+        };
+        if let Some(edit) = custom {
+            self.custom.remove(&edit);
+            cx.notify();
+        }
+        if change.matches(&self.model.values) {
+            return;
+        }
+        match change {
+            SettingsChange::TorrentsEnabled(enable) if enable || self.model.playback_active => {
+                self.open_confirmation(Confirmation::Torrents(enable), window, cx);
+            }
+            _ => self.emit_change(change, cx),
+        }
+    }
+
+    fn save(&mut self, field: EditField, cx: &mut Context<Self>) {
+        if !self.field_available(field.field()) {
+            return;
+        }
+        let value = self.controls().editors[&field]
+            .input
+            .read(cx)
+            .value()
+            .to_owned();
+        match field.parse(&value) {
+            Ok(change) if change.matches(&self.model.values) => {
+                let canonical = field.value(&self.model);
+                self.controls().editors[&field]
+                    .input
+                    .update(cx, |input, cx| input.set_value(canonical, cx));
+                self.set_field_status(field.field(), SettingsStatus::Idle, cx);
+            }
+            Ok(change) => {
+                self.controls
+                    .as_mut()
+                    .expect("settings initialized")
+                    .editors
+                    .get_mut(&field)
+                    .expect("editor initialized")
+                    .draft
+                    .submitted = Some(value);
+                self.emit_change(change, cx);
+            }
+            Err(message) => {
+                self.set_field_status(field.field(), SettingsStatus::Error(message.into()), cx)
+            }
+        }
+    }
+
+    fn dispatch(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            Command::Change(change) => self.change(change, window, cx),
+            Command::Action(action) if self.action_available(action) => match action {
+                SettingsAction::ClearCache
+                | SettingsAction::ClearHistory
+                | SettingsAction::Reset(_)
+                | SettingsAction::RecoverConfig => {
+                    self.open_confirmation(Confirmation::Action(action), window, cx);
+                }
+                _ => self.emit_action(action, cx),
+            },
+            Command::Action(_) => {}
+            Command::Custom(edit) if self.field_available(edit.field()) => {
+                self.custom.insert(edit);
+                self.focus_editor = Some(edit);
+                cx.notify();
+            }
+            Command::Custom(_) => {}
+            Command::Save(edit) => self.save(edit, cx),
+            Command::Section(section) => self.select_section(section, cx),
+            Command::Cancel => {
+                self.close_confirmation(window, cx);
+            }
+            Command::Confirm => match self.close_confirmation(window, cx) {
+                Some(Confirmation::Action(action)) if self.action_available(action) => {
+                    self.emit_action(action, cx);
+                }
+                Some(Confirmation::Torrents(enable))
+                    if self.field_available(SettingsField::TorrentsEnabled) =>
+                {
+                    self.emit_change(SettingsChange::TorrentsEnabled(enable), cx);
+                }
+                _ => {}
+            },
+        }
+    }
+
+    fn focused_row(&self, window: &Window, cx: &Context<Self>) -> Option<usize> {
+        self.visible_rows.iter().find_map(|&(index, row)| {
+            self.controls().rows[&row]
+                .contains_focused(window, cx)
+                .then_some(index)
+        })
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "escape" if event.is_held => {}
+            "escape" if self.confirmation.is_some() => {
+                self.close_confirmation(window, cx);
+            }
+            "escape" => cx.emit(SettingsIntent::Close),
+            "tab" if self.confirmation.is_some() => {
+                let controls = self.controls();
+                let next = if controls.cancel.is_focused(window) {
+                    &controls.confirm
+                } else {
+                    &controls.cancel
+                };
+                window.focus(next);
+            }
+            "tab" => {
+                let previous = self.focused_row(window, cx);
+                if event.keystroke.modifiers.shift {
+                    window.focus_prev();
+                } else {
+                    window.focus_next();
+                }
+                if let Some(index) = self.focused_row(window, cx)
+                    && previous != Some(index)
+                {
+                    self.scroll.scroll_to_item(index);
+                    cx.notify();
+                }
+            }
+            "f" if self.confirmation.is_none() && event.keystroke.modifiers.secondary() => {
+                cx.focus_view(&self.controls().search, window);
+            }
+            "down"
+                if self.confirmation.is_none()
+                    && self
+                        .controls()
+                        .search
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window) =>
+            {
+                self.focus_first_result(window, cx);
+            }
+            "up" | "left" | "down" | "right" if self.confirmation.is_none() => {
+                let navigation = &self.controls().navigation;
+                let Some(index) = SettingsSection::ALL
+                    .iter()
+                    .position(|section| navigation[section].is_focused(window))
+                else {
+                    return;
+                };
+                let count = SettingsSection::ALL.len();
+                let offset = if matches!(event.keystroke.key.as_str(), "up" | "left") {
+                    count - 1
+                } else {
+                    1
+                };
+                let next = SettingsSection::ALL[(index + offset) % count];
+                window.focus(&navigation[&next]);
+                self.select_section(next, cx);
+            }
+            "enter" if !event.is_held && self.confirmation.is_none() => {
+                let controls = self.controls();
+                if controls.search.read(cx).focus_handle(cx).is_focused(window) {
+                    self.focus_first_result(window, cx);
+                } else if let Some((&edit, _)) = controls
+                    .editors
+                    .iter()
+                    .find(|(_, editor)| editor.input.read(cx).focus_handle(cx).is_focused(window))
+                {
+                    self.save(edit, cx);
+                } else {
+                    return;
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn focus_first_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.query.trim().is_empty() {
+            window.focus(&self.controls().navigation[&self.section]);
+        } else if let Some(&(index, row)) = self.visible_rows.first() {
+            window.focus(&self.controls().rows[&row]);
+            self.scroll.scroll_to_item(index);
+            cx.notify();
+        }
+    }
+}
+
+struct InputBindings;
+impl gpui::Global for InputBindings {}
