@@ -338,6 +338,14 @@ impl Worker {
             != self.settings.preferred_resolution
             || next.preferred_language != self.settings.preferred_language
             || next.subtitles != self.settings.subtitles;
+        if catalog_changed
+            || proxy_changed
+            || cache_update.is_some()
+            || next.network != self.settings.network
+            || !next.prefetch_next_episode
+        {
+            self.cancel_episode_preparation(false).await;
+        }
         self.settings = next;
         if let Some((mut update, same_target)) = cache_update {
             if same_target && let Some(previous) = self.pending_cache.take() {
@@ -413,7 +421,7 @@ impl Worker {
                 }
             }
         }
-        let cache = pending.replacement.as_ref().or(self.cache.as_ref());
+        let cache = pending.replacement.as_ref().or(self.cache.as_deref());
         if let Some(cache) = cache
             && let Err(error) = cache.set_policy(cache_policy(self.settings.cache_limit))
         {
@@ -428,7 +436,7 @@ impl Worker {
             return;
         }
         if let Some(replacement) = pending.replacement.take() {
-            let old = self.cache.replace(replacement);
+            let old = self.cache.replace(Arc::new(replacement));
             if pending.clear_old
                 && let Some(old) = old
                 && let Err(error) = old.clear_inactive()

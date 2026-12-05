@@ -40,6 +40,7 @@ use super::{
 };
 
 mod discovery;
+mod episode;
 mod settings;
 mod tracker;
 
@@ -48,6 +49,7 @@ enum LibraryOpen {
     Restore,
     Desktop,
     NextEpisode,
+    PlaybackNext,
 }
 
 #[derive(Clone)]
@@ -162,9 +164,9 @@ impl Selection {
 
 struct Active {
     stream: Stream,
+    selection: Selection,
     settings: UserSettings,
     preferences: PlaybackPreferences,
-    indexed_seeds: Option<u32>,
     player: Option<PlayerSession>,
     browser: bool,
     stop: CancellationToken,
@@ -175,6 +177,7 @@ struct Active {
     progress_saved: bool,
     progress_failed: bool,
     last_progress: Option<PlaybackProgress>,
+    eof: bool,
 }
 
 enum CatalogAnswer {
@@ -216,7 +219,7 @@ struct Worker {
     settings_file: SettingsFile,
     settings_error: Option<String>,
     app_state: AppState,
-    cache: Option<CacheManager>,
+    cache: Option<Arc<CacheManager>>,
     cache_limit: kadr_storage::CacheLimit,
     cache_directory: Option<PathBuf>,
     pending_cache: Option<settings::PendingCache>,
@@ -236,6 +239,7 @@ struct Worker {
     pending_tracker: Option<tracker::Pending>,
     tracker_vault: tracker::Vault,
     active: Option<Active>,
+    next_episode: Option<episode::Next>,
     save: Option<JoinHandle<SaveResult>>,
     save_stop: Option<CancellationToken>,
     save_generation: u64,
@@ -285,7 +289,8 @@ pub(super) async fn run(
                 &format!("Кэш недоступен: {}.", settings::cache_error(error)),
             );
         })
-        .ok();
+        .ok()
+        .map(Arc::new);
     let trakt_id = option_env!("KADR_TRAKT_CLIENT_ID")
         .filter(|id| kadr_core::catalog::valid_trakt_client_id(id));
     #[cfg(test)]
@@ -339,6 +344,7 @@ pub(super) async fn run(
         pending_tracker: None,
         tracker_vault: tracker::Vault::default(),
         active: None,
+        next_episode: None,
         save: None,
         save_stop: None,
         save_generation: 0,
@@ -396,9 +402,11 @@ pub(super) async fn run(
                 worker.publish_library();
                 worker.publish_transfer();
                 if worker.active.as_ref().is_some_and(|active| active.player.is_none() && !active.browser) {
-                    worker.close_active("Загрузка для сохранения завершена.").await;
+                    let eof = worker.active.as_ref().is_some_and(|active| active.eof);
+                    worker.finish_active("Загрузка для сохранения завершена.", eof).await;
                 }
             },
+            result = episode::wait(&mut worker.next_episode) => worker.episode_prepared(result).await,
             Some(_) = worker.catalog_jobs.join_next(), if !worker.catalog_jobs.is_empty() => {},
             _ = tick.tick(), if worker.active.is_some() => worker.tick().await,
         }
@@ -460,6 +468,26 @@ impl Worker {
                 self.send(Event::PlaybackActive(false));
             }
             return;
+        }
+        if self.active.is_none()
+            && matches!(
+                &request.command,
+                Command::OpenMedia(_)
+                    | Command::SelectEpisode(..)
+                    | Command::AssignEpisode(..)
+                    | Command::ImportSource { .. }
+                    | Command::SelectSource(_)
+                    | Command::ChooseSource(_)
+                    | Command::ChooseTorrentFile(_)
+                    | Command::OpenNextEpisode(_)
+                    | Command::OpenDesktopLibrary(_)
+                    | Command::PrepareLibraryPlayback(_)
+                    | Command::OpenLibrary(_)
+                    | Command::ClearHistory
+                    | Command::UnlinkMedia
+            )
+        {
+            self.cancel_episode_preparation(true).await;
         }
         match request.command {
             Command::Browse => {
@@ -746,7 +774,10 @@ impl Worker {
                     self.sign_in_tracker(username, password, cancel).await;
                 }
             }
-            Command::ForgetRuTracker => self.forget_tracker(cancel).await,
+            Command::ForgetRuTracker => {
+                self.cancel_episode_preparation(false).await;
+                self.forget_tracker(cancel).await;
+            }
             Command::ChooseTorrentFile(index) => {
                 if self.idle() {
                     self.choose_file(index);
@@ -826,6 +857,7 @@ impl Worker {
             Command::SetResumeHidden { media_id, hidden } => {
                 self.set_resume_hidden(media_id, hidden)
             }
+            Command::PlayNextEpisode(id) => self.play_next_episode(&id, cancel).await,
             Command::OpenNextEpisode(id) => {
                 if self.idle() {
                     self.open_library(&id, cancel, LibraryOpen::NextEpisode)
@@ -858,9 +890,13 @@ impl Worker {
             Command::SetSidebarCollapsed(collapsed) => {
                 self.patch_app_state(AppStatePatch::SidebarCollapsed(collapsed))
             }
-            Command::SetSourcePreferences(preferences) => self.set_source_preferences(preferences),
+            Command::SetSourcePreferences(preferences) => {
+                self.cancel_episode_preparation(false).await;
+                self.set_source_preferences(preferences);
+            }
             Command::ClearCache => {
-                match self.cache.as_ref().map(CacheManager::clear_inactive) {
+                self.cancel_episode_preparation(false).await;
+                match self.cache.as_deref().map(CacheManager::clear_inactive) {
                     Some(Ok(usage)) => {
                         self.send(Event::CacheUsage(super::CacheUsage::from_cache(usage)));
                         self.status(Level::Info, "Неактивный кэш очищен. Активная сессия и сохранённые файлы не удалены.");
@@ -909,6 +945,9 @@ impl Worker {
                 }
             }
             Command::CancelSources | Command::Cancel => {
+                if matches!(request.command, Command::Cancel) {
+                    self.cancel_episode_preparation(true).await;
+                }
                 self.reset_tracker_prompt();
                 self.discovery.clear();
                 if self.active.is_none() {
@@ -1386,10 +1425,22 @@ impl Worker {
         preferences: PlaybackPreferences,
         cancel: CancellationToken,
     ) {
+        self.start_playback(resume, player, preferences, cancel, None)
+            .await;
+    }
+
+    async fn start_playback(
+        &mut self,
+        resume: bool,
+        player: PlayerChoice,
+        preferences: PlaybackPreferences,
+        cancel: CancellationToken,
+        mut prepared_stream: Option<Stream>,
+    ) -> bool {
         if let Err(error) = super::playback::validate_preferences(&preferences) {
             self.send(Event::PlaybackActive(false));
             self.playback_failed(&error.to_string());
-            return;
+            return false;
         }
         if self.active.is_some() {
             self.status(
@@ -1397,18 +1448,24 @@ impl Worker {
                 "Сессия уже активна. Используйте «Открыть в…» для смены плеера.",
             );
             self.send(Event::PlaybackActive(true));
-            return;
+            return false;
         }
+        self.cancel_episode_preparation(true).await;
         self.apply_pending_cache();
-        let result = self.open_active(preferences, cancel.clone()).await;
+        let result = self
+            .open_active(preferences, cancel.clone(), &mut prepared_stream)
+            .await;
         match result {
             Ok(active) => self.active = Some(active),
             Err(error) => {
+                if let Some(mut stream) = prepared_stream {
+                    stream.stop().await;
+                }
                 self.send(Event::PlaybackActive(false));
                 if !cancel.is_cancelled() {
                     self.playback_failed(&error.to_string());
                 }
-                return;
+                return false;
             }
         }
         self.status(Level::Info, "Открываем плеер…");
@@ -1417,10 +1474,12 @@ impl Worker {
             if !cancel.is_cancelled() {
                 self.playback_failed(&error.to_string());
             }
+            false
         } else {
             self.send(Event::PlaybackActive(true));
             self.publish_transfer();
             self.publish_library();
+            true
         }
     }
 
@@ -1428,6 +1487,7 @@ impl Worker {
         &mut self,
         preferences: PlaybackPreferences,
         cancel: CancellationToken,
+        prepared_stream: &mut Option<Stream>,
     ) -> io::Result<Active> {
         self.saving.clear();
         let selection = self
@@ -1480,28 +1540,34 @@ impl Worker {
             }
             _ => None,
         };
-        let mut stream = match &selection.origin {
-            Origin::Saved { path, .. } => Stream::saved(path.clone(), cancel.child_token()).await?,
-            Origin::Manual { source, .. } if source.http_url().is_some() => {
-                Stream::http(source, cancel.child_token()).await?
-            }
-            origin => {
-                let prepared = origin
-                    .prepared()
-                    .ok_or_else(|| io::Error::other("Метаданные торрента не получены."))?;
-                let file_id = selection
-                    .file_id
-                    .ok_or_else(|| io::Error::other("Выберите видеофайл торрента."))?;
-                Stream::torrent(
-                    prepared,
-                    file_id,
-                    self.cache.as_ref().ok_or_else(|| {
-                        io::Error::other("Каталог кэша недоступен. Проверьте настройки кэша.")
-                    })?,
-                    self.torrent_options()?,
-                    cancel.child_token(),
-                )
-                .await?
+        let mut stream = if let Some(stream) = prepared_stream.take() {
+            stream
+        } else {
+            match &selection.origin {
+                Origin::Saved { path, .. } => {
+                    Stream::saved(path.clone(), cancel.child_token()).await?
+                }
+                Origin::Manual { source, .. } if source.http_url().is_some() => {
+                    Stream::http(source, cancel.child_token()).await?
+                }
+                origin => {
+                    let prepared = origin
+                        .prepared()
+                        .ok_or_else(|| io::Error::other("Метаданные торрента не получены."))?;
+                    let file_id = selection
+                        .file_id
+                        .ok_or_else(|| io::Error::other("Выберите видеофайл торрента."))?;
+                    Stream::torrent(
+                        prepared,
+                        file_id,
+                        self.cache.as_ref().ok_or_else(|| {
+                            io::Error::other("Каталог кэша недоступен. Проверьте настройки кэша.")
+                        })?,
+                        self.torrent_options()?,
+                        cancel.child_token(),
+                    )
+                    .await?
+                }
             }
         };
         if let Some(path) = saved_association
@@ -1520,9 +1586,9 @@ impl Worker {
         }
         Ok(Active {
             stream,
+            selection,
             settings: self.settings.clone(),
             preferences,
-            indexed_seeds: selection.indexed_seeds,
             player: None,
             browser: false,
             stop: cancel,
@@ -1533,6 +1599,7 @@ impl Worker {
             progress_saved: false,
             progress_failed: false,
             last_progress,
+            eof: false,
         })
     }
 
@@ -1640,7 +1707,9 @@ impl Worker {
     }
 
     async fn switch_player(&mut self, preference: PlayerPreference) {
+        self.cancel_episode_preparation(true).await;
         if let Some(active) = &mut self.active {
+            active.eof = false;
             if let Some(mut player) = active.player.take() {
                 let _ = player.stop().await;
             }
@@ -1667,9 +1736,19 @@ impl Worker {
             return;
         };
         let mut exited = None;
+        let mut near_end = false;
+        let mut before_window = false;
         if let Some(player) = &mut active.player {
             match player.snapshot(&active.stop).await {
                 Ok(snapshot) => {
+                    if active.stop.is_cancelled() {
+                        return;
+                    }
+                    active.eof |= snapshot.completed;
+                    if let Some(remaining) = episode::remaining(&snapshot) {
+                        near_end = remaining <= episode::MAX_REMAINING_SECONDS;
+                        before_window = !near_end;
+                    }
                     let progress = if let Telemetry::Seconds(position) = snapshot.position {
                         let duration = match snapshot.duration {
                             Telemetry::Seconds(duration)
@@ -1729,6 +1808,13 @@ impl Worker {
                 EngineState::Error | EngineState::Stopped
             )
         });
+        let eof = active.eof;
+        if before_window && !eof {
+            self.cancel_distant_episode().await;
+        }
+        if !torrent_failed && exited != Some(false) && (near_end || eof) {
+            self.consider_next_episode(near_end && !eof && exited.is_none());
+        }
         if exited == Some(false) || torrent_failed {
             self.close_active("").await;
             self.playback_failed(if torrent_failed {
@@ -1749,7 +1835,7 @@ impl Worker {
                     "Плеер завершён; сохранение файла продолжается. «Стоп» отменит его.",
                 );
             } else {
-                self.close_active("Плеер завершил работу.").await;
+                self.finish_active("Плеер завершил работу.", eof).await;
             }
         }
         self.publish_transfer();
@@ -1760,10 +1846,11 @@ impl Worker {
             self.status(Level::Warning, "Сохранение уже выполняется.");
             return;
         }
-        let Some(active) = self.active.as_ref() else {
+        if self.active.is_none() {
             self.status(Level::Warning, "Сначала запустите выбранный источник.");
             return;
-        };
+        }
+        let active = self.active.as_ref().expect("active session");
         self.saving.clear();
         let target = active.target.clone();
         let positional = active.stream.bytes.clone();
@@ -1826,6 +1913,7 @@ impl Worker {
                 }
             }
         };
+        self.cancel_episode_preparation(false).await;
         if let Some(cache) = &self.cache
             && let Err(error) = cache.check_save_capacity(&parent, source.len())
         {
@@ -1887,6 +1975,13 @@ impl Worker {
     }
 
     async fn close_active(&mut self, message: &str) {
+        self.finish_active(message, false).await;
+    }
+
+    async fn finish_active(&mut self, message: &str, retain_next: bool) {
+        if !retain_next {
+            self.cancel_episode_preparation(true).await;
+        }
         if let Some(stop) = self.save_stop.take() {
             stop.cancel();
         }
@@ -1902,7 +1997,9 @@ impl Worker {
         if let Some(mut player) = active.player.take() {
             let _ = player.stop().await;
         }
-        active.stream.stop().await;
+        if !retain_next || !self.retain_episode_torrent(&mut active.stream).await {
+            active.stream.stop().await;
+        }
         let mut message = message.to_owned();
         if active.progress_failed {
             message.push_str(" Последний прогресс не удалось сохранить.");
@@ -1979,7 +2076,7 @@ impl Worker {
             (
                 stage,
                 Some(TorrentTransferStatus {
-                    indexed_seeds: active.indexed_seeds,
+                    indexed_seeds: active.selection.indexed_seeds,
                     download_bps: initialized.then_some(stats.download_bps),
                     upload_bps: initialized.then_some(stats.upload_bps),
                     peers: initialized.then_some(stats.peers),
@@ -2123,13 +2220,21 @@ impl Worker {
             suggested_filename: String::new(),
         });
         let item = parse_library_target(id).and_then(|target| {
-            if mode != LibraryOpen::NextEpisode {
+            if matches!(mode, LibraryOpen::Restore | LibraryOpen::Desktop) {
                 return self.storage.library_target(&target).ok().flatten();
             }
-            let resume = self.storage.resume_item(&target.media_id).ok().flatten()?;
-            if resume.target != target || resume.action != ResumeAction::NextEpisode {
-                return None;
-            }
+            let media = if mode == LibraryOpen::NextEpisode {
+                let resume = self.storage.resume_item(&target.media_id).ok().flatten()?;
+                if resume.target != target || resume.action != ResumeAction::NextEpisode {
+                    return None;
+                }
+                resume.media
+            } else {
+                if let Some(item) = self.storage.library_target(&target).ok().flatten() {
+                    return Some(item);
+                }
+                self.storage.media_record(&target.media_id).ok().flatten()
+            };
             let entry = self
                 .storage
                 .library_entry(&target.media_id)
@@ -2137,7 +2242,7 @@ impl Worker {
                 .flatten()?;
             Some(kadr_storage::LibraryItem {
                 entry,
-                media: resume.media,
+                media,
                 target,
                 opened_at: None,
                 progress: None,
@@ -2163,29 +2268,34 @@ impl Worker {
             .into_iter()
             .map(snapshot_episode)
             .collect();
-        self.media = item.media.map(|record| Media {
-            id: record.id.as_str().to_owned(),
-            external: Default::default(),
-            title: record.title,
-            original_title: record.original_title,
-            year: record.year,
-            rating_tenths: None,
-            runtime_minutes: None,
-            genres: Vec::new(),
-            certification: None,
-            external_ratings: Vec::new(),
-            kind: if record.kind == kadr_storage::MediaKind::Series {
-                MediaKind::Series
-            } else {
-                MediaKind::Movie
-            },
-            description: record.description,
-            poster_url: super::dto::public_catalog_poster(record.poster_url),
-            backdrop_url: None,
-            attribution: record.attribution,
-            episodes,
-            license: None,
-            source_page: String::new(),
+        let current_media = self.media.take().filter(|media| {
+            mode == LibraryOpen::PlaybackNext && media.id == target.media_id.as_str()
+        });
+        self.media = current_media.or_else(|| {
+            item.media.map(|record| Media {
+                id: record.id.as_str().to_owned(),
+                external: Default::default(),
+                title: record.title,
+                original_title: record.original_title,
+                year: record.year,
+                rating_tenths: None,
+                runtime_minutes: None,
+                genres: Vec::new(),
+                certification: None,
+                external_ratings: Vec::new(),
+                kind: if record.kind == kadr_storage::MediaKind::Series {
+                    MediaKind::Series
+                } else {
+                    MediaKind::Movie
+                },
+                description: record.description,
+                poster_url: super::dto::public_catalog_poster(record.poster_url),
+                backdrop_url: None,
+                attribution: record.attribution,
+                episodes,
+                license: None,
+                source_page: String::new(),
+            })
         });
         self.episode = target.episode.map(snapshot_episode);
         self.episode_explicit = desktop && self.episode.is_some();
@@ -2283,7 +2393,7 @@ impl Worker {
                     "Сохранённый источник повреждён. Выберите другой для продолжения.",
                 ),
             }
-        } else if mode != LibraryOpen::NextEpisode {
+        } else if !matches!(mode, LibraryOpen::NextEpisode | LibraryOpen::PlaybackNext) {
             self.status(
                 Level::Warning,
                 "У записи пока нет источника. Откройте карточку и добавьте ссылку или .torrent.",

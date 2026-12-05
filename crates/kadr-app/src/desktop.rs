@@ -863,6 +863,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             }
         }
         Event::PlaybackStopped => state.set_playback_active(false, view, cx),
+        Event::NextEpisode(_) => {}
         Event::PlaybackFailed(_) if view.is_session_stopping() => {}
         Event::PlaybackFailed(message) => {
             state.movie_choice = MovieChoice::Explicit;

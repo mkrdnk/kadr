@@ -1,10 +1,10 @@
 use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
-use kadr_cache::{CacheLease, CacheManager};
+use kadr_cache::{CacheLease, CacheManager, FileCoverage};
 use kadr_core::source::ManualSource;
 use kadr_media::{ByteSource, LocalFile, RemoteSource, Server, ServerOptions};
 use kadr_storage::{NetworkLimits, RateLimit};
-use kadr_torrent::engine::{EngineOptions, PlaybackTorrent, PreparedTorrent};
+use kadr_torrent::engine::{EngineOptions, PieceCoverage, PlaybackTorrent, PreparedTorrent};
 use tokio_util::sync::CancellationToken;
 
 /// Parse a declared pixel height, not a codec or an arbitrary player argument.
@@ -100,13 +100,13 @@ pub(super) fn engine_options(network: &NetworkLimits) -> io::Result<EngineOption
 pub(super) struct Stream {
     pub url: String,
     pub bytes: Option<Arc<dyn ByteSource>>,
-    pub torrent: Option<PlaybackTorrent>,
+    pub torrent: Option<Arc<PlaybackTorrent>>,
     pub total: Option<u64>,
     pub proxy_warning: bool,
     pub sequential_http: bool,
     http: Option<Server>,
     // The reservation outlives HTTP, torrent tasks and any save operation.
-    _lease: Option<CacheLease>,
+    lease: Option<CacheLease>,
     cancel: CancellationToken,
 }
 
@@ -158,7 +158,7 @@ impl Stream {
                 proxy_warning: true,
                 sequential_http,
                 http: None,
-                _lease: None,
+                lease: None,
                 cancel,
             }),
         }
@@ -179,24 +179,41 @@ impl Stream {
         options: EngineOptions,
         cancel: CancellationToken,
     ) -> io::Result<Self> {
+        let files = selected_coverage(prepared, file_id)?;
         let lease = cache
-            .reserve(&prepared.info_hash, prepared.total_bytes)
-            .map_err(|error| {
-                let message = match error {
-                    kadr_cache::Error::QuotaExceeded => "Раздача превышает свободный лимит кэша. Выберите меньшую раздачу или увеличьте лимит в настройках.",
-                    kadr_cache::Error::OutOfSpace => "Для раздачи не хватает места на диске. Освободите место или выберите меньшую раздачу.",
-                    _ => "Не удалось подготовить кэш. Проверьте каталог кэша в настройках.",
-                };
-                io::Error::other(message)
-            })?;
-        let torrent = prepared
-            .start(file_id, lease.path().to_owned(), options, cancel.clone())
-            .await
-            .map_err(|_| {
-                io::Error::other(
-                    "Не удалось запустить торрент. Проверьте сеть, лимиты и доступное место.",
-                )
-            })?;
+            .reserve_files(prepared.validated_info_hash(), &files)
+            .map_err(torrent_cache_error)?;
+        // After initialization the handle follows its lease. It can outlive
+        // the original player and HTTP endpoint during an episode handoff.
+        let startup = CancellationToken::new();
+        let opening = prepared.start(file_id, lease.path().to_owned(), options, startup.clone());
+        tokio::pin!(opening);
+        let torrent = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                startup.cancel();
+                if let Ok(torrent) = opening.await {
+                    torrent.stop().await;
+                }
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            open = &mut opening => open,
+        }
+        .map_err(|_| {
+            io::Error::other(
+                "Не удалось запустить торрент. Проверьте сеть, лимиты и доступное место.",
+            )
+        })?;
+        Self::serve_torrent(prepared, file_id, torrent, lease, cancel).await
+    }
+
+    pub async fn serve_torrent(
+        prepared: &PreparedTorrent,
+        file_id: usize,
+        torrent: PlaybackTorrent,
+        lease: CacheLease,
+        cancel: CancellationToken,
+    ) -> io::Result<Self> {
         let mime = prepared
             .files
             .iter()
@@ -204,15 +221,12 @@ impl Stream {
             .map(|file| mime_for_name(&file.relative_filename.to_string_lossy()))
             .unwrap_or("application/octet-stream");
         let bytes = torrent.source.clone();
-        match Self::serve(bytes, Some(torrent), Some(lease), cancel, mime).await {
-            Ok(stream) => Ok(stream),
-            Err(error) => Err(error),
-        }
+        Self::serve(bytes, Some(Arc::new(torrent)), Some(lease), cancel, mime).await
     }
 
     async fn serve(
         source: Arc<dyn ByteSource>,
-        torrent: Option<PlaybackTorrent>,
+        torrent: Option<Arc<PlaybackTorrent>>,
         lease: Option<CacheLease>,
         cancel: CancellationToken,
         mime: &str,
@@ -240,22 +254,67 @@ impl Stream {
             bytes: Some(source),
             torrent,
             http: Some(server),
-            _lease: lease,
+            lease,
             cancel,
             proxy_warning: false,
             sequential_http: false,
         })
     }
 
-    pub async fn stop(&mut self) {
+    pub async fn close_reader(&mut self) {
         self.cancel.cancel();
         if let Some(http) = self.http.take() {
             let _ = http.shutdown().await;
         }
+        self.bytes = None;
+    }
+
+    pub fn take_torrent(&mut self) -> Option<(Arc<PlaybackTorrent>, CacheLease)> {
+        Some((self.torrent.take()?, self.lease.take()?))
+    }
+
+    pub async fn stop(&mut self) {
+        self.close_reader().await;
         if let Some(torrent) = self.torrent.take() {
             torrent.stop().await;
         }
     }
+}
+
+pub(super) fn selected_coverage(
+    prepared: &PreparedTorrent,
+    file_id: usize,
+) -> io::Result<Vec<FileCoverage>> {
+    prepared
+        .selected_file_coverage(file_id)
+        .map(cache_coverage)
+        .map_err(|_| io::Error::other("Выбранный файл отсутствует в раздаче."))
+}
+
+pub(super) fn cache_coverage(coverage: PieceCoverage) -> Vec<FileCoverage> {
+    coverage
+        .files
+        .into_iter()
+        .filter(|file| !file.padding)
+        .map(|file| FileCoverage {
+            path: PathBuf::from("payload").join(file.relative_filename),
+            length: file.length,
+            ranges: vec![file.file_range],
+        })
+        .collect()
+}
+
+pub(super) fn torrent_cache_error(error: kadr_cache::Error) -> io::Error {
+    use kadr_cache::Error;
+    io::Error::other(match error {
+        Error::QuotaCapacity { .. } | Error::QuotaExceeded => {
+            "Выбранный файл превышает свободный лимит кэша. Выберите меньший файл или увеличьте лимит в настройках."
+        }
+        Error::DiskCapacity { .. } | Error::OutOfSpace => {
+            "Для выбранного файла не хватает места на диске. Освободите место или выберите меньший файл."
+        }
+        _ => "Не удалось подготовить кэш. Проверьте каталог кэша в настройках.",
+    })
 }
 
 impl Drop for Stream {

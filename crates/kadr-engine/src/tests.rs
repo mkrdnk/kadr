@@ -256,6 +256,7 @@ fn browse_cancellation_is_independent_from_search_and_source_discovery() {
         catalog_stop,
         source_stop: shutdown.child_token(),
         playback_stop: shutdown.child_token(),
+        next_episode_stop: shutdown.child_token(),
         save_stop: shutdown.child_token(),
         shutdown,
         thread: None,
@@ -742,7 +743,7 @@ fn torrent_file_choices_are_offline_episode_aware_and_require_consent_to_play() 
 }
 
 #[test]
-fn cache_quota_rejects_whole_torrent_before_network_or_player_launch() {
+fn cache_quota_rejects_selected_file_before_network_or_player_launch() {
     let directory = tempfile::tempdir().unwrap();
     let paths = paths(directory.path());
     let torrent = directory.path().join("oversized.torrent");
@@ -765,7 +766,7 @@ fn cache_quota_rejects_whole_torrent_before_network_or_player_launch() {
     app.selected();
     app.command(Command::Play { resume: false });
     app.wait(
-        "whole torrent reservation rejected before starting payload",
+        "selected file reservation rejected before starting payload",
         |event| matches!(event, Event::Status(Level::Error, message) if message.contains("лимит кэша")),
     );
     app.command(Command::ClearCache);
@@ -2344,6 +2345,22 @@ fn real_torrent_plays_before_completion_protects_active_cache_and_saves_verified
             episode: 1,
         }),
     };
+    let mut storage = Storage::open_default(&paths).unwrap();
+    storage
+        .upsert_media_with_episodes(
+            &kadr_storage::MediaRecord {
+                id: target.media_id.clone(),
+                title: "Owned series".into(),
+                original_title: None,
+                year: None,
+                kind: kadr_storage::MediaKind::Series,
+                description: String::new(),
+                poster_url: None,
+                attribution: String::new(),
+            },
+            &[target.episode.unwrap(), EpisodeKey::new(1, 2).unwrap()],
+        )
+        .unwrap();
     // Limit only loopback payload. No DHT, trackers, public bootstrap or uploads.
     // This rate intentionally leaves enough time for a real measured position
     // while verified selected-file bytes are still strictly below completion.
@@ -2385,11 +2402,14 @@ fn real_torrent_plays_before_completion_protects_active_cache_and_saves_verified
         "real mpv launched against verified torrent HTTP stream",
         |event| matches!(event, Event::PlaybackActive(true)),
     );
-    let storage = Storage::open(&paths.database_path()).unwrap();
     app.wait_for(
         Duration::from_secs(15),
         "actual mpv progress before selected video completes",
         |event| {
+            assert!(!matches!(
+                event,
+                Event::NextEpisode(Some(episode)) if episode.state == NextEpisodeState::Preparing
+            ));
             let Event::Transfer(Some(transfer)) = event else {
                 return false;
             };
@@ -2446,11 +2466,15 @@ fn real_torrent_plays_before_completion_protects_active_cache_and_saves_verified
         "active torrent must own its reserved payload"
     );
     app.command(Command::ClearCache);
-    app.wait("active reservation survives ClearCache within quota", |event| {
-        matches!(event, Event::CacheUsage(usage) if usage.active_entries == 1
-            && usage.active_leases >= 1 && usage.reserved_bytes == prepared.total_bytes
-            && usage.actual_bytes <= usage.reserved_bytes && usage.reserved_bytes <= usage.limit_bytes)
-    });
+    let selected_bytes = prepared.selected_file_coverage(0).unwrap().payload_bytes();
+    app.wait(
+        "active reservation survives ClearCache within quota",
+        |event| {
+            matches!(event, Event::CacheUsage(usage) if usage.active_entries == 1
+            && usage.active_leases >= 1 && usage.reserved_bytes == selected_bytes
+            && usage.occupied_bytes + usage.outstanding_bytes <= usage.limit_bytes)
+        },
+    );
     assert!(
         cached_video.is_file(),
         "ClearCache must not unlink active payload"

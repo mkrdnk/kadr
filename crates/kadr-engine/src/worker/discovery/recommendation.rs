@@ -57,13 +57,6 @@ impl Discovery {
                 allowed(source).then_some((position, *handle, source))
             })
             .min_by_key(|(position, handle, source)| {
-                let quality = resolution.map_or(0, |wanted| match source.resolution {
-                    Some(actual) if actual == wanted => 0,
-                    Some(_) => 1,
-                    None => 2,
-                });
-                let language =
-                    language.map_or(0, |wanted| language_distance(wanted, &source.languages));
                 let position = neutral_order
                     .as_ref()
                     .and_then(|order| {
@@ -75,10 +68,28 @@ impl Discovery {
                             .copied()
                     })
                     .unwrap_or(*position);
-                (quality, language, position, *handle)
+                (
+                    playback_preference_rank(resolution, language, source),
+                    position,
+                    *handle,
+                )
             })
             .map(|(_, handle, _)| handle)
     }
+}
+
+pub(in crate::worker) fn playback_preference_rank(
+    resolution: Option<u16>,
+    language: Option<&str>,
+    source: &MediaSource,
+) -> (u8, u8) {
+    let quality = resolution.map_or(0, |wanted| match source.resolution {
+        Some(actual) if actual == wanted => 0,
+        Some(_) => 1,
+        None => 2,
+    });
+    let language = language.map_or(0, |wanted| language_distance(wanted, &source.languages));
+    (quality, language)
 }
 
 fn language_distance(wanted: &str, actual: &[String]) -> u8 {
