@@ -73,6 +73,7 @@ pub(super) fn surface(
         preferred_width,
         preferred_height,
     );
+    let radius = px(10.);
     div()
         .flex()
         .flex_col()
@@ -80,15 +81,18 @@ pub(super) fn surface(
         .max_h(px(height))
         .min_w_0()
         .min_h_0()
-        .rounded(px(8.))
-        .border_1()
-        .border_color(rgb(0x404046))
-        .bg(rgb(PANEL))
-        .shadow_lg()
+        .rounded(radius)
+        .bg(rgb(0x252528))
+        .shadow(vec![gpui::BoxShadow {
+            color: rgba(0x00000080).into(),
+            offset: gpui::point(px(0.), px(12.)),
+            blur_radius: px(32.),
+            spread_radius: px(0.),
+        }])
         .overflow_hidden()
         .child(header.flex_shrink_0())
         .child(body.flex_auto().min_h_0().min_w_0())
-        .child(footer.flex_shrink_0())
+        .child(footer.flex_shrink_0().rounded_b(radius))
 }
 
 fn bounded_size(

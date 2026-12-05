@@ -1,7 +1,7 @@
 //! Shared poster presentation. Callers own layout, metadata and commands.
 
 use gpui::{
-    Context, Div, ElementId, ObjectFit, SharedString, Stateful, div, img, prelude::*, px, rgb, rgba,
+    Context, Div, ElementId, ObjectFit, SharedString, Stateful, div, img, prelude::*, px, rgb,
 };
 
 use super::{ACCENT, Command, KadrView, MUTED, MediaKind, PANEL, TEXT, icon};
@@ -22,8 +22,6 @@ impl KadrView {
     ) -> Stateful<Div> {
         self.action(id, command, enabled, cx)
             .min_w_0()
-            .border_1()
-            .border_color(rgba(0x00000000))
             .rounded_md()
             .text_color(rgb(TEXT))
             .when(enabled, |card| {
@@ -51,9 +49,7 @@ impl KadrView {
             .flex_shrink_0()
             .rounded_md()
             .overflow_hidden()
-            .border_1()
-            .border_color(rgba(0xffffff12))
-            .group_hover(POSTER_GROUP, |style| style.border_color(rgb(ACCENT)))
+            .group_hover(POSTER_GROUP, |style| style.opacity(0.9))
             .bg(rgb(PANEL))
             .flex()
             .items_center()

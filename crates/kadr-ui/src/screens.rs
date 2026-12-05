@@ -237,8 +237,10 @@ impl KadrView {
             return column();
         }
         let inputs = self.inputs.as_ref().expect("inputs initialized");
-        panel()
-            .child(eyebrow("ВИДЕОФАЙЛЫ ТОРРЕНТА"))
+        column()
+            .gap_2()
+            .mt_4()
+            .child(section_heading("Видеофайлы торрента"))
             .child(body(
                 "Выберите файл. Неоднозначную нумерацию можно исправить ниже.",
             ))
@@ -247,9 +249,12 @@ impl KadrView {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .py_3()
-                    .border_t_1()
-                    .border_color(rgb(BORDER))
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .when(self.model.selected_file == Some(file.index), |row| {
+                        row.bg(rgb(SELECTED))
+                    })
                     .child(icon(
                         "film",
                         18.,
@@ -307,9 +312,7 @@ impl KadrView {
                 content.child(
                     column()
                         .pt_4()
-                        .border_t_1()
-                        .border_color(rgb(BORDER))
-                        .child(eyebrow("ИСПРАВИТЬ СЕЗОН И ЭПИЗОД"))
+                        .child(section_heading("Исправить сезон и эпизод"))
                         .child(
                             div()
                                 .flex()
@@ -352,38 +355,26 @@ impl KadrView {
         };
         let mut content = column().gap_5().when(!history, |content| {
             content.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .p_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .bg(rgb(BACKGROUND))
-                    .children(
-                        [
-                            (LibraryFilter::All, "Все"),
-                            (LibraryFilter::Favorites, "Избранное"),
-                            (LibraryFilter::Resume, "Продолжить"),
-                            (LibraryFilter::History, "История"),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, (candidate, label))| {
-                            self.button(
-                                ("library-filter", index),
-                                label,
-                                Command::FilterLibrary(candidate),
-                                filter == candidate,
-                                true,
-                                cx,
-                            )
-                            .text_size(px(11.))
-                            .px_3()
-                            .py_2()
-                        }),
-                    ),
+                div().flex().flex_wrap().gap_2().children(
+                    [
+                        (LibraryFilter::All, "Все"),
+                        (LibraryFilter::Favorites, "Избранное"),
+                        (LibraryFilter::Resume, "Продолжить"),
+                        (LibraryFilter::History, "История"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (candidate, label))| {
+                        self.choice(
+                            ("library-filter", index),
+                            label,
+                            Command::FilterLibrary(candidate),
+                            filter == candidate,
+                            true,
+                            cx,
+                        )
+                    }),
+                ),
             )
         });
         let rows: Vec<_> = self
@@ -447,7 +438,7 @@ impl KadrView {
         }
         content = content.child(column().gap_3().children(rows.into_iter().enumerate().map(
             |(index, row)| {
-                panel()
+                tonal_panel()
                     .gap_2()
                     .child(
                         self.poster_action(
@@ -692,9 +683,9 @@ impl KadrView {
 
     pub(super) fn preference_fields(&self, cx: &mut Context<Self>) -> Div {
         let inputs = self.inputs.as_ref().expect("inputs initialized");
-        column().gap_5()
-            .child(panel().gap_4()
-                .child(eyebrow("КАТАЛОГ TRAKT"))
+        column().gap_8()
+            .child(column().gap_3()
+                .child(section_heading("Каталог Trakt"))
                 .child(field("Trakt Client ID", inputs.trakt_client_id.clone()))
                 .child(body("Скопируйте Client ID своего приложения в разделе My Apps на trakt.tv."))
                 .child(div().flex().child(self.button("save-trakt-preferences", "Сохранить настройки", Command::SavePreferences, true, true, cx)))
@@ -702,17 +693,15 @@ impl KadrView {
                 .child(div().text_sm().text_color(rgb(TEXT))
                     .child("kadr uses Trakt but is not endorsed or certified by Trakt."))
                 .child(body("Раздачи фильмов и сериалов предоставляет Popcorn.")))
-            .child(panel().gap_4()
-                .child(eyebrow("ХРАНИЛИЩЕ"))
-                .child(div().text_lg().font_weight(gpui::FontWeight::MEDIUM).child("Кэш"))
+            .child(column().gap_3()
+                .child(section_heading("Кэш"))
                 .child(field("Максимальный объём кэша, байты", inputs.cache_limit.clone()))
                 .child(field("Каталог кэша", inputs.cache_directory.clone()))
                 .child(div().flex().flex_wrap().items_center().gap_3()
                     .child(self.button("choose-cache-dir", "Выбрать каталог…", Command::Emit(UiEvent::ChooseCacheDirectory), false, true, cx)))
                 .child(body("Смена каталога доступна после остановки сессии и очищает прежний неактивный кэш. Сохранённые файлы не затрагиваются.")))
-            .child(panel().gap_4()
-                .child(eyebrow("СЕТЬ"))
-                .child(div().text_lg().font_weight(gpui::FontWeight::MEDIUM).child("BitTorrent и каталог"))
+            .child(column().gap_3()
+                .child(section_heading("Сеть"))
                 .child(div().flex().flex_wrap().gap_4()
                     .child(field("Лимит загрузки, байт/с", inputs.download.clone()).flex_1().min_w(px(180.)))
                     .child(field("Лимит отдачи, байт/с", inputs.upload.clone()).flex_1().min_w(px(180.))))
@@ -721,23 +710,25 @@ impl KadrView {
                 .child(field("Прокси", inputs.catalog_proxy.clone()))
                 .child(body("http://, https://, socks5:// или socks5h:// — без имени пользователя и пароля. Пустое поле — прямое соединение."))
                 .child(body("Для Trakt, постеров и Popcorn. Не применяется к BitTorrent, HTTP-видео, внешним плеерам и локальному серверу воспроизведения. При недоступности прокси автоматического перехода на прямое соединение нет."))
-                .child(div().flex().flex_wrap().items_center().gap_4().pt_4().border_t_1().border_color(rgb(BORDER))
+                .child(div().flex().flex_wrap().items_center().gap_4().pt_3()
                     .child(column().gap_1().flex_1().min_w(px(180.))
                         .child(div().text_sm().child("Обмен BitTorrent"))
                         .child(body("Может отдавать загруженные части другим участникам сети. Требуется для просмотра раздач Popcorn.")))
-                    .child(self.button("enable-torrents",
+                    .child(self.choice("enable-torrents",
                         if self.model.preferences.torrents_enabled { "Включён" } else { "Выключен" },
-                        Command::ToggleTorrents, self.model.preferences.torrents_enabled, true, cx)))
-                .child(div().flex().flex_wrap().items_center().gap_4().pt_4().border_t_1().border_color(rgb(BORDER))
+                        Command::ToggleTorrents, self.model.preferences.torrents_enabled, true, cx)
+                        .when(!self.model.preferences.torrents_enabled, |button| button.bg(rgb(ELEVATED)))))
+                .child(div().flex().flex_wrap().items_center().gap_4().pt_3()
                     .child(column().gap_1().flex_1().min_w(px(180.))
                         .child(div().text_sm().child("Внешний каталог"))
                         .child(body("Разрешает получать метаданные и изображения Trakt и искать раздачи в Popcorn. Привязанные ручные источники остаются доступны без сетевого поиска. BitTorrent включается отдельно.")))
-                    .child(self.button("enable-catalog",
+                    .child(self.choice("enable-catalog",
                         if self.model.preferences.catalog_enabled { "Включён" } else { "Выключен" },
-                        Command::ToggleCatalog, self.model.preferences.catalog_enabled, true, cx)))
+                        Command::ToggleCatalog, self.model.preferences.catalog_enabled, true, cx)
+                        .when(!self.model.preferences.catalog_enabled, |button| button.bg(rgb(ELEVATED)))))
                 .child(source_disclosure()))
             .child(div().flex().child(self.button("save-preferences", "Сохранить настройки", Command::SavePreferences, true, true, cx)))
-            .child(panel().child(eyebrow("ОЧИСТКА ЛОКАЛЬНЫХ ДАННЫХ"))
+            .child(column().gap_3().child(section_heading("Очистка локальных данных"))
                 .child(body("Очистка кэша не удаляет сохранённые вами файлы. Очистка истории удаляет позиции просмотра."))
                 .child(div().flex().flex_wrap().gap_2()
                     .child(self.button("clear-cache", "Очистить кэш…", Command::Emit(UiEvent::ClearCache), false, true, cx))
@@ -748,7 +739,7 @@ impl KadrView {
 fn field(label: &'static str, input: Entity<TextInput>) -> Div {
     column()
         .gap_2()
-        .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(label))
+        .child(div().text_size(px(12.)).text_color(rgb(TEXT)).child(label))
         .child(input)
 }
 

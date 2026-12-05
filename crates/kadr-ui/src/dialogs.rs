@@ -102,8 +102,6 @@ impl KadrView {
             .gap(px(11.))
             .h(px(56.))
             .px(px(16.))
-            .border_b_1()
-            .border_color(rgb(BORDER))
             .child(icon("search", 20., MUTED))
             .child(div().flex_1().min_w_0().child(inputs.search.clone()))
             .child(
@@ -125,7 +123,7 @@ impl KadrView {
                     .px(px(9.))
                     .py(px(12.))
                     .text_size(px(10.))
-                    .text_color(rgb(DIM))
+                    .text_color(rgb(MUTED))
                     .child(message),
             )
             .when(
@@ -154,8 +152,12 @@ impl KadrView {
                     .h(px(58.))
                     .px(px(9.))
                     .rounded(px(5.))
-                    .hover(|row| row.bg(rgb(HOVER)))
-                    .when(selected, |row| row.bg(rgb(HOVER)))
+                    .when(enabled, |row| {
+                        row.hover(|style| {
+                            style.bg(rgb(if selected { SELECTED_HOVER } else { HOVER }))
+                        })
+                    })
+                    .when(selected, |row| row.bg(rgb(SELECTED)))
                     .child(self.poster_image(media.poster_url.as_deref(), media.kind, 31.))
                     .child(
                         div()
@@ -198,8 +200,7 @@ impl KadrView {
             .min_h(px(35.))
             .px(px(14.))
             .py(px(7.))
-            .border_t_1()
-            .border_color(rgb(BORDER))
+            .bg(rgb(PANEL))
             .child(hint("↑ ↓", "Выбрать"))
             .child(hint("↵", "Найти / открыть"))
             .child(hint("Esc", "Закрыть"));
