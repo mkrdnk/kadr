@@ -157,46 +157,56 @@ pub(crate) fn exists(dir: &Dir, name: impl AsRef<Path>) -> Result<bool> {
     }
 }
 
-/// Never follows links, even during recursive traversal. Reject special files.
-pub(crate) fn tree_size(dir: &Dir) -> Result<u64> {
-    tree_bytes(dir, false)
-}
-
-pub(crate) fn tree_allocated(dir: &Dir) -> Result<u64> {
-    tree_bytes(dir, true)
-}
-
-fn tree_bytes(dir: &Dir, allocated: bool) -> Result<u64> {
-    let mut size = 0u64;
+/// Visit only regular, private-volume payload files, without following links.
+pub(crate) fn visit_files(
+    dir: &Dir,
+    device: rustix::fs::Dev,
+    path: &mut PathBuf,
+    visit: &mut impl FnMut(&Path, &Dir, &Path, u64, u64) -> Result<()>,
+) -> Result<()> {
+    if device_of(dir)? != device {
+        return Err(Error::UnsafePath);
+    }
     for entry in dir.entries().map_err(io_error)? {
         let entry = entry.map_err(io_error)?;
         let name = entry.file_name();
-        let metadata = dir.symlink_metadata(&name).map_err(io_error)?;
-        let bytes = if metadata.is_dir() {
-            tree_bytes(&open_dir(dir, Path::new(&name))?, allocated)?
-        } else if metadata.is_file() {
-            if allocated {
-                let stat = rustix::fs::statat(dir, &name, AtFlags::SYMLINK_NOFOLLOW)
-                    .map_err(|error| io_error(error.into()))?;
-                // Block padding/preallocation in one file cannot satisfy
-                // unwritten bytes in another file's reservation.
-                (stat.st_blocks as u64)
-                    .saturating_mul(512)
-                    .min(metadata.len())
-            } else {
-                metadata.len()
-            }
-        } else {
+        let name = Path::new(&name);
+        let stat = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|error| io_error(error.into()))?;
+        if stat.st_dev != device {
             return Err(Error::UnsafePath);
-        };
-        size = size.checked_add(bytes).ok_or(Error::QuotaExceeded)?;
+        }
+        path.push(name);
+        match rustix::fs::FileType::from_raw_mode(stat.st_mode) {
+            rustix::fs::FileType::Directory => {
+                visit_files(&open_dir(dir, name)?, device, path, visit)?;
+            }
+            rustix::fs::FileType::RegularFile if stat.st_nlink == 1 => {
+                let length = u64::try_from(stat.st_size).map_err(|_| Error::Io)?;
+                let allocated = u64::try_from(stat.st_blocks)
+                    .map_err(|_| Error::Io)?
+                    .saturating_mul(512);
+                visit(path, dir, name, length, allocated)?;
+            }
+            _ => return Err(Error::UnsafePath),
+        }
+        path.pop();
     }
-    Ok(size)
+    Ok(())
+}
+
+pub(crate) fn device_of(dir: &Dir) -> Result<rustix::fs::Dev> {
+    let stat = rustix::fs::fstat(dir).map_err(|error| io_error(error.into()))?;
+    Ok(stat.st_dev)
 }
 
 /// Unlink leaves (including symlinks) without opening their targets. Opening
 /// directories is NOFOLLOW, so a replaced directory can only cause an error.
 pub(crate) fn remove_tree(parent: &Dir, name: &Path) -> Result<()> {
+    remove_tree_on_device(parent, name, device_of(parent)?)
+}
+
+fn remove_tree_on_device(parent: &Dir, name: &Path, device: rustix::fs::Dev) -> Result<()> {
     let metadata = match parent.symlink_metadata(name) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -204,8 +214,15 @@ pub(crate) fn remove_tree(parent: &Dir, name: &Path) -> Result<()> {
     };
     if metadata.is_dir() {
         let dir = open_dir(parent, name)?;
+        if device_of(&dir)? != device {
+            return Err(Error::UnsafePath);
+        }
         for entry in dir.entries().map_err(io_error)? {
-            remove_tree(&dir, Path::new(&entry.map_err(io_error)?.file_name()))?;
+            remove_tree_on_device(
+                &dir,
+                Path::new(&entry.map_err(io_error)?.file_name()),
+                device,
+            )?;
         }
         rustix::fs::unlinkat(parent, name, AtFlags::REMOVEDIR)
             .map_err(|error| io_error(error.into()))?;

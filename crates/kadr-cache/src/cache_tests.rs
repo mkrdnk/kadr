@@ -273,15 +273,8 @@ fn other_filesystem_save_budget_does_not_charge_cache_reservations() {
     let state = manager.state.lock().unwrap();
     // Exercise the different-device branch without relying on a second mounted
     // filesystem in CI or filling a real disk.
-    assert_eq!(state.check_save_budget(false, 10, 10), Ok(()));
-    assert_eq!(
-        state.check_save_budget(false, 9, 10),
-        Err(Error::OutOfSpace)
-    );
-    assert_eq!(
-        state.check_save_budget(true, 10, 10),
-        Err(Error::OutOfSpace)
-    );
+    assert_eq!(state.save_needed(false, 10), Ok(10));
+    assert_eq!(state.save_needed(true, 10), Ok(8202));
 }
 
 #[test]
@@ -405,7 +398,7 @@ fn corrupt_or_future_index_is_not_reset_and_permissions_are_private() {
     drop(manager);
     for bytes in [
         b"broken".as_slice(),
-        br#"{"version":2,"clock":0,"entries":{}}"#,
+        br#"{"version":3,"clock":0,"entries":{}}"#,
     ] {
         std::fs::write(root.join(INDEX), bytes).unwrap();
         assert_eq!(
@@ -414,4 +407,299 @@ fn corrupt_or_future_index_is_not_reset_and_permissions_are_private() {
         );
         assert_eq!(std::fs::read(root.join(INDEX)).unwrap(), bytes);
     }
+}
+
+fn file(path: &str, length: u64, range: std::ops::Range<u64>) -> FileCoverage {
+    FileCoverage {
+        path: path.into(),
+        length,
+        ranges: std::iter::once(range).collect(),
+    }
+}
+
+fn override_free(manager: &CacheManager, free: u64) {
+    manager.state.lock().unwrap().free_override = Some(free);
+}
+
+#[test]
+fn auto_uses_volume_headroom_and_all_outstanding_writes() {
+    let (temp, manager) = setup(0);
+    manager.set_policy(CachePolicy::Auto).unwrap();
+    let block = manager.state.lock().unwrap().block_size;
+    // Auto has no fixed quota, even when the previous manual quota was zero.
+    let bytes = 48 * 1024 * 1024 * 1024;
+    override_free(&manager, AUTO_HEADROOM_BYTES + bytes);
+    let first = manager
+        .reserve_files("first", &[file("episode", bytes, 0..bytes)])
+        .unwrap();
+    assert_eq!(
+        manager.check_files("second", &[file("episode", 1, 0..1)]),
+        Err(Error::DiskCapacity {
+            needed: AUTO_HEADROOM_BYTES + bytes + block,
+            available: AUTO_HEADROOM_BYTES + bytes,
+        })
+    );
+
+    let usage = manager.usage().unwrap();
+    assert_eq!(usage.policy, CachePolicy::Auto);
+    assert_eq!(usage.reserved_bytes, bytes);
+    assert_eq!(usage.outstanding_bytes, bytes);
+    assert_eq!(usage.occupied_bytes, 0);
+    assert_eq!(usage.available_bytes, AUTO_HEADROOM_BYTES + bytes);
+    let parent = temp.path().canonicalize().unwrap();
+    assert_eq!(
+        manager.check_save_capacity(&parent, 1),
+        Err(Error::DiskCapacity {
+            needed: AUTO_HEADROOM_BYTES + bytes + 1,
+            available: AUTO_HEADROOM_BYTES + bytes,
+        })
+    );
+    drop(first);
+}
+
+#[test]
+fn auto_retains_inactive_entries_until_needed_and_preflights_eviction() {
+    let (temp, manager) = setup(64 * 1024);
+    manager.set_policy(CachePolicy::Auto).unwrap();
+    let block = manager.state.lock().unwrap().block_size;
+    override_free(&manager, AUTO_HEADROOM_BYTES + block * 10);
+    let saved = temp.path().join("permanent.mp4");
+    std::fs::write(&saved, b"saved").unwrap();
+    let older = put(&manager, "older", block);
+    let newer = put(&manager, "newer", block);
+    let active = manager.reserve("active", block).unwrap();
+
+    let root = manager.path.clone();
+    drop(active);
+    drop(manager);
+    let manager = CacheManager::open_with_policy(root, CachePolicy::Auto).unwrap();
+    assert!(older.exists() && newer.exists());
+    override_free(&manager, AUTO_HEADROOM_BYTES + block);
+    let active = manager.reserve("active", block).unwrap();
+    let occupied = manager.usage().unwrap().occupied_bytes;
+    assert_eq!(occupied, 2 * block);
+    assert_eq!(
+        manager
+            .reserve_files("impossible", &[file("episode", 3 * block, 0..3 * block)])
+            .unwrap_err(),
+        Error::DiskCapacity {
+            needed: AUTO_HEADROOM_BYTES + 4 * block,
+            available: AUTO_HEADROOM_BYTES + 3 * block,
+        }
+    );
+    assert!(older.exists() && newer.exists());
+
+    let request = [file("episode", block, 0..block)];
+    assert!(matches!(
+        manager.try_reserve_files("next", &request),
+        Err(Error::DiskCapacity { .. })
+    ));
+    assert!(older.exists() && newer.exists());
+    let next = manager.reserve_files("next", &request).unwrap();
+    assert!(!older.exists());
+    assert!(newer.exists() && active.path().exists() && next.path().exists());
+    assert_eq!(std::fs::read(saved).unwrap(), b"saved");
+}
+
+#[test]
+fn fixed_quota_stays_byte_exact_and_does_not_replace_physical_preflight() {
+    let (_temp, manager) = setup(19);
+    let block = manager.state.lock().unwrap().block_size;
+    override_free(&manager, block * 2 - 1);
+    let active = manager
+        .reserve_files("first", &[file("episode", 7, 0..7)])
+        .unwrap();
+    let second = [file("episode", 12, 0..12)];
+    assert_eq!(
+        manager.reserve_files("second", &second).unwrap_err(),
+        Error::DiskCapacity {
+            needed: block * 2,
+            available: block * 2 - 1,
+        }
+    );
+    override_free(&manager, block * 3);
+    let second = manager.reserve_files("second", &second).unwrap();
+    assert_eq!(manager.usage().unwrap().reserved_bytes, 19);
+    assert_eq!(
+        manager
+            .reserve_files("third", &[file("episode", 1, 0..1)])
+            .unwrap_err(),
+        Error::QuotaCapacity {
+            needed: 20,
+            available: 19,
+        }
+    );
+    assert_eq!(
+        manager.set_policy(CachePolicy::Fixed(18)),
+        Err(Error::QuotaCapacity {
+            needed: 19,
+            available: 18,
+        })
+    );
+    assert!(active.path().exists() && second.path().exists());
+}
+
+#[test]
+fn sparse_piece_boundaries_charge_written_ranges_and_persist_growth() {
+    use std::os::unix::fs::FileExt;
+
+    let (_temp, manager) = setup(10_000);
+    let block = manager.state.lock().unwrap().block_size;
+    let length = 2 * 1024 * 1024 * 1024;
+    let prefix = file("payload/next", length, 0..13);
+    let suffix = file("payload/previous", length, length - 17..length);
+    let lease = manager
+        .reserve_files("series", &[prefix.clone(), suffix.clone()])
+        .unwrap();
+    let payload = lease.path().join("payload");
+    std::fs::create_dir(&payload).unwrap();
+    // The writer is allowed to create placeholders or establish a sparse EOF.
+    File::create(payload.join("placeholder")).unwrap();
+    let early = File::create(payload.join("next")).unwrap();
+    early.set_len(length).unwrap();
+    early.write_all_at(&[9; 13], 0).unwrap();
+    early.sync_all().unwrap();
+    let late = File::create(payload.join("previous")).unwrap();
+    late.write_all_at(&[8; 17], length - 17).unwrap();
+    late.sync_all().unwrap();
+    let usage = manager.usage().unwrap();
+    assert_eq!(usage.actual_bytes, length * 2);
+    assert_eq!(usage.occupied_bytes, block * 2);
+    assert_eq!(usage.reserved_bytes, 30);
+    assert_eq!(usage.outstanding_bytes, 0);
+    assert_eq!(
+        manager.check_files("series", &[prefix.clone(), suffix]),
+        Ok(())
+    );
+
+    let second = manager
+        .reserve_files("series", &[file("payload/next", length, 7..23)])
+        .unwrap();
+    second
+        .grow(&[file("payload/next", length, block..block + 1536)])
+        .unwrap();
+    assert_eq!(manager.usage().unwrap().reserved_bytes, 1576);
+    assert_eq!(manager.usage().unwrap().outstanding_bytes, block);
+    manager.clear_inactive().unwrap();
+    assert!(payload.exists());
+    let root = manager.path.clone();
+    drop(second);
+    drop(lease);
+    drop(manager);
+
+    let reopened = CacheManager::open_with_policy(root, CachePolicy::Fixed(10_000)).unwrap();
+    let lease = reopened.reserve_files("series", &[prefix]).unwrap();
+    assert_eq!(reopened.usage().unwrap().reserved_bytes, 1576);
+    let mut tail = [0; 17];
+    File::open(lease.path().join("payload/previous"))
+        .unwrap()
+        .read_exact_at(&mut tail, length - 17)
+        .unwrap();
+    assert_eq!(tail, [8; 17]);
+}
+
+#[test]
+fn payload_beyond_physical_or_logical_coverage_fails_closed() {
+    use std::os::unix::fs::FileExt;
+
+    let (_temp, manager) = setup(u64::MAX);
+    let block = manager.state.lock().unwrap().block_size;
+    let lease = manager
+        .reserve_files("series", &[file("payload", 4 * block, 0..block)])
+        .unwrap();
+    let payload = File::create(lease.path().join("payload")).unwrap();
+    payload.write_all_at(&[1], 0).unwrap();
+    payload.write_all_at(&[1], 2 * block).unwrap();
+    payload.sync_all().unwrap();
+    assert_eq!(
+        manager.check_files("series", &[file("payload", 4 * block, 0..block)]),
+        Err(Error::ReservationExceeded)
+    );
+    payload.set_len(5 * block).unwrap();
+    assert_eq!(
+        lease.grow(&[file("new", 1, 0..1)]),
+        Err(Error::ReservationExceeded)
+    );
+    assert!(payload.metadata().is_ok());
+}
+
+#[test]
+fn legacy_partial_payload_is_reconciled_without_truncating_or_evicting_it() {
+    let (temp, manager) = setup(80 * 1024 * 1024);
+    let block = manager.state.lock().unwrap().block_size;
+    let original = manager.reserve("season", 80 * 1024 * 1024).unwrap();
+    let path = original.path().to_owned();
+    let selected = file("selected", 50 * 1024 * 1024, 0..block);
+    assert_eq!(
+        manager
+            .reserve_files("season", std::slice::from_ref(&selected))
+            .unwrap_err(),
+        Error::Busy
+    );
+    let first = vec![3; block as usize];
+    let other = vec![6; block as usize];
+    std::fs::write(path.join("selected"), &first).unwrap();
+    std::fs::write(path.join("different"), &other).unwrap();
+    drop(original);
+    drop(manager);
+
+    let root = temp.path().canonicalize().unwrap().join("cache");
+    let manager =
+        CacheManager::open_with_policy(root.clone(), CachePolicy::Fixed(2 * block)).unwrap();
+    assert!(path.exists());
+    let lease = manager.reserve_files("season", &[selected]).unwrap();
+    assert_eq!(manager.usage().unwrap().occupied_bytes, 2 * block);
+    assert_eq!(manager.usage().unwrap().reserved_bytes, block);
+    assert_eq!(manager.usage().unwrap().outstanding_bytes, 0);
+    assert_eq!(
+        lease.grow(&[file("selected", 50 * 1024 * 1024, block..block + 1)]),
+        Err(Error::QuotaCapacity {
+            needed: 2 * block + 1,
+            available: 2 * block,
+        })
+    );
+    assert_eq!(std::fs::read(path.join("selected")).unwrap(), first);
+    assert_eq!(std::fs::read(path.join("different")).unwrap(), other);
+    drop(lease);
+    drop(manager);
+
+    let reopened = CacheManager::open_with_policy(root, CachePolicy::Fixed(2 * block)).unwrap();
+    let lease = reopened
+        .reserve_files("season", &[file("different", 30 * 1024 * 1024, 0..block)])
+        .unwrap();
+    assert_eq!(reopened.usage().unwrap().reserved_bytes, 2 * block);
+    assert_eq!(
+        std::fs::read(lease.path().join("different")).unwrap(),
+        other
+    );
+}
+
+#[test]
+fn simultaneous_growth_cannot_overcommit_the_same_free_space() {
+    let (_temp, manager) = setup(30_000);
+    let block = manager.state.lock().unwrap().block_size;
+    let a = manager
+        .reserve_files("a", &[file("a", 9000, 0..1)])
+        .unwrap();
+    let b = manager
+        .reserve_files("b", &[file("b", 9000, 0..1)])
+        .unwrap();
+    override_free(&manager, 3 * block);
+    let results = std::thread::scope(|scope| {
+        let first = scope.spawn(|| a.grow(&[file("a", 9000, block..block + 1)]));
+        let second = scope.spawn(|| b.grow(&[file("b", 9000, block..block + 1)]));
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert!(results.contains(&Err(Error::DiskCapacity {
+        needed: 4 * block,
+        available: 3 * block,
+    })));
+
+    let locked = manager.state.lock().unwrap();
+    assert_eq!(
+        manager.check_files("c", &[file("c", 1, 0..1)]),
+        Err(Error::Busy)
+    );
+    drop(locked);
 }
