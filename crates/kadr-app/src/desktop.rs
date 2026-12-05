@@ -24,6 +24,7 @@ pub struct Desktop {
     playable: bool,
     /// Last backend-confirmed settings. The view only displays acknowledged values.
     settings: Option<Settings>,
+    catalog_available: Option<bool>,
     /// Preserve consecutive edits while persistence acknowledgments are in flight.
     requested_settings: Option<Settings>,
     source_requests: SourceRequests,
@@ -252,6 +253,7 @@ pub fn attach(
         active: false,
         playable: false,
         settings: None,
+        catalog_available: None,
         requested_settings: None,
         source_requests: SourceRequests::default(),
         cache_requests: SourceRequests::default(),
@@ -712,9 +714,10 @@ pub fn attach(
                 eprintln!("kadr-ui-smoke: backend-ready");
             }
             let Ok(()) = view.update(cx, |view, cx| {
-                let browse = !smoke_ui
-                    && matches!(&event, Event::Ready { settings, .. } if settings.catalog_enabled && settings.trakt_client_id.is_some());
                 let mut desktop = state.borrow_mut();
+                let browse = !smoke_ui
+                    && desktop.catalog_available.is_none()
+                    && matches!(&event, Event::SettingsState(state) if state.catalog_available && state.settings.catalog_enabled);
                 apply_event(&mut desktop, view, event, cx);
                 if browse && desktop.dispatch(Command::Browse, view, cx) {
                     view.set_browse_state(SectionState::Loading("Загружаем подборки…".into()), cx);
@@ -786,8 +789,8 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 state.requested_settings = None;
             }
             let catalog_changed = state.settings.as_ref().is_some_and(|old| {
-                settings.trakt_client_id != old.trakt_client_id
-                    || settings.catalog_enabled != old.catalog_enabled
+                settings.catalog_enabled != old.catalog_enabled
+                    || settings.catalog_proxy != old.catalog_proxy
             });
             if catalog_changed || !settings.catalog_enabled {
                 state.catalog_requests = std::array::from_fn(|_| None);
@@ -799,6 +802,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             publish_settings(view, &settings, cx);
             if catalog_changed
                 && settings.catalog_enabled
+                && state.catalog_available == Some(true)
                 && state.dispatch(Command::Browse, view, cx)
             {
                 view.set_browse_state(SectionState::Loading("Загружаем подборки…".into()), cx);
@@ -833,6 +837,10 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             view.set_status(UiStatus::error(message), cx);
         }
         Event::SourcePreferences(_) => {}
+        Event::SettingsState(settings) => {
+            state.catalog_available = Some(settings.catalog_available);
+        }
+        Event::SettingsResult(_) | Event::AppState(_) => {}
         Event::Status(level, message) => {
             view.set_status(
                 match level {

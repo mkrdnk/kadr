@@ -47,13 +47,22 @@ impl SettingsFile {
     /// marker is committed only after a valid document exists. An interrupted
     /// migration can be retried on the next launch.
     pub fn load_or_migrate(&self, storage: &mut Storage) -> Result<UserSettings> {
-        self.read_or_update(storage, None)
+        self.read_or_update(storage, &[])
     }
 
     /// Read the current file, apply one field or section, and atomically replace
     /// it. The returned settings represent disk, including other manual edits.
     pub fn patch(&self, storage: &mut Storage, patch: SettingsPatch) -> Result<UserSettings> {
-        self.read_or_update(storage, Some(patch))
+        self.patch_many(storage, std::slice::from_ref(&patch))
+    }
+
+    /// Apply a group of ordered edits in one validation and file replacement.
+    pub fn patch_many(
+        &self,
+        storage: &mut Storage,
+        patches: &[SettingsPatch],
+    ) -> Result<UserSettings> {
+        self.read_or_update(storage, patches)
     }
 
     /// Explicit recovery replaces the document with the usual defaults, including
@@ -72,7 +81,7 @@ impl SettingsFile {
     fn read_or_update(
         &self,
         storage: &mut Storage,
-        patch: Option<SettingsPatch>,
+        patches: &[SettingsPatch],
     ) -> Result<UserSettings> {
         // Serialize read-modify-write operations across app processes sharing
         // this profile. Manual edits are read from the file at each operation.
@@ -81,26 +90,24 @@ impl SettingsFile {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for _ in 0..3 {
             let settings = if let Some((original, mut document, current)) = self.read()? {
-                if let Some(patch) = &patch {
-                    let mut next = current.clone();
+                let mut next = current.clone();
+                for patch in patches {
                     patch.apply(&mut next);
-                    next.validate()?;
-                    if next != current {
-                        update_document(&mut document, &encode(&current), &encode(&next));
-                        if !self.write(&document, Publish::Update(&original))? {
-                            continue;
-                        }
-                    }
-                    next
-                } else {
-                    current
                 }
+                if next != current {
+                    next.validate()?;
+                    update_document(&mut document, &encode(&current), &encode(&next));
+                    if !self.write(&document, Publish::Update(&original))? {
+                        continue;
+                    }
+                }
+                next
             } else {
                 let mut initial = initial_settings(&transaction)?;
-                if let Some(patch) = &patch {
+                for patch in patches {
                     patch.apply(&mut initial);
-                    initial.validate()?;
                 }
+                initial.validate()?;
                 if !self.write(&encode(&initial), Publish::Create)? {
                     continue;
                 }

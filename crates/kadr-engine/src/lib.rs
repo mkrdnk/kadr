@@ -10,6 +10,7 @@
 mod dto;
 mod playback;
 mod resolver;
+mod settings;
 #[cfg(test)]
 mod tests;
 mod worker;
@@ -20,7 +21,14 @@ pub use dto::{
 };
 pub use kadr_catalog::BrowseCatalog;
 pub use kadr_core::source;
-pub use kadr_storage::{ResumeAction, SourcePreferences, TorznabConfig};
+pub use kadr_storage::{
+    AppState, AppStatePatch, ResumeAction, SettingsSection, SourcePreferences, TorznabConfig,
+    WindowBounds,
+};
+pub use settings::{
+    CacheLimit, PlaybackOverrides, PlayerChoice, SettingsPatch, SettingsResult, SettingsState,
+    SubtitlePreference, UserSettings,
+};
 
 /// Provider-neutral metadata, without actionable source descriptors.
 ///
@@ -110,6 +118,11 @@ pub enum Event {
         settings: Settings,
         message: String,
     },
+    /// Startup state and later changes in effective settings after playback.
+    SettingsState(SettingsState),
+    /// Acknowledgement of a typed patch or explicit reset.
+    SettingsResult(SettingsResult),
+    AppState(AppState),
     SidebarCollapsed(bool),
     Status(Level, String),
     PlaybackActive(bool),
@@ -227,6 +240,17 @@ pub enum Command {
         preferences: PlaybackPreferences,
         resume: bool,
     },
+    RecommendPlaybackWithOverrides(PlaybackOverrides),
+    WatchRecommendedWithOverrides {
+        index: usize,
+        overrides: PlaybackOverrides,
+        resume: bool,
+    },
+    WatchSourceWithOverrides {
+        index: usize,
+        overrides: PlaybackOverrides,
+        resume: bool,
+    },
     /// Submit the user's own credentials. The command intentionally has no Debug.
     SignInRuTracker {
         username: String,
@@ -241,6 +265,10 @@ pub enum Command {
     PlayWithPreferences {
         resume: bool,
         preferences: PlaybackPreferences,
+    },
+    PlayWithOverrides {
+        resume: bool,
+        overrides: PlaybackOverrides,
     },
     Stop,
     OpenIn(PlayerPreference),
@@ -257,7 +285,16 @@ pub enum Command {
         media_id: String,
         hidden: bool,
     },
+    /// Compatibility for older clients. Changed fields are saved together.
     UpdateSettings(Settings),
+    PatchSettings {
+        request: u64,
+        patch: SettingsPatch,
+    },
+    ResetSettingsFile {
+        request: u64,
+    },
+    PatchAppState(AppStatePatch),
     SetSidebarCollapsed(bool),
     SetSourcePreferences(SourcePreferences),
     ClearCache,
@@ -455,9 +492,12 @@ impl Engine {
             }
             Command::Play { .. }
             | Command::PlayWithPreferences { .. }
+            | Command::PlayWithOverrides { .. }
             | Command::WatchRelease(_)
             | Command::WatchRecommended { .. }
+            | Command::WatchRecommendedWithOverrides { .. }
             | Command::WatchSource { .. }
+            | Command::WatchSourceWithOverrides { .. }
             | Command::PrepareLibraryPlayback(_) => {
                 if matches!(&command, Command::PrepareLibraryPlayback(_)) {
                     self.catalog_stop.cancel();
@@ -499,20 +539,6 @@ impl Engine {
             Command::SetSourcePreferences(_) => {
                 self.catalog_stop.cancel();
                 self.source_stop.cancel();
-                self.shutdown.child_token()
-            }
-            Command::UpdateSettings(settings) => {
-                if !settings.catalog_enabled {
-                    self.browse_stop.cancel();
-                    for stop in &self.catalog_pages {
-                        stop.cancel();
-                    }
-                    self.genre_stop.cancel();
-                    self.catalog_stop.cancel();
-                }
-                if !settings.network.torrents_enabled {
-                    self.source_stop.cancel();
-                }
                 self.shutdown.child_token()
             }
             _ => self.shutdown.child_token(),

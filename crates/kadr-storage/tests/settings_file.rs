@@ -389,6 +389,45 @@ fn bad_update_leaves_valid_settings_intact() {
 }
 
 #[test]
+fn patch_many_preserves_the_document_on_failure_and_merges_on_success() {
+    let (_root, paths, file) = profile();
+    let mut store = Storage::open_default(&paths).unwrap();
+    let original = "[playback]\nplayer = 'vlc' # from editor\n[extensions]\nflag = true\n";
+    fs::write(file.path(), original).unwrap();
+
+    assert!(matches!(
+        file.patch_many(
+            &mut store,
+            &[
+                SettingsPatch::CatalogEnabled(false),
+                SettingsPatch::MaxConnections(0)
+            ],
+        ),
+        Err(Error::InvalidInput(_))
+    ));
+    assert_eq!(fs::read_to_string(file.path()).unwrap(), original);
+
+    let saved = file
+        .patch_many(
+            &mut store,
+            &[
+                SettingsPatch::CatalogEnabled(false),
+                SettingsPatch::MaxConnections(12),
+            ],
+        )
+        .unwrap();
+    assert!(!saved.catalog_enabled);
+    assert_eq!(saved.network.max_connections, 12);
+    assert_eq!(
+        saved.default_player,
+        PlayerChoice::Explicit(PlayerPreference::Vlc)
+    );
+    let contents = fs::read_to_string(file.path()).unwrap();
+    assert!(contents.contains("player = 'vlc' # from editor"));
+    assert!(contents.contains("flag = true"));
+}
+
+#[test]
 fn concurrent_app_patches_keep_both_fields() {
     let (_root, paths, file) = profile();
     let mut store = Storage::open_default(&paths).unwrap();

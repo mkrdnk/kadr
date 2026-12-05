@@ -6,7 +6,9 @@ use std::{
 };
 
 use kadr_engine::{
-    AsyncState, Command, Engine, EngineDirectories, Event, Settings, SourcePreferences,
+    AsyncState, Command, Engine, EngineDirectories, Event, PlayerChoice, PlayerPreference,
+    Settings, SettingsPatch, SettingsResult, SettingsSection, SettingsState, SourcePreferences,
+    UserSettings,
 };
 
 fn directories(root: &std::path::Path) -> EngineDirectories {
@@ -229,7 +231,7 @@ fn browse_is_explicit_and_uses_its_own_gated_event_stream() {
 }
 
 #[test]
-fn rejected_catalog_disable_still_finishes_cancelled_browse_presentation() {
+fn rejected_catalog_disable_preserves_the_applied_catalog_setting() {
     let root = tempfile::tempdir().unwrap();
     let (mut engine, mut events) =
         Engine::start_with_directories(directories(root.path())).unwrap();
@@ -244,12 +246,8 @@ fn rejected_catalog_disable_still_finishes_cancelled_browse_presentation() {
         ..defaults
     };
     assert!(engine.dispatch(Command::UpdateSettings(invalid)));
-    // No network request is needed: this update cancels any Browse token in
-    // dispatch, so a terminal event must be guaranteed even on rejection.
-    wait(&mut events, |event| {
-        matches!(event, Event::BrowseState(AsyncState::Error(_)))
-    });
     let rejected = wait(&mut events, |event| {
+        assert!(!matches!(event, Event::BrowseState(_)));
         matches!(event, Event::PreferencesRejected { .. })
     });
     assert!(matches!(
@@ -260,64 +258,182 @@ fn rejected_catalog_disable_still_finishes_cancelled_browse_presentation() {
 }
 
 #[test]
-fn catalog_connection_settings_can_be_saved_restored_and_cleared_without_network_access() {
+fn catalog_proxy_and_build_availability_are_reported_without_persisting_an_id() {
     let root = tempfile::tempdir().unwrap();
     let (mut engine, mut events) =
         Engine::start_with_directories(directories(root.path())).unwrap();
-    wait(&mut events, |event| matches!(event, Event::Ready { .. }));
-    let configured = Settings {
-        trakt_client_id: Some("test-application_123".into()),
-        catalog_proxy: Some("socks5h://127.0.0.1:1080".into()),
-        ..Settings::default()
-    };
-    assert!(engine.dispatch(Command::UpdateSettings(configured.clone())));
-    wait(
-        &mut events,
-        |event| matches!(event, Event::PreferencesSaved(settings) if settings == &configured),
+    let initial = state(&mut events);
+    assert!(initial.settings.catalog_enabled);
+    assert_eq!(
+        initial.catalog_available,
+        option_env!("KADR_TRAKT_CLIENT_ID").is_some_and(|id| {
+            !id.is_empty()
+                && id.len() <= 256
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        })
     );
+
     assert!(engine.dispatch(Command::UpdateSettings(Settings {
-        trakt_client_id: Some("invalid id".into()),
-        ..configured.clone()
+        trakt_client_id: Some("runtime-override-fixture".into()),
+        ..Settings::default()
     })));
     assert!(
         matches!(wait(&mut events, |event| matches!(event, Event::PreferencesRejected { .. })),
-        Event::PreferencesRejected { settings, message } if settings == configured && message.contains("Trakt Client ID") && !message.contains("invalid id"))
+            Event::PreferencesRejected { settings, message }
+            if settings.trakt_client_id.is_none() && message.contains("сборку")
+        )
     );
-    let invalid = Settings {
-        catalog_proxy: Some("http://user:password@proxy.example:8080".into()),
-        ..configured.clone()
-    };
-    assert!(engine.dispatch(Command::UpdateSettings(invalid)));
-    let rejected = wait(&mut events, |event| {
-        matches!(event, Event::PreferencesRejected { .. })
+
+    // Both branches end locally. An empty query reaches validation only when
+    // the actual Trakt client received an ID from the build.
+    assert!(engine.dispatch(Command::Search("".into())));
+    let response = wait(&mut events, |event| {
+        matches!(event, Event::SearchState(AsyncState::Error(_)))
     });
-    let Event::PreferencesRejected { settings, message } = rejected else {
-        unreachable!();
+    let expected = if initial.catalog_available {
+        "Введите название"
+    } else {
+        "недоступен в этой сборке"
     };
-    assert_eq!(settings, configured);
+    assert!(
+        matches!(response, Event::SearchState(AsyncState::Error(message)) if message.contains(expected))
+    );
+
+    let proxy = Some("socks5h://127.0.0.1:1080".into());
+    let saved = patch(
+        &mut engine,
+        &mut events,
+        1,
+        SettingsPatch::CatalogProxy(proxy.clone()),
+    );
+    assert_eq!(saved.result, Ok(()));
+    assert_eq!(saved.state.settings.catalog_proxy, proxy);
+    let rejected = patch(
+        &mut engine,
+        &mut events,
+        2,
+        SettingsPatch::CatalogProxy(Some("http://user:password@proxy.example:8080".into())),
+    );
+    let message = rejected.result.unwrap_err();
+    assert_eq!(rejected.state.settings.catalog_proxy, proxy);
     assert!(message.contains("прокси"));
     assert!(!message.contains("proxy.example") && !message.contains("password"));
-    assert!(engine.join());
-
-    let (mut engine, mut events) =
-        Engine::start_with_directories(directories(root.path())).unwrap();
-    wait(
-        &mut events,
-        |event| matches!(event, Event::Ready { settings, .. } if settings == &configured),
-    );
-    assert!(engine.dispatch(Command::UpdateSettings(Settings::default())));
-    wait(
-        &mut events,
-        |event| matches!(event, Event::PreferencesSaved(settings) if settings == &Settings::default()),
+    assert_eq!(
+        patch(
+            &mut engine,
+            &mut events,
+            3,
+            SettingsPatch::CatalogEnabled(false)
+        )
+        .result,
+        Ok(())
     );
     assert!(engine.join());
 
     let (mut engine, mut events) =
         Engine::start_with_directories(directories(root.path())).unwrap();
-    wait(
-        &mut events,
-        |event| matches!(event, Event::Ready { settings, .. } if settings == &Settings::default()),
+    let restarted = state(&mut events);
+    assert_eq!(restarted.catalog_available, initial.catalog_available);
+    assert!(!restarted.settings.catalog_enabled);
+    assert_eq!(restarted.settings.catalog_proxy, proxy);
+    assert_eq!(
+        patch(
+            &mut engine,
+            &mut events,
+            4,
+            SettingsPatch::CatalogProxy(None)
+        )
+        .result,
+        Ok(())
     );
+    assert!(engine.join());
+    let file = std::fs::read_to_string(root.path().join("config/settings.toml")).unwrap();
+    assert!(!file.contains("runtime-override-fixture"));
+}
+
+fn state(events: &mut futures_channel::mpsc::UnboundedReceiver<Event>) -> SettingsState {
+    let Event::SettingsState(state) =
+        wait(events, |event| matches!(event, Event::SettingsState(_)))
+    else {
+        unreachable!()
+    };
+    state
+}
+
+fn patch(
+    engine: &mut Engine,
+    events: &mut futures_channel::mpsc::UnboundedReceiver<Event>,
+    request: u64,
+    patch: SettingsPatch,
+) -> SettingsResult {
+    assert!(engine.dispatch(Command::PatchSettings { request, patch }));
+    let Event::SettingsResult(result) = wait(
+        events,
+        |event| matches!(event, Event::SettingsResult(result) if result.request == request),
+    ) else {
+        unreachable!()
+    };
+    result
+}
+
+#[test]
+fn field_patch_merges_disk_without_activating_an_unrelated_manual_edit() {
+    use std::fs;
+
+    let root = tempfile::tempdir().unwrap();
+    let (mut engine, mut events) =
+        Engine::start_with_directories(directories(root.path())).unwrap();
+    let initial = state(&mut events);
+    assert_eq!(initial.settings, UserSettings::default());
+    let file = root.path().join("config/settings.toml");
+    fs::write(
+        &file,
+        "[playback]\nplayer = 'vlc' # from editor\n[extensions]\nflag = true\n",
+    )
+    .unwrap();
+
+    let result = patch(
+        &mut engine,
+        &mut events,
+        1,
+        SettingsPatch::PreferredResolution(Some(720)),
+    );
+    assert_eq!(result.result, Ok(()));
+    assert_eq!(result.state.settings.preferred_resolution, Some(720));
+    assert_eq!(result.state.settings.default_player, PlayerChoice::Auto);
+    let on_disk = fs::read_to_string(&file).unwrap();
+    assert!(on_disk.contains("player = 'vlc' # from editor"));
+    assert!(on_disk.contains("flag = true"));
+    assert!(engine.join());
+
+    let (mut engine, mut events) =
+        Engine::start_with_directories(directories(root.path())).unwrap();
+    let restarted = state(&mut events);
+    assert_eq!(
+        restarted.settings.default_player,
+        PlayerChoice::Explicit(PlayerPreference::Vlc)
+    );
+    assert_eq!(restarted.settings.preferred_resolution, Some(720));
+
+    let result = patch(
+        &mut engine,
+        &mut events,
+        2,
+        SettingsPatch::ResetSection(SettingsSection::Catalog),
+    );
+    assert_eq!(result.result, Ok(()));
+    assert_eq!(result.state.settings, restarted.settings);
+    let reset = patch(
+        &mut engine,
+        &mut events,
+        3,
+        SettingsPatch::ResetSection(SettingsSection::Playback),
+    );
+    assert_eq!(reset.result, Ok(()));
+    assert_eq!(reset.state.settings, UserSettings::default());
+    assert!(fs::read_to_string(file).unwrap().contains("flag = true"));
     assert!(engine.join());
 }
 
