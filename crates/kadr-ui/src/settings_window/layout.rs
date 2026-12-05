@@ -300,11 +300,9 @@ impl SettingsWindow {
             SettingsField::CatalogEnabled => column()
                 .gap_2()
                 .child(body("Загружает каталог и изображения Trakt и ищет раздачи Popcorn. Ручные источники и локальная библиотека доступны отдельно."))
-                .when(self.model.catalog_available, |row| {
-                    row.child(toggle("external-catalog", values.catalog_enabled, enabled, SettingsChange::CatalogEnabled(!values.catalog_enabled), cx))
-                })
+                .child(toggle("external-catalog", values.catalog_enabled, enabled, SettingsChange::CatalogEnabled(!values.catalog_enabled), cx))
                 .when(!self.model.catalog_available, |row| {
-                    row.child(div().text_color(rgb(WARNING)).child("Внешний каталог недоступен в этой сборке."))
+                    row.child(div().text_color(rgb(WARNING)).child("Каталог Trakt недоступен в этой сборке. Поиск раздач Popcorn доступен для сохранённых карточек с IMDb."))
                 }),
             SettingsField::TorrentsEnabled => column()
                 .gap_2()
@@ -332,12 +330,19 @@ impl SettingsWindow {
             SettingsField::CacheFolder => column()
                 .gap_2()
                 .child(body(self.model.cache_folder.as_deref().unwrap_or("Папка кэша недоступна.").to_owned()))
+                .when_some(self.model.effective_cache_folder.as_deref(), |row, folder| {
+                    row.child(body(format!("Действующая папка · {folder}")))
+                })
                 .child(self.actions(&[
                     ("choose-cache-folder", "Выбрать папку…", SettingsAction::ChooseCacheFolder),
-                    ("open-cache-folder", "Открыть папку", SettingsAction::OpenCacheFolder),
+                    ("open-cache-folder", if self.model.effective_cache_folder.is_some() {
+                        "Открыть действующую папку"
+                    } else {
+                        "Открыть папку"
+                    }, SettingsAction::OpenCacheFolder),
                 ], cx)),
         };
-        controls.children(status(self.field_status.get(&field), "Сохранено"))
+        controls.children(status(self.field_status(field), "Сохранено"))
     }
 
     fn player(&self, cx: &mut Context<Self>) -> Div {
@@ -578,6 +583,15 @@ impl SettingsWindow {
                 "Приложение удалит записи о просмотрах и сохранённые позиции воспроизведения.",
                 "Очистить историю",
             ),
+            Confirmation::Action(SettingsAction::Reset(SettingsSection::Network))
+                if self.model.playback_active && self.model.values.torrents_enabled =>
+            {
+                (
+                    "Сбросить настройки сети?",
+                    "Будут восстановлены значения по умолчанию. BitTorrent отключится. Если он используется для текущего просмотра, просмотр остановится.",
+                    "Сбросить",
+                )
+            }
             Confirmation::Action(SettingsAction::Reset(_)) => (
                 "Сбросить настройки раздела?",
                 "Приложение вернёт настройкам раздела значения по умолчанию.",

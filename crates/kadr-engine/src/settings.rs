@@ -142,6 +142,8 @@ pub struct SettingsState {
     /// Settings in use by the current playback session and managed cache.
     pub effective: UserSettings,
     pub catalog_available: bool,
+    /// Platform cache base used when the user has not selected a directory.
+    pub default_cache_directory: PathBuf,
     /// Path for opening the user's settings document from a desktop client.
     pub file_path: PathBuf,
     /// A blocked settings file can be replaced by an explicit reset.

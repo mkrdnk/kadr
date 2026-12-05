@@ -60,7 +60,7 @@ pub struct EpisodeProgress {
     pub progress: PlaybackProgress,
 }
 
-/// Transient watch preferences are independent of the persisted Settings draft.
+/// Transient watch overrides for the current title. Missing choices inherit global settings.
 #[derive(Default)]
 pub(super) struct DetailState {
     pub selected_season: Option<u16>,
@@ -68,9 +68,9 @@ pub(super) struct DetailState {
     pub options_open: bool,
     pub progress: Option<PlaybackProgress>,
     pub episode_progress: Vec<EpisodeProgress>,
-    pub preferred_resolution: Option<String>,
-    pub preferred_language: Option<String>,
-    pub subtitles_off: bool,
+    pub preferred_resolution: Option<Option<String>>,
+    pub preferred_language: Option<Option<String>>,
+    pub subtitles_off: Option<bool>,
 }
 
 impl KadrView {
@@ -345,11 +345,19 @@ impl KadrView {
     fn detail_playback_options(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
         let enabled =
             !self.model.playback_active && !self.model.preparing && !self.model.movie_watch_pending;
-        let resolution = self.detail.preferred_resolution.as_deref();
-        let language = self.detail.preferred_language.as_deref();
-        let quality_options =
-            preference_options(source_resolutions(&self.model.sources), resolution);
-        let language_options = preference_options(source_languages(&self.model.sources), language);
+        let resolution = &self.detail.preferred_resolution;
+        let language = &self.detail.preferred_language;
+        let defaults = self.settings.as_ref();
+        let quality_options = preference_options(
+            source_resolutions(&self.model.sources),
+            resolution,
+            defaults.and_then(|settings| settings.quality.as_deref()),
+        );
+        let language_options = preference_options(
+            source_languages(&self.model.sources),
+            language,
+            defaults.and_then(|settings| settings.audio.as_deref()),
+        );
         let subtitles_supported = self.model.default_player != PlayerChoice::Browser;
         tonal_panel()
             .relative()
@@ -368,7 +376,7 @@ impl KadrView {
                                         ("detail-quality", index),
                                         label,
                                         Command::SetDetailResolution(value.clone()),
-                                        value.as_deref() == resolution,
+                                        &value == resolution,
                                         enabled,
                                         cx,
                                     )
@@ -387,7 +395,7 @@ impl KadrView {
                                         ("detail-language", index),
                                         label,
                                         Command::SetDetailLanguage(value.clone()),
-                                        value.as_deref() == language,
+                                        &value == language,
                                         enabled,
                                         cx,
                                     )
@@ -407,31 +415,34 @@ impl KadrView {
                             .flex_wrap()
                             .items_center()
                             .gap_2()
-                            .child(
-                                self.choice(
-                                    "detail-subtitles-player",
-                                    "В плеере",
-                                    Command::SetDetailSubtitlesOff(false),
-                                    !self.detail.subtitles_off,
-                                    enabled,
-                                    cx,
-                                )
-                                .h(px(30.))
-                                .px_3()
-                                .text_size(px(11.)),
-                            )
-                            .child(
-                                self.choice(
-                                    "detail-subtitles-off",
-                                    "Выключены",
-                                    Command::SetDetailSubtitlesOff(true),
-                                    self.detail.subtitles_off,
-                                    enabled,
-                                    cx,
-                                )
-                                .h(px(30.))
-                                .px_3()
-                                .text_size(px(11.)),
+                            .children(
+                                [
+                                    (
+                                        "detail-subtitles-inherit",
+                                        if defaults.is_some_and(|settings| settings.subtitles_off) {
+                                            "Из настроек · выключены"
+                                        } else {
+                                            "Из настроек · в плеере"
+                                        },
+                                        None,
+                                    ),
+                                    ("detail-subtitles-player", "В плеере", Some(false)),
+                                    ("detail-subtitles-off", "Выключены", Some(true)),
+                                ]
+                                .into_iter()
+                                .map(|(id, label, value)| {
+                                    self.choice(
+                                        id,
+                                        label,
+                                        Command::SetDetailSubtitlesOff(value),
+                                        self.detail.subtitles_off == value,
+                                        enabled,
+                                        cx,
+                                    )
+                                    .h(px(30.))
+                                    .px_3()
+                                    .text_size(px(11.))
+                                }),
                             )
                             .child(
                                 div()
@@ -585,11 +596,10 @@ impl KadrView {
                     .justify_center()
                     .child(icon("tv", 14., MUTED))
                     .when_some(
-                        episode.screenshot_url.as_ref().filter(|_| {
-                            self.preferences_loaded
-                                && self.applied_catalog_enabled
-                                && self.model.preferences.catalog_enabled
-                        }),
+                        episode
+                            .screenshot_url
+                            .as_ref()
+                            .filter(|_| self.catalog_enabled()),
                         |preview, url| {
                             preview.relative().child(
                                 gpui::img(url.clone())
@@ -766,20 +776,30 @@ fn rating_values(media: &MediaCard) -> Vec<DetailRating> {
 
 fn preference_options(
     choices: Vec<(String, String)>,
-    selected: Option<&str>,
-) -> Vec<(Option<String>, String)> {
-    let mut options = vec![(None, "Автоматически".into())];
+    selected: &Option<Option<String>>,
+    default: Option<&str>,
+) -> Vec<(Option<Option<String>>, String)> {
+    let mut options = vec![
+        (
+            None,
+            format!("Из настроек · {}", default.unwrap_or("автоматически")),
+        ),
+        (Some(None), "Автоматически".into()),
+    ];
     options.extend(
         choices
             .into_iter()
-            .map(|(value, label)| (Some(value), label)),
+            .map(|(value, label)| (Some(Some(value)), label)),
     );
-    if let Some(selected) = selected
+    if let Some(Some(selected)) = selected
         && !options
             .iter()
-            .any(|(value, _)| value.as_deref() == Some(selected))
+            .any(|(value, _)| value.as_ref().and_then(Option::as_ref) == Some(selected))
     {
-        options.push((Some(selected.into()), format!("{selected} · предпочтение")));
+        options.push((
+            Some(Some(selected.clone())),
+            format!("{selected} · предпочтение"),
+        ));
     }
     options
 }
@@ -1013,20 +1033,27 @@ mod tests {
     fn preference_options_preserve_actual_custom_values_without_claiming_tracks() {
         let options = preference_options(
             vec![("ru".into(), "ru".into()), ("en".into(), "en".into())],
-            Some("ja"),
+            &Some(Some("ja".into())),
+            Some("ru"),
         );
-        assert_eq!(options[0], (None, "Автоматически".into()));
+        assert_eq!(options[0], (None, "Из настроек · ru".into()));
+        assert_eq!(options[1], (Some(None), "Автоматически".into()));
         assert_eq!(
             options.last(),
-            Some(&(Some("ja".into()), "ja · предпочтение".into()))
+            Some(&(Some(Some("ja".into())), "ja · предпочтение".into()))
         );
         assert_eq!(
-            preference_options(vec![("ru".into(), "ru".into())], Some("ru")).len(),
-            2
+            preference_options(
+                vec![("ru".into(), "ru".into())],
+                &Some(Some("ru".into())),
+                None
+            )
+            .len(),
+            3
         );
         assert!(source_languages(&[]).is_empty());
         assert!(source_resolutions(&[]).is_empty());
-        assert_eq!(preference_options(Vec::new(), None).len(), 1);
+        assert_eq!(preference_options(Vec::new(), &None, None).len(), 2);
         assert_eq!(episode_count(1), "1 эпизод");
         assert_eq!(episode_count(12), "12 эпизодов");
         assert_eq!(episode_count(23), "23 эпизода");

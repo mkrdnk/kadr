@@ -483,7 +483,6 @@ impl Worker {
                     | Command::OpenDesktopLibrary(_)
                     | Command::PrepareLibraryPlayback(_)
                     | Command::OpenLibrary(_)
-                    | Command::ClearHistory
                     | Command::UnlinkMedia
             )
         {
@@ -894,33 +893,31 @@ impl Worker {
                 self.cancel_episode_preparation(false).await;
                 self.set_source_preferences(preferences);
             }
-            Command::ClearCache => {
-                self.cancel_episode_preparation(false).await;
-                match self.cache.as_deref().map(CacheManager::clear_inactive) {
-                    Some(Ok(usage)) => {
-                        self.send(Event::CacheUsage(super::CacheUsage::from_cache(usage)));
-                        self.status(Level::Info, "Неактивный кэш очищен. Активная сессия и сохранённые файлы не удалены.");
+            Command::ClearCache => match self.clear_cache().await {
+                Ok(()) => self.status(
+                    Level::Info,
+                    "Неактивный кэш очищен. Активная сессия и сохранённые файлы не удалены.",
+                ),
+                Err(message) => self.status(Level::Error, &message),
+            },
+            Command::ClearHistory => {
+                if self.idle() {
+                    match self.clear_history().await {
+                        Ok(()) => self.status(
+                            Level::Info,
+                            "История и прогресс очищены. Избранное и сохранённые файлы оставлены.",
+                        ),
+                        Err(message) => self.status(Level::Error, &message),
                     }
-                    Some(Err(error)) => self.status(
-                        Level::Error,
-                        &format!("Не удалось очистить кэш: {}.", settings::cache_error(error)),
-                    ),
-                    None => self.status(Level::Error, "Каталог кэша недоступен."),
                 }
             }
-            Command::ClearHistory => {
-                if !self.idle() {
-                    return;
-                }
-                if self.storage.clear_playback_data().is_ok() {
-                    self.publish_library();
-                    self.status(
-                        Level::Info,
-                        "История и прогресс очищены. Избранное и сохранённые файлы оставлены.",
-                    );
-                } else {
-                    self.status(Level::Error, "Не удалось очистить историю.");
-                }
+            Command::ClearSettingsCache { request } => {
+                let result = self.clear_cache().await;
+                self.publish_settings_result(request, result);
+            }
+            Command::ClearSettingsHistory { request } => {
+                let result = self.clear_history().await;
+                self.publish_settings_result(request, result);
             }
             Command::UnlinkMedia => {
                 if self.idle() {

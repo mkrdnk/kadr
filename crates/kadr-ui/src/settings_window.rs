@@ -60,6 +60,7 @@ pub struct SettingsWindow {
     scroll: ScrollHandle,
     visible_rows: Vec<(usize, Setting)>,
     field_status: HashMap<SettingsField, SettingsStatus>,
+    next_session: HashSet<SettingsField>,
     action_status: HashMap<SettingsAction, SettingsStatus>,
     custom: HashSet<EditField>,
     confirmation: Option<Confirmation>,
@@ -79,6 +80,7 @@ impl SettingsWindow {
             scroll: ScrollHandle::new(),
             visible_rows: Vec::new(),
             field_status: HashMap::new(),
+            next_session: HashSet::new(),
             action_status: HashMap::new(),
             custom: HashSet::new(),
             confirmation: None,
@@ -138,6 +140,20 @@ impl SettingsWindow {
         }
         self.model = model;
         cx.notify();
+    }
+
+    pub fn set_deferred_fields(&mut self, fields: &[SettingsField], cx: &mut Context<Self>) {
+        self.next_session = fields.iter().copied().collect();
+        cx.notify();
+    }
+
+    fn field_status(&self, field: SettingsField) -> Option<&SettingsStatus> {
+        match self.field_status.get(&field) {
+            status @ Some(SettingsStatus::Applying | SettingsStatus::Error(_)) => status,
+            _ if self.next_session.contains(&field) => Some(&SettingsStatus::NextSession),
+            Some(SettingsStatus::NextSession) => Some(&SettingsStatus::Applied),
+            status => status,
+        }
     }
 
     pub fn set_field_status(

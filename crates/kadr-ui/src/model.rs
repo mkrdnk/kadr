@@ -12,11 +12,10 @@ pub enum Section {
     History,
     Sources,
     Transfers,
-    Settings,
 }
 
 impl Section {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 8] = [
         Self::Home,
         Self::Movies,
         Self::Shows,
@@ -25,7 +24,6 @@ impl Section {
         Self::History,
         Self::Sources,
         Self::Transfers,
-        Self::Settings,
     ];
 
     pub fn title(self) -> &'static str {
@@ -38,7 +36,6 @@ impl Section {
             Self::History => "История",
             Self::Sources => "Источники",
             Self::Transfers => "Загрузки",
-            Self::Settings => "Настройки",
         }
     }
 
@@ -56,7 +53,6 @@ impl Section {
             Self::History => "nav-history",
             Self::Sources => "nav-sources",
             Self::Transfers => "nav-transfers",
-            Self::Settings => "nav-settings",
         }
     }
 }
@@ -77,14 +73,6 @@ impl PlayerChoice {
             Self::Mpv => "mpv",
             Self::Vlc => "VLC",
             Self::Browser => "Браузер",
-        }
-    }
-
-    pub(crate) fn id(self) -> &'static str {
-        match self {
-            Self::Mpv => "player-mpv",
-            Self::Vlc => "player-vlc",
-            Self::Browser => "player-browser",
         }
     }
 }
@@ -198,7 +186,7 @@ pub enum UiEvent {
     Play,
     PlayFromStart,
     Stop,
-    SetDefaultPlayer(PlayerChoice),
+    OpenSettings(Option<crate::settings_window::SettingsSection>),
     SetSidebarCollapsed(bool),
     Retry(Section),
     Cancel(Section),
@@ -244,19 +232,16 @@ pub enum UiEvent {
     },
     Save,
     OpenIn(PlayerChoice),
-    SavePreferences(PreferencesDraft),
-    AllowPlaybackDiscovery,
-    ChooseCacheDirectory,
-    ClearCache,
-    ClearHistory,
     UnlinkMedia,
 }
 
+/// Transient choices for one title. Outer `None` inherits the configured value.
+/// `Some(None)` chooses automatic quality or audio.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlaybackOptions {
-    pub preferred_resolution: Option<String>,
-    pub preferred_language: Option<String>,
-    pub subtitles_off: bool,
+    pub preferred_resolution: Option<Option<String>>,
+    pub preferred_language: Option<Option<String>>,
+    pub subtitles_off: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -461,53 +446,6 @@ pub enum RateLimit {
     Bps(u64),
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub struct PreferencesDraft {
-    pub cache_limit_bytes: u64,
-    pub download_limit: RateLimit,
-    pub upload_limit: RateLimit,
-    pub peer_limit: u32,
-    pub torrents_enabled: bool,
-    pub catalog_enabled: bool,
-    pub catalog_proxy: Option<String>,
-    pub trakt_client_id: Option<String>,
-    pub cache_directory: String,
-}
-
-impl std::fmt::Debug for PreferencesDraft {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PreferencesDraft")
-            .field("cache_limit_bytes", &self.cache_limit_bytes)
-            .field("download_limit", &self.download_limit)
-            .field("upload_limit", &self.upload_limit)
-            .field("peer_limit", &self.peer_limit)
-            .field("torrents_enabled", &self.torrents_enabled)
-            .field("catalog_enabled", &self.catalog_enabled)
-            .field(
-                "catalog_proxy",
-                &self.catalog_proxy.as_ref().map(|_| "<redacted>"),
-            )
-            .field("cache_directory", &self.cache_directory)
-            .finish()
-    }
-}
-
-impl Default for PreferencesDraft {
-    fn default() -> Self {
-        Self {
-            cache_limit_bytes: 10 * 1024 * 1024 * 1024,
-            download_limit: RateLimit::Unlimited,
-            upload_limit: RateLimit::Unlimited,
-            peer_limit: 50,
-            torrents_enabled: true,
-            catalog_enabled: true,
-            catalog_proxy: None,
-            trakt_client_id: None,
-            cache_directory: String::new(),
-        }
-    }
-}
-
 pub(crate) struct ShellModel {
     pub section: Section,
     pub states: [SectionState; Section::ALL.len()],
@@ -518,7 +456,6 @@ pub(crate) struct ShellModel {
     pub preparing: bool,
     pub session_stopping: bool,
     pub status: UiStatus,
-    pub preferences_status: String,
     pub results: Vec<MediaCard>,
     pub movies: Vec<MediaCard>,
     pub shows: Vec<MediaCard>,
@@ -533,7 +470,6 @@ pub(crate) struct ShellModel {
     pub resume: Vec<ResumeRow>,
     pub resume_undo: Option<(String, String)>,
     pub transfer: Option<TransferView>,
-    pub preferences: PreferencesDraft,
     pub selected_episode: Option<(u16, u16)>,
     pub selected_file: Option<usize>,
     pub media_favorite: bool,
@@ -553,7 +489,6 @@ impl Default for ShellModel {
                             "Вставьте HTTP(S)- или magnet-ссылку либо откройте файл .torrent."
                         }
                         Section::Transfers => "Нет активной сессии.",
-                        Section::Settings => "Настройки ещё не загружены.",
                         _ => "Каталог ещё не загружен.",
                     }
                     .into(),
@@ -566,7 +501,6 @@ impl Default for ShellModel {
             preparing: false,
             session_stopping: false,
             status: UiStatus::info("Откройте источник или найдите фильм в каталоге."),
-            preferences_status: "Изменения применяются после сохранения.".into(),
             results: Vec::new(),
             movies: Vec::new(),
             shows: Vec::new(),
@@ -581,7 +515,6 @@ impl Default for ShellModel {
             resume: Vec::new(),
             resume_undo: None,
             transfer: None,
-            preferences: PreferencesDraft::default(),
             selected_episode: None,
             selected_file: None,
             media_favorite: false,
@@ -725,7 +658,6 @@ impl ShellModel {
                     && !self.preparing
                     && !self.movie_watch_pending
             }
-            UiEvent::SetDefaultPlayer(_) => !self.movie_watch_pending,
             UiEvent::Save | UiEvent::OpenIn(_) => {
                 self.source.is_some()
                     && self.playback_active
@@ -858,7 +790,6 @@ mod tests {
                 number: 2,
             },
             UiEvent::UnlinkMedia,
-            UiEvent::SetDefaultPlayer(PlayerChoice::Vlc),
         ] {
             assert!(!model.accepts(&event), "{event:?}");
         }
@@ -944,7 +875,6 @@ mod tests {
         assert!(model.shows.is_empty());
         assert_eq!(model.default_player, PlayerChoice::Mpv);
         assert_eq!(model.status.level, StatusLevel::Info);
-        assert!(!model.preferences_status.is_empty());
         assert!(model.source.is_none());
         assert!(!model.can_play());
         assert!(!model.accepts(&UiEvent::Play));
@@ -1158,13 +1088,13 @@ mod tests {
     }
 
     #[test]
-    fn player_controls_have_unique_ids_and_labels() {
+    fn player_controls_have_unique_labels() {
         for (index, player) in PlayerChoice::ALL.into_iter().enumerate() {
             assert!(!player.label().is_empty());
             assert!(
                 PlayerChoice::ALL[..index]
                     .iter()
-                    .all(|previous| previous.id() != player.id())
+                    .all(|previous| previous.label() != player.label())
             );
         }
     }

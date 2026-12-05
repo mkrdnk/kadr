@@ -47,11 +47,11 @@ impl PosterPolicy {
                 (settings.catalog_enabled, &settings.catalog_proxy)
             }
             Event::SettingsState(state) => (
-                state.settings.catalog_enabled,
+                state.catalog_available && state.settings.catalog_enabled,
                 &state.settings.catalog_proxy,
             ),
             Event::SettingsResult(result) => (
-                result.state.settings.catalog_enabled,
+                result.state.catalog_available && result.state.settings.catalog_enabled,
                 &result.state.settings.catalog_proxy,
             ),
             _ => return,
