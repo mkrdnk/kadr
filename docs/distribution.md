@@ -27,6 +27,28 @@ gh workflow run ci.yml --ref mvp/full-desktop -f retain_artifacts=true
 This works on a feature branch without merging it into the default branch.
 Ordinary pushes and pull requests run validation but do not upload candidates.
 
+## Trakt в релизных и локальных сборках
+
+В репозитории GitHub откройте **Settings → Secrets and variables → Actions →
+Variables**, нажмите **New repository variable** и создайте переменную
+`KADR_TRAKT_CLIENT_ID` с публичным Client ID приложения Trakt. Значение должно
+содержать от 1 до 256 символов из набора `A–Z`, `a–z`, `0–9`, `-`, `_`.
+Релизная сборка проверяет значение до установки зависимостей. GitHub Actions
+маскирует его в журналах. ID входит в исполняемый файл Kadr в каждом пакете.
+[Переменные GitHub Actions](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-variables#creating-configuration-variables-for-a-repository)
+
+Для локальной сборки с каталогом Trakt задайте `KADR_TRAKT_CLIENT_ID` в
+окружении команды `cargo build --locked --release -p kadr-app`. Если вы
+запускаете упаковщик без `--binary`, задайте переменную в окружении скрипта.
+При запуске с `--binary` пакет сохраняет ID, с которым скомпилирован переданный
+файл. Если изменить или удалить переменную и снова запустить сборку, Cargo
+пересоберёт зависимый код. Обычная CI и локальная сборка работают без
+переменной. В приложении, собранном без ID, каталог Trakt недоступен.
+
+Проверка окна AppImage выполняется в отдельном сетевом пространстве без
+доступа к Trakt. Проверка DMG использует `--smoke-ui`, а проверка Flatpak
+запускает проигрыватели с локальным HTTP-потоком.
+
 ## Supported targets and minimums
 
 | Format | Target | Minimum / evidence |
