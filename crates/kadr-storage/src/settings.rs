@@ -54,6 +54,31 @@ pub struct NetworkLimits {
     pub max_connections: u16,
 }
 
+impl NetworkLimits {
+    pub(crate) fn validate(&self) -> Result<()> {
+        self.download.validate()?;
+        self.upload.validate()?;
+        if !(1..=4096).contains(&self.max_connections) {
+            return Err(Error::InvalidInput("connection limit"));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn validate_cache_limit(bytes: u64) -> Result<()> {
+    if !(1024 * 1024..=i64::MAX as u64).contains(&bytes) {
+        return Err(Error::InvalidInput("cache limit"));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_proxy(endpoint: Option<&str>) -> Result<()> {
+    if endpoint.is_some_and(|endpoint| !kadr_core::proxy::is_valid_endpoint(endpoint)) {
+        return Err(Error::InvalidInput("catalog proxy"));
+    }
+    Ok(())
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Settings {
     pub default_player: PlayerPreference,
@@ -100,14 +125,8 @@ impl Settings {
     /// Limits fit SQLite signed integers. Cache minimum is 1 MiB; connection
     /// range is 1..=4096. Validation does not enforce limits on an engine.
     pub fn validate(&self) -> Result<()> {
-        self.network.download.validate()?;
-        self.network.upload.validate()?;
-        if !(1..=4096).contains(&self.network.max_connections) {
-            return Err(Error::InvalidInput("connection limit"));
-        }
-        if !(1024 * 1024..=i64::MAX as u64).contains(&self.cache_limit_bytes) {
-            return Err(Error::InvalidInput("cache limit"));
-        }
+        self.network.validate()?;
+        validate_cache_limit(self.cache_limit_bytes)?;
         if self
             .trakt_client_id
             .as_deref()
@@ -115,11 +134,7 @@ impl Settings {
         {
             return Err(Error::InvalidInput("Trakt Client ID"));
         }
-        if let Some(endpoint) = &self.catalog_proxy
-            && !kadr_core::proxy::is_valid_endpoint(endpoint)
-        {
-            return Err(Error::InvalidInput("catalog proxy"));
-        }
+        validate_proxy(self.catalog_proxy.as_deref())?;
         if let Some(path) = &self.cache_directory {
             crate::paths::validate_private_path(path)?;
         }

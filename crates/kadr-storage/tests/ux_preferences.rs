@@ -6,7 +6,8 @@ use rusqlite::Connection;
 
 fn downgrade_to_v10(raw: &Connection) {
     raw.execute_batch(
-        "ALTER TABLE settings DROP COLUMN trakt_client_id;
+        "DROP TABLE app_state;
+         ALTER TABLE settings DROP COLUMN trakt_client_id;
          ALTER TABLE settings DROP COLUMN sidebar_collapsed;
          ALTER TABLE source_preferences DROP COLUMN auto_discover;
          PRAGMA user_version = 10;",

@@ -10,7 +10,7 @@ use crate::{
     snapshots::link_source_row,
 };
 
-pub const SCHEMA_VERSION: i64 = 14;
+pub const SCHEMA_VERSION: i64 = 15;
 
 /// Synchronous connection, intended to be owned by one background worker.
 /// No raw connection is exposed, so writes always pass validation.
@@ -66,7 +66,15 @@ impl Storage {
     }
 
     pub fn load_settings(&self) -> Result<Settings> {
-        let settings = self.connection.query_row(
+        let settings = Self::read_legacy_settings(&self.connection)?;
+        settings
+            .validate()
+            .map_err(|_| Error::CorruptData("settings"))?;
+        Ok(settings)
+    }
+
+    pub(crate) fn read_legacy_settings(connection: &Connection) -> Result<Settings> {
+        let settings = connection.query_row(
             "SELECT player, torrents_enabled, download_kind, download_bytes,
                     upload_kind, upload_bytes, max_connections, cache_limit_bytes,
                     catalog_enabled, cache_directory, catalog_proxy, sidebar_collapsed, trakt_client_id
@@ -105,7 +113,7 @@ impl Storage {
             sidebar_collapsed,
             trakt_client_id,
         ) = settings;
-        let settings = Settings {
+        Ok(Settings {
             default_player: match player.as_str() {
                 "mpv" => PlayerPreference::Mpv,
                 "vlc" => PlayerPreference::Vlc,
@@ -140,18 +148,20 @@ impl Storage {
                 1 => true,
                 _ => return Err(Error::CorruptData("sidebar preference")),
             },
-        };
-        settings
-            .validate()
-            .map_err(|_| Error::CorruptData("settings"))?;
-        Ok(settings)
+        })
     }
 
     /// Validation precedes the atomic singleton write. Invalid settings never
     /// replace the previous valid settings; corrupt reads never reset defaults.
     pub fn save_settings(&mut self, settings: &Settings) -> Result<()> {
         settings.validate()?;
-        write_settings(&self.connection, settings)
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        write_settings(&transaction, settings)?;
+        crate::app_state::mark_legacy_settings(&transaction)?;
+        transaction.commit()?;
+        Ok(())
     }
 
     pub fn set_favorite(&mut self, media_id: &MediaId, favorite: bool) -> Result<()> {
@@ -768,6 +778,10 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     if version < 14 {
         crate::resume::migrate(&transaction)?;
         transaction.pragma_update(None, "user_version", 14)?;
+    }
+    if version < 15 {
+        crate::app_state::migrate(&transaction, version > 0)?;
+        transaction.pragma_update(None, "user_version", 15)?;
     }
     if version < 1 {
         write_settings(&transaction, &Settings::default())?;
