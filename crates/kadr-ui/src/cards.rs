@@ -33,12 +33,7 @@ impl KadrView {
 
     /// A fixed 2:3 poster with no badge, overlay, or hover background.
     pub(super) fn poster_image(&self, url: Option<&str>, kind: MediaKind, width: f32) -> Div {
-        let url = poster_url(
-            url,
-            self.preferences_loaded
-                && self.applied_catalog_enabled
-                && self.model.preferences.catalog_enabled,
-        );
+        let url = poster_url(url, self.catalog_enabled());
         let glyph = match kind {
             MediaKind::Movie => "film",
             MediaKind::Series => "tv",

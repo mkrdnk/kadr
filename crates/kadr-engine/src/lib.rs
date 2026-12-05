@@ -319,6 +319,12 @@ pub enum Command {
     SetSourcePreferences(SourcePreferences),
     ClearCache,
     ClearHistory,
+    ClearSettingsCache {
+        request: u64,
+    },
+    ClearSettingsHistory {
+        request: u64,
+    },
     UnlinkMedia,
     CancelSources,
     Cancel,

@@ -105,6 +105,8 @@ pub struct SettingsModel {
     pub values: SettingsValues,
     pub cache_stats: SettingsCacheStats,
     pub cache_folder: Option<String>,
+    /// The folder to open while a pending change is waiting for playback to stop.
+    pub effective_cache_folder: Option<String>,
     pub config_path: Option<String>,
     pub config_error: Option<String>,
     pub catalog_available: bool,
@@ -118,6 +120,7 @@ impl Default for SettingsModel {
             values: SettingsValues::default(),
             cache_stats: SettingsCacheStats::default(),
             cache_folder: None,
+            effective_cache_folder: None,
             config_path: None,
             config_error: None,
             catalog_available: false,

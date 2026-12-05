@@ -149,6 +149,7 @@ impl Worker {
             settings: self.settings.clone().into(),
             effective: effective.into(),
             catalog_available: self.trakt_id.is_some(),
+            default_cache_directory: self.paths.cache_dir().to_owned(),
             file_path: self.settings_file.path().to_owned(),
             file_error: self.settings_error.clone(),
         }
@@ -165,6 +166,36 @@ impl Worker {
         self.send(Event::AppState(self.app_state));
     }
 
+    pub(super) async fn clear_cache(&mut self) -> Result<(), String> {
+        self.cancel_episode_preparation(false).await;
+        let cache = self.cache.as_deref().ok_or("Каталог кэша недоступен.")?;
+        let usage = cache
+            .clear_inactive()
+            .map_err(|error| format!("Не удалось очистить кэш: {}.", cache_error(error)))?;
+        self.send(Event::CacheUsage(crate::CacheUsage::from_cache(usage)));
+        Ok(())
+    }
+
+    pub(super) async fn clear_history(&mut self) -> Result<(), String> {
+        if self.active.is_some() {
+            return Err("Сначала остановите текущую сессию.".into());
+        }
+        self.cancel_episode_preparation(true).await;
+        self.storage
+            .clear_playback_data()
+            .map_err(|_| "Не удалось очистить историю.")?;
+        self.publish_library();
+        Ok(())
+    }
+
+    pub(super) fn publish_settings_result(&self, request: u64, result: Result<(), String>) {
+        self.send(Event::SettingsResult(SettingsResult {
+            request,
+            state: self.settings_state(),
+            result,
+        }));
+    }
+
     pub(super) async fn patch_settings(&mut self, request: u64, patch: crate::SettingsPatch) {
         let clear_old = matches!(
             &patch,
@@ -177,20 +208,12 @@ impl Worker {
         let result = self
             .apply_settings(Some(std::slice::from_ref(&patch)), clear_old)
             .await;
-        self.send(Event::SettingsResult(SettingsResult {
-            request,
-            state: self.settings_state(),
-            result,
-        }));
+        self.publish_settings_result(request, result);
     }
 
     pub(super) async fn reset_settings_file(&mut self, request: u64) {
         let result = self.apply_settings(None, false).await;
-        self.send(Event::SettingsResult(SettingsResult {
-            request,
-            state: self.settings_state(),
-            result,
-        }));
+        self.publish_settings_result(request, result);
     }
 
     pub(super) async fn update_settings(&mut self, requested: crate::Settings) {

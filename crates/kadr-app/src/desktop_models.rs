@@ -1,14 +1,13 @@
 //! Pure display conversions. Never copy source URLs or descriptors into UI DTOs.
 
 use kadr_engine::{
-    CacheUsage, FileChoice, LibraryItem, PlayerPreference, RateLimit, Settings, SourceCandidate,
-    TransferStatus,
+    FileChoice, LibraryItem, PlayerPreference, SourceCandidate, TransferStatus,
     catalog::{Media, MediaKind},
     source::SourceKind,
 };
 use kadr_ui::{
-    EpisodeRow, LibraryRow, MediaCard, PlayerChoice, PreferencesDraft, RateLimit as UiRateLimit,
-    SourceKind as UiSourceKind, SourceRow, TorrentFileRow, TorrentTransferView, TransferView,
+    EpisodeRow, LibraryRow, MediaCard, PlayerChoice, SourceKind as UiSourceKind, SourceRow,
+    TorrentFileRow, TorrentTransferView, TransferView,
 };
 
 pub(super) fn catalog_kind(kind: kadr_ui::MediaKind) -> MediaKind {
@@ -67,13 +66,19 @@ pub(super) fn current_year() -> u16 {
         .unwrap_or(2199)
 }
 
-pub(super) fn playback_preferences(
+pub(super) fn playback_overrides(
     options: kadr_ui::PlaybackOptions,
-) -> kadr_engine::PlaybackPreferences {
-    kadr_engine::PlaybackPreferences {
+) -> kadr_engine::PlaybackOverrides {
+    kadr_engine::PlaybackOverrides {
         preferred_resolution: options.preferred_resolution,
         preferred_language: options.preferred_language,
-        subtitles_off: options.subtitles_off,
+        subtitles: options.subtitles_off.map(|off| {
+            if off {
+                kadr_engine::SubtitlePreference::Off
+            } else {
+                kadr_engine::SubtitlePreference::PlayerDefault
+            }
+        }),
     }
 }
 
@@ -83,85 +88,6 @@ pub(super) fn preference(player: PlayerChoice) -> PlayerPreference {
         PlayerChoice::Vlc => PlayerPreference::Vlc,
         PlayerChoice::Browser => PlayerPreference::Browser,
     }
-}
-
-pub(super) fn choice(player: PlayerPreference) -> PlayerChoice {
-    match player {
-        PlayerPreference::Mpv => PlayerChoice::Mpv,
-        PlayerPreference::Vlc => PlayerChoice::Vlc,
-        PlayerPreference::Browser => PlayerChoice::Browser,
-    }
-}
-
-fn display_rate(limit: RateLimit) -> UiRateLimit {
-    match limit {
-        RateLimit::Paused => UiRateLimit::Paused,
-        RateLimit::Unlimited => UiRateLimit::Unlimited,
-        RateLimit::BytesPerSecond(bytes) => UiRateLimit::Bps(bytes),
-    }
-}
-
-fn engine_rate(limit: UiRateLimit) -> RateLimit {
-    match limit {
-        UiRateLimit::Paused => RateLimit::Paused,
-        UiRateLimit::Unlimited => RateLimit::Unlimited,
-        UiRateLimit::Bps(bytes) => RateLimit::BytesPerSecond(bytes),
-    }
-}
-
-pub(super) fn preferences_draft(settings: &Settings) -> PreferencesDraft {
-    PreferencesDraft {
-        cache_limit_bytes: settings.cache_limit_bytes,
-        download_limit: display_rate(settings.network.download),
-        upload_limit: display_rate(settings.network.upload),
-        peer_limit: u32::from(settings.network.max_connections),
-        torrents_enabled: settings.network.torrents_enabled,
-        catalog_enabled: settings.catalog_enabled,
-        catalog_proxy: settings.catalog_proxy.clone(),
-        trakt_client_id: settings.trakt_client_id.clone(),
-        cache_directory: settings
-            .cache_directory
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-    }
-}
-
-pub(super) fn settings_from_draft(
-    mut settings: Settings,
-    draft: &PreferencesDraft,
-) -> Result<Settings, &'static str> {
-    // Do not truncate a UI integer to the engine type. All semantic limits
-    // remain the backend's responsibility, including zero versus unlimited.
-    let peers = u16::try_from(draft.peer_limit)
-        .map_err(|_| "Число соединений не помещается в допустимый диапазон.")?;
-    settings.cache_limit_bytes = draft.cache_limit_bytes;
-    settings.network.download = engine_rate(draft.download_limit);
-    settings.network.upload = engine_rate(draft.upload_limit);
-    settings.network.max_connections = peers;
-    settings.network.torrents_enabled = draft.torrents_enabled;
-    settings.catalog_enabled = draft.catalog_enabled;
-    settings.trakt_client_id = draft.trakt_client_id.clone();
-    settings.catalog_proxy = draft
-        .catalog_proxy
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned);
-    // Preserve a non-UTF8 native picker path across an unchanged UI round-trip.
-    let current_path = settings
-        .cache_directory
-        .as_ref()
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    if draft.cache_directory != current_path {
-        settings.cache_directory = if draft.cache_directory.trim().is_empty() {
-            None
-        } else {
-            Some(draft.cache_directory.clone().into())
-        };
-    }
-    Ok(settings)
 }
 
 pub(super) fn source_kind(kind: Option<SourceKind>) -> UiSourceKind {
@@ -337,13 +263,6 @@ pub(super) fn resume_row(item: kadr_engine::ResumeItem) -> Option<kadr_ui::Resum
     })
 }
 
-pub(super) fn cache_usage(usage: &CacheUsage) -> String {
-    format!(
-        "Временный кэш: {} байт; зарезервировано: {} байт; лимит: {} байт. Активных записей: {}.",
-        usage.actual_bytes, usage.reserved_bytes, usage.limit_bytes, usage.active_entries,
-    )
-}
-
 /// A backend suggestion must never turn into a path or expose a signed URL in
 /// the native save dialog. The actual destination is always picked by the user.
 pub(super) fn suggested_filename(input: &str) -> String {
@@ -364,84 +283,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preferences_round_trip_without_interpreting_paused_as_unlimited() {
-        let settings = Settings::default();
-        let draft = preferences_draft(&settings);
-        assert_eq!(
-            settings_from_draft(settings.clone(), &draft).unwrap(),
-            settings
-        );
-        let mut draft = draft;
-        draft.download_limit = UiRateLimit::Paused;
-        draft.upload_limit = UiRateLimit::Unlimited;
-        let changed = settings_from_draft(settings, &draft).unwrap();
-        assert_eq!(changed.network.download, RateLimit::Paused);
-        assert_eq!(changed.network.upload, RateLimit::Unlimited);
-    }
+    fn title_automatic_values_override_global_preferences() {
+        let inherited = playback_overrides(kadr_ui::PlaybackOptions::default());
+        assert_eq!(inherited, kadr_engine::PlaybackOverrides::default());
 
-    #[test]
-    fn oversized_connection_count_is_rejected_instead_of_wrapping() {
-        let settings = Settings::default();
-        let mut draft = preferences_draft(&settings);
-        draft.peer_limit = u32::from(u16::MAX) + 1;
-        assert!(settings_from_draft(settings.clone(), &draft).is_err());
-        draft.peer_limit = u32::MAX;
-        assert!(settings_from_draft(settings.clone(), &draft).is_err());
-        draft.peer_limit = u32::from(u16::MAX);
+        let explicit = playback_overrides(kadr_ui::PlaybackOptions {
+            preferred_resolution: Some(None),
+            preferred_language: Some(Some("ru".into())),
+            subtitles_off: Some(false),
+        });
+        assert_eq!(explicit.preferred_resolution, Some(None));
+        assert_eq!(explicit.preferred_language, Some(Some("ru".into())));
         assert_eq!(
-            settings_from_draft(settings, &draft)
-                .unwrap()
-                .network
-                .max_connections,
-            u16::MAX,
-        );
-    }
-
-    #[test]
-    fn non_player_settings_changes_preserve_default_player() {
-        let settings = Settings {
-            default_player: PlayerPreference::Vlc,
-            ..Settings::default()
-        };
-        let mut draft = preferences_draft(&settings);
-        draft.catalog_enabled = !draft.catalog_enabled;
-        let changed = settings_from_draft(settings, &draft).unwrap();
-        assert_eq!(changed.default_player, PlayerPreference::Vlc);
-    }
-
-    #[test]
-    fn proxy_draft_round_trips_trims_and_clears_without_parsing() {
-        let settings = Settings {
-            catalog_proxy: Some("socks5h://127.0.0.1:1080".into()),
-            ..Settings::default()
-        };
-        let mut draft = preferences_draft(&settings);
-        assert_eq!(draft.catalog_proxy, settings.catalog_proxy);
-        assert_eq!(
-            settings_from_draft(settings.clone(), &draft).unwrap(),
-            settings
-        );
-        draft.catalog_proxy = Some("  https://proxy.example:8443 \n".into());
-        assert_eq!(
-            settings_from_draft(settings.clone(), &draft)
-                .unwrap()
-                .catalog_proxy
-                .as_deref(),
-            Some("https://proxy.example:8443")
-        );
-        for value in [None, Some(" \t ".into())] {
-            draft.catalog_proxy = value;
-            assert_eq!(
-                settings_from_draft(settings.clone(), &draft)
-                    .unwrap()
-                    .catalog_proxy,
-                None
-            );
-        }
-        draft.catalog_proxy = Some("not a proxy".into());
-        assert_eq!(
-            settings_from_draft(settings, &draft).unwrap().catalog_proxy,
-            draft.catalog_proxy
+            explicit.subtitles,
+            Some(kadr_engine::SubtitlePreference::PlayerDefault)
         );
     }
 
@@ -653,22 +508,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
-    fn unchanged_lossy_display_does_not_corrupt_native_cache_path() {
-        use std::os::unix::ffi::OsStringExt;
-        let path = std::path::PathBuf::from(std::ffi::OsString::from_vec(
-            b"/tmp/kadr-cache-\xff".to_vec(),
-        ));
-        let settings = Settings {
-            cache_directory: Some(path.clone()),
-            ..Settings::default()
-        };
-        let draft = preferences_draft(&settings);
-        let changed = settings_from_draft(settings, &draft).unwrap();
-        assert_eq!(changed.cache_directory, Some(path));
-    }
-
-    #[test]
     fn save_dialog_never_receives_a_path_url_or_query() {
         for input in [
             "",
@@ -716,8 +555,5 @@ mod tests {
     #[test]
     fn saved_local_video_is_not_labeled_as_http_or_torrent() {
         assert_eq!(source_kind(None), UiSourceKind::LocalFile);
-        for player in PlayerChoice::ALL {
-            assert_eq!(choice(preference(player)), player);
-        }
     }
 }
