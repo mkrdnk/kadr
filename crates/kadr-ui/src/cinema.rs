@@ -236,6 +236,7 @@ impl KadrView {
                     .w_full()
                     .min_w_0()
                     .flex()
+                    .items_start()
                     .gap_3()
                     .overflow_x_scroll()
                     .track_scroll(&self.resume_scroll)
@@ -253,6 +254,7 @@ impl KadrView {
     }
 
     pub(super) fn resume_card(&self, row: &ResumeRow, width: f32, cx: &mut Context<Self>) -> Div {
+        let poster_width = (width - 2.).max(1.);
         let event = row.open_event();
         let enabled = self.model.can_open_resume();
         let kind = if row.episode.is_some() {
@@ -274,12 +276,15 @@ impl KadrView {
                     enabled,
                     cx,
                 )
-                .flex_1()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
                 .when_some(focus.filter(|_| enabled), |card, (play, _)| {
                     card.track_focus(play)
                 })
-                .child(self.poster_image(row.poster_url.as_deref(), kind, (width - 2.).max(1.)))
-                .child(poster_title(row.title.clone()).mt_2())
+                .child(self.poster_image(row.poster_url.as_deref(), kind, poster_width))
+                // Give GPUI's ellipsis measurement the poster width during intrinsic layout.
+                .child(poster_title(row.title.clone()).w(px(poster_width)).mt_2())
                 .when_some(row.episode, |card, episode| {
                     card.child(
                         div()
@@ -297,6 +302,7 @@ impl KadrView {
             )
             .child(
                 self.resume_hide(row, cx)
+                    .flex_shrink_0()
                     .when_some(focus, |button, (_, hide)| button.track_focus(hide)),
             )
     }
