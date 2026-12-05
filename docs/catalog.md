@@ -6,11 +6,14 @@ The Home screen requests its shelves when the catalog is enabled.
 
 ## Metadata
 
-Enter your public application **Client ID** in Settings → Trakt catalog and save.
-Kadr stores it in the local profile and applies changes immediately. The client
-sends the ID as `trakt-api-key` only to `https://api.trakt.tv`, without OAuth.
-There is no ID in request URLs or diagnostics, and no OAuth secret in the app.
-Missing configuration leaves manual playback and the library available.
+Release candidates embed the public application Client ID from
+`KADR_TRAKT_CLIENT_ID` at build time. For a local build, pass the same variable to
+Cargo. The app sends this ID as `trakt-api-key` only to `https://api.trakt.tv`,
+without OAuth. The ID stays out of URLs, diagnostics and the user profile. The
+catalog switch in «Каталог и источники» controls access. A build without an
+ID still supports manual playback, the local library and Popcorn lookup
+for stored cards with IMDb IDs when the catalog and BitTorrent are enabled.
+[Release and local build setup](distribution.md#trakt-в-релизных-и-локальных-сборках).
 
 Search and browse include movies and TV shows, not general video uploads.
 The Home shelves use Trakt's trending endpoints. Movie and show catalogs
@@ -26,7 +29,7 @@ headers. The desktop stores accepted raster image bytes in a bounded per-user
 used. This directory is separate from the torrent payload cache and its quota.
 Detail ratings are labelled by service. A cancellable, optional
 `/{movies|shows}/{id}/ratings?extended=all` request to Trakt supplies external
-scores (including IMDb and TMDB) when available with the configured Client ID.
+scores (including IMDb and TMDB) when available with the embedded Client ID.
 Missing data or a failure of this optional request does not replace the Trakt
 score or fail the details. Each score keeps its source's scale. Details load
 numbered episodes for shows, including specials
@@ -55,7 +58,7 @@ metadata. Requests use fixed HTTPS origins, bounded JSON bodies and timeouts.
 Cancellation drops in-flight metadata work; rate limits and auth failures are
 reported rather than silently retried. Descriptions are bounded text, not HTML.
 
-The settings credit Trakt: “kadr uses Trakt but is not endorsed or certified by
+«Каталог и источники» credits Trakt: “kadr uses Trakt but is not endorsed or certified by
 Trakt.” Review the [API use policy](https://developer.trakt.tv/docs/api-use-policy),
 [Production access requirements](https://developer.trakt.tv/docs/create-an-app),
 and [image cache requirements](https://developer.trakt.tv/docs/images) before
@@ -77,15 +80,15 @@ cargo test --locked -p kadr-catalog live_catalog -- --ignored --nocapture
 
 ## Card-scoped source resolution
 
-**Find sources** targets one Trakt movie or one numbered episode, never a
-catalog shelf. Text, IDs and aliases come from metadata already in the card;
-there is no background title crawl. Local library snapshots predating external
-IDs can still match by title/year. A local input can always be opened directly,
-including when no provider returned anything.
-The separate, off-by-default «Поиск при открытии» setting allows the same
-lookup for an opened film or a selected episode, still subject to the catalog,
-BitTorrent and individual provider permissions. It does not start playback,
-download video, or connect to torrent peers.
+The desktop's Popcorn lookup uses the IMDb ID of the current film or series
+and, for series, the selected season and episode. It requires the catalog
+switch and BitTorrent consent. The manual source dialog also accepts an HTTP(S)
+link, magnet or `.torrent` independently of a provider result.
+
+The general engine resolver described below also supports explicit provider
+configuration for engine clients. Its separate, off-by-default `auto_discover`
+preference allows card-scoped lookup subject to global and provider permissions.
+Lookup can return source offers without starting playback.
 
 - `kadr-core::sources` validates locators and holds the query, normalized offer,
   match score and deterministic ranking. A known ID conflict is not resolved
@@ -113,9 +116,10 @@ download video, or connect to torrent peers.
 
 ### Optional indexes: Popcorn and YTS
 
-The shared opt-in is off on new and upgraded installations. With the catalog
-and BitTorrent enabled, a movie lookup sends its IMDb ID to two independent
-indexes; an episode lookup contacts Popcorn only. Anime films and numbered
+The general resolver's shared Popcorn/YTS opt-in is off by default. With the
+catalog and BitTorrent enabled, a general movie lookup sends its IMDb ID to two
+independent indexes. The desktop uses the Popcorn-only route for both movies
+and episodes. Anime films and numbered
 anime episodes follow the same movie/series division, not a third hostname.
 No shelf crawl or lookup without an IMDb ID. Requests on card open or episode
 selection require the separate automatic-search permission.
@@ -136,12 +140,13 @@ distribution rights, working peers or independently verified seed counts.
 
 Popcorn supplies magnet links; YTS supplies hashes, not trusted download URLs.
 The client does not open the upstream topic or follow the `source` URL.
-Results from both indexes and full magnet URIs
-are not persisted in the resolver cache or library. On selection the existing
-torrent engine asks peers for metadata, validates it and supplies the normal
-file chooser. A metadata timeout is distinct from a failed API search. After
-a restart, rediscover the release unless you saved a permanent copy. The
-catalog proxy applies to the API request, not to BitTorrent.
+Raw results and full magnet URIs stay in memory. The desktop can store a
+selected Popcorn torrent's hash, approved public trackers and exact file for
+the film or episode. The torrent engine asks peers for metadata and validates
+it on selection. A seasonal pack with ambiguous file matches opens the normal
+file chooser. A metadata timeout and an API search failure have separate
+statuses. The catalog proxy applies to the API request. BitTorrent uses its
+own transport.
 
 The explicit command-boundary acceptance uses an isolated *Big Buck Bunny*
 card with the film's real IMDb ID, the public API and metadata-only peer
@@ -163,8 +168,8 @@ defines `caps`, movie/TV/free-text queries and RSS enclosures; a semantic API
 error can have HTTP status 200. Endpoint settings use an explicit API URL
 and, if needed, a provider-specific `KADR_TORZNAB_…` environment variable
 **name**. Set its value in the environment of the running desktop client.
-Use HTTPS (loopback HTTP is also accepted). Configure and enable each indexer
-under **Settings → Source search**; there are no preconfigured endpoints or
+Use HTTPS (loopback HTTP is also accepted). Engine clients supply indexers
+through source preferences. There are no preconfigured endpoints or
 mandatory companion services. The catalog and BitTorrent permissions must
 both be enabled.
 

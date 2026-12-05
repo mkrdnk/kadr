@@ -5,145 +5,17 @@ use gpui::Entity;
 
 pub(super) struct Inputs {
     pub(super) search: Entity<TextInput>,
-    cache_limit: Entity<TextInput>,
-    pub cache_directory: Entity<TextInput>,
-    download: Entity<TextInput>,
-    upload: Entity<TextInput>,
-    peers: Entity<TextInput>,
-    catalog_proxy: Entity<TextInput>,
-    trakt_client_id: Entity<TextInput>,
     pub season: Entity<TextInput>,
     pub episode: Entity<TextInput>,
 }
 
-fn rate_text(rate: RateLimit) -> String {
-    match rate {
-        RateLimit::Paused => "paused".into(),
-        RateLimit::Unlimited => "unlimited".into(),
-        RateLimit::Bps(value) => value.to_string(),
-    }
-}
-
-fn optional_text(value: &str) -> Option<String> {
-    let value = value.trim();
-    (!value.is_empty()).then(|| value.to_owned())
-}
-
-fn parse_rate(value: &str) -> Result<RateLimit, &'static str> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "paused" => Ok(RateLimit::Paused),
-        "unlimited" => Ok(RateLimit::Unlimited),
-        value => value
-            .parse::<u64>()
-            .ok()
-            .filter(|n| *n > 0)
-            .map(RateLimit::Bps)
-            .ok_or("Скорость: введите положительное число байт/с, unlimited или paused."),
-    }
-}
-
 impl Inputs {
-    pub fn new(preferences: &PreferencesDraft, cx: &mut Context<KadrView>) -> Self {
+    pub fn new(cx: &mut Context<KadrView>) -> Self {
         Self {
             search: cx.new(|cx| TextInput::new("", "Найти фильм или сериал", cx)),
-            cache_limit: cx
-                .new(|cx| TextInput::new(preferences.cache_limit_bytes.to_string(), "Байты", cx)),
-            cache_directory: cx.new(|cx| {
-                TextInput::new(
-                    preferences.cache_directory.clone(),
-                    "Системный каталог кэша",
-                    cx,
-                )
-            }),
-            download: cx.new(|cx| {
-                TextInput::new(
-                    rate_text(preferences.download_limit),
-                    "unlimited / paused / байт/с",
-                    cx,
-                )
-            }),
-            upload: cx.new(|cx| {
-                TextInput::new(
-                    rate_text(preferences.upload_limit),
-                    "unlimited / paused / байт/с",
-                    cx,
-                )
-            }),
-            peers: cx
-                .new(|cx| TextInput::new(preferences.peer_limit.to_string(), "Максимум пиров", cx)),
-            catalog_proxy: cx.new(|cx| {
-                TextInput::new(
-                    preferences.catalog_proxy.clone().unwrap_or_default(),
-                    "Например, socks5h://127.0.0.1:1080",
-                    cx,
-                )
-            }),
-            trakt_client_id: cx.new(|cx| {
-                TextInput::new(
-                    preferences.trakt_client_id.clone().unwrap_or_default(),
-                    "Client ID вашего приложения Trakt",
-                    cx,
-                )
-            }),
             season: cx.new(|cx| TextInput::new("", "Сезон", cx)),
             episode: cx.new(|cx| TextInput::new("", "Эпизод", cx)),
         }
-    }
-
-    pub fn set_preferences(&self, value: &PreferencesDraft, cx: &mut Context<KadrView>) {
-        for (input, value) in [
-            (
-                &self.trakt_client_id,
-                value.trakt_client_id.clone().unwrap_or_default(),
-            ),
-            (&self.cache_limit, value.cache_limit_bytes.to_string()),
-            (&self.cache_directory, value.cache_directory.clone()),
-            (&self.download, rate_text(value.download_limit)),
-            (&self.upload, rate_text(value.upload_limit)),
-            (&self.peers, value.peer_limit.to_string()),
-            (
-                &self.catalog_proxy,
-                value.catalog_proxy.clone().unwrap_or_default(),
-            ),
-        ] {
-            input.update(cx, |input, cx| input.set_value(value, cx));
-        }
-    }
-
-    fn preferences(
-        &self,
-        current: &PreferencesDraft,
-        cx: &gpui::App,
-    ) -> Result<PreferencesDraft, &'static str> {
-        let cache_limit_bytes = self
-            .cache_limit
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<u64>()
-            .map_err(|_| "Объём кэша: введите целое неотрицательное число байт.")?;
-        let peer_limit = self
-            .peers
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|n| *n > 0)
-            .ok_or("Число пиров должно быть положительным целым.")?;
-        let cache_directory = self.cache_directory.read(cx).value().trim().to_string();
-        let trakt_client_id = optional_text(self.trakt_client_id.read(cx).value());
-        Ok(PreferencesDraft {
-            trakt_client_id,
-            cache_limit_bytes,
-            peer_limit,
-            cache_directory,
-            download_limit: parse_rate(self.download.read(cx).value())?,
-            upload_limit: parse_rate(self.upload.read(cx).value())?,
-            torrents_enabled: current.torrents_enabled,
-            catalog_enabled: current.catalog_enabled,
-            catalog_proxy: optional_text(self.catalog_proxy.read(cx).value()),
-        })
     }
 }
 
@@ -168,25 +40,23 @@ impl LibraryFilter {
 }
 
 impl KadrView {
-    fn catalog_images_enabled(&self) -> bool {
-        // A draft can stop image requests immediately, but cannot opt back in
-        // until the controller acknowledges the persisted preference.
-        self.applied_catalog_enabled && self.model.preferences.catalog_enabled
-    }
-
-    pub(super) fn source_search_notice(&self) -> Option<&'static str> {
-        match (
-            self.catalog_images_enabled(),
-            self.model.preferences.torrents_enabled,
-        ) {
-            (false, _) => Some(
-                "Для поиска нужен доступ к каталогу Trakt и Popcorn. Воспроизведение использует BitTorrent и может передавать части файла другим участникам.",
-            ),
-            (true, false) => Some(
-                "Для просмотра разрешите BitTorrent. kadr получит раздачи с Popcorn и сможет передавать части файла другим участникам.",
-            ),
-            (true, true) => None,
+    pub(super) fn source_search_notice(&self) -> Option<(&'static str, Option<SettingsSection>)> {
+        let Some(settings) = &self.settings else {
+            return Some(("Загружаем настройки…", None));
+        };
+        if !settings.catalog_enabled {
+            return Some((
+                "Для поиска раздач Popcorn включите внешний каталог.",
+                Some(SettingsSection::Catalog),
+            ));
         }
+        if !settings.torrents_enabled {
+            return Some((
+                "Для просмотра раздач разрешите BitTorrent. kadr сможет передавать части файла другим участникам.",
+                Some(SettingsSection::Network),
+            ));
+        }
+        None
     }
 
     pub(super) fn show_state(&self, section: Section, has_data: bool) -> bool {
@@ -200,15 +70,6 @@ impl KadrView {
                 self.set_status(UiStatus::info("Введите название для поиска."), cx);
             } else {
                 cx.emit(UiEvent::Search(query));
-            }
-        }
-    }
-
-    pub(super) fn submit_preferences(&mut self, cx: &mut Context<Self>) {
-        if let Some(inputs) = &self.inputs {
-            match inputs.preferences(&self.model.preferences, cx) {
-                Ok(draft) => cx.emit(UiEvent::SavePreferences(draft)),
-                Err(message) => self.set_status(UiStatus::error(message), cx),
             }
         }
     }
@@ -686,60 +547,6 @@ impl KadrView {
                 }),
         )
     }
-
-    pub(super) fn preference_fields(&self, cx: &mut Context<Self>) -> Div {
-        let inputs = self.inputs.as_ref().expect("inputs initialized");
-        column().gap_8()
-            .child(column().gap_3()
-                .child(section_heading("Каталог Trakt"))
-                .child(field("Trakt Client ID", inputs.trakt_client_id.clone()))
-                .child(body("Скопируйте Client ID своего приложения в разделе My Apps на trakt.tv."))
-                .child(div().flex().child(self.button("save-trakt-preferences", "Сохранить настройки", Command::SavePreferences, true, true, cx)))
-                .child(div().text_sm().child("Метаданные фильмов и сериалов, рейтинги и ссылки на изображения — Trakt. Не источник видео."))
-                .child(div().text_sm().text_color(rgb(TEXT))
-                    .child("kadr uses Trakt but is not endorsed or certified by Trakt."))
-                .child(body("Раздачи фильмов и сериалов предоставляет Popcorn.")))
-            .child(column().gap_3()
-                .child(section_heading("Кэш"))
-                .child(field("Максимальный объём кэша, байты", inputs.cache_limit.clone()))
-                .child(field("Каталог кэша", inputs.cache_directory.clone()))
-                .child(div().flex().flex_wrap().items_center().gap_3()
-                    .child(self.button("choose-cache-dir", "Выбрать каталог…", Command::Emit(UiEvent::ChooseCacheDirectory), false, true, cx)))
-                .child(body("Смена каталога доступна после остановки сессии и очищает прежний неактивный кэш. Сохранённые файлы не затрагиваются.")))
-            .child(column().gap_3()
-                .child(section_heading("Сеть"))
-                .child(div().flex().flex_wrap().gap_4()
-                    .child(field("Лимит загрузки, байт/с", inputs.download.clone()).flex_1().min_w(px(180.)))
-                    .child(field("Лимит отдачи, байт/с", inputs.upload.clone()).flex_1().min_w(px(180.))))
-                .child(body("unlimited — без лимита; paused — пауза; числовой лимит BitTorrent — от 16 384 байт/с."))
-                .child(field("Максимум пиров", inputs.peers.clone()))
-                .child(field("Прокси", inputs.catalog_proxy.clone()))
-                .child(body("http://, https://, socks5:// или socks5h:// — без имени пользователя и пароля. Пустое поле — прямое соединение."))
-                .child(body("Для Trakt, постеров и Popcorn. Не применяется к BitTorrent, HTTP-видео, внешним плеерам и локальному серверу воспроизведения. При недоступности прокси автоматического перехода на прямое соединение нет."))
-                .child(div().flex().flex_wrap().items_center().gap_4().pt_3()
-                    .child(column().gap_1().flex_1().min_w(px(180.))
-                        .child(div().text_sm().child("Обмен BitTorrent"))
-                        .child(body("Может отдавать загруженные части другим участникам сети. Требуется для просмотра раздач Popcorn.")))
-                    .child(self.choice("enable-torrents",
-                        if self.model.preferences.torrents_enabled { "Включён" } else { "Выключен" },
-                        Command::ToggleTorrents, self.model.preferences.torrents_enabled, true, cx)
-                        .when(!self.model.preferences.torrents_enabled, |button| button.bg(rgb(ELEVATED)))))
-                .child(div().flex().flex_wrap().items_center().gap_4().pt_3()
-                    .child(column().gap_1().flex_1().min_w(px(180.))
-                        .child(div().text_sm().child("Внешний каталог"))
-                        .child(body("Разрешает получать метаданные и изображения Trakt и искать раздачи в Popcorn. Привязанные ручные источники остаются доступны без сетевого поиска. BitTorrent включается отдельно.")))
-                    .child(self.choice("enable-catalog",
-                        if self.model.preferences.catalog_enabled { "Включён" } else { "Выключен" },
-                        Command::ToggleCatalog, self.model.preferences.catalog_enabled, true, cx)
-                        .when(!self.model.preferences.catalog_enabled, |button| button.bg(rgb(ELEVATED)))))
-                .child(source_disclosure()))
-            .child(div().flex().child(self.button("save-preferences", "Сохранить настройки", Command::SavePreferences, true, true, cx)))
-            .child(column().gap_3().child(section_heading("Очистка локальных данных"))
-                .child(body("Очистка кэша не удаляет сохранённые вами файлы. Очистка истории удаляет позиции просмотра."))
-                .child(div().flex().flex_wrap().gap_2()
-                    .child(self.button("clear-cache", "Очистить кэш…", Command::Emit(UiEvent::ClearCache), false, true, cx))
-                    .child(self.button("clear-history", "Очистить историю…", Command::Emit(UiEvent::ClearHistory), false, true, cx))))
-    }
 }
 
 fn field(label: &'static str, input: Entity<TextInput>) -> Div {
@@ -808,53 +615,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn proxy_field_normalizes_only_whitespace_and_leaves_validation_to_storage() {
-        assert_eq!(PreferencesDraft::default().catalog_proxy, None);
-        for value in ["", " \n\t "] {
-            assert_eq!(optional_text(value), None);
-        }
-        for value in [
-            "http://proxy.example:8080",
-            "https://proxy.example:8443",
-            "socks5://127.0.0.1:1080",
-            "socks5h://127.0.0.1:1080",
-            "not a proxy",
-        ] {
-            assert_eq!(optional_text(&format!("  {value}\t")), Some(value.into()));
-        }
-    }
-
-    #[test]
-    fn preferences_debug_redacts_the_proxy_address() {
-        let draft = PreferencesDraft {
-            catalog_proxy: Some("socks5h://private-endpoint.example:1080".into()),
-            ..PreferencesDraft::default()
+    fn stored_titles_can_use_popcorn_without_trakt_when_network_is_allowed() {
+        let mut view = KadrView {
+            settings: Some(SettingsValues {
+                torrents_enabled: true,
+                ..SettingsValues::default()
+            }),
+            ..KadrView::default()
         };
-        let debug = format!("{draft:?}");
-        assert!(debug.contains("<redacted>"));
-        assert!(!debug.contains("private-endpoint"));
-    }
+        assert!(!view.catalog_enabled());
+        assert_eq!(view.source_search_notice(), None);
 
-    #[test]
-    fn poster_requests_require_acknowledged_opt_in() {
-        let mut view = KadrView::default();
-        assert!(!view.catalog_images_enabled());
-        view.model.preferences.catalog_enabled = true;
-        assert!(!view.catalog_images_enabled());
-        view.applied_catalog_enabled = true;
-        assert!(view.catalog_images_enabled());
-        view.model.preferences.catalog_enabled = false;
-        assert!(!view.catalog_images_enabled());
-    }
-
-    #[test]
-    fn explicit_rate_states_do_not_confuse_zero_with_unlimited() {
-        assert_eq!(parse_rate("unlimited"), Ok(RateLimit::Unlimited));
-        assert_eq!(parse_rate(" paused "), Ok(RateLimit::Paused));
-        assert_eq!(parse_rate("1024"), Ok(RateLimit::Bps(1024)));
-        for invalid in ["0", "-1", "", "1.5", "18446744073709551616"] {
-            assert!(parse_rate(invalid).is_err());
-        }
+        view.settings.as_mut().unwrap().catalog_enabled = false;
+        assert_eq!(
+            view.source_search_notice().and_then(|(_, section)| section),
+            Some(SettingsSection::Catalog),
+        );
     }
 
     #[test]

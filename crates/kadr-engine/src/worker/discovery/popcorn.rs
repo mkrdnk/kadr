@@ -169,7 +169,7 @@ impl Worker {
     }
 }
 
-pub(super) fn unique_video_hint(
+pub(in crate::worker) fn unique_video_hint(
     files: &[kadr_torrent::TorrentFile],
     hint: &str,
     target: Option<kadr_core::torrent::EpisodeNumber>,

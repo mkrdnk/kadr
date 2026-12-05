@@ -22,12 +22,29 @@ impl Discovery {
         let resolution = preferences
             .preferred_resolution
             .as_deref()
-            .and_then(crate::playback::preferred_height)
-            .or_else(|| self.rank_preferences.resolutions.first().copied());
-        let language = preferences
-            .preferred_language
-            .as_deref()
-            .or_else(|| self.rank_preferences.languages.first().map(String::as_str));
+            .and_then(crate::playback::preferred_height);
+        let language = preferences.preferred_language.as_deref();
+        let global = self.global_playback_preferences();
+        let neutral_order = (resolution.is_none() && global.preferred_resolution.is_some()
+            || language.is_none() && global.preferred_language.is_some())
+        .then(|| {
+            let ranking = RankPreferences {
+                resolutions: resolution.into_iter().collect(),
+                languages: language.into_iter().map(str::to_owned).collect(),
+            };
+            rank_and_dedup(
+                state
+                    .ranked
+                    .iter()
+                    .map(|(_, source)| source.clone())
+                    .collect(),
+                &ranking,
+            )
+            .into_iter()
+            .enumerate()
+            .map(|(position, source)| ((source.provider, source.id), position))
+            .collect::<BTreeMap<_, _>>()
+        });
         // Preferences are a request, not a guarantee about uninspected tracks.
         // A declared match beats a known mismatch; unknown metadata comes last.
         // With no request retain the source list's deterministic seed-first order.
@@ -39,18 +56,40 @@ impl Discovery {
                 let source = recommendation_source(state, source)?;
                 allowed(source).then_some((position, *handle, source))
             })
-            .min_by_key(|(position, _, source)| {
-                let quality = resolution.map_or(0, |wanted| match source.resolution {
-                    Some(actual) if actual == wanted => 0,
-                    Some(_) => 1,
-                    None => 2,
-                });
-                let language =
-                    language.map_or(0, |wanted| language_distance(wanted, &source.languages));
-                (quality, language, *position)
+            .min_by_key(|(position, handle, source)| {
+                let position = neutral_order
+                    .as_ref()
+                    .and_then(|order| {
+                        // The recommendation can refer to an original provider
+                        // row. The displayed, deduplicated row owns the handle.
+                        let (_, display) = &state.ranked[*position];
+                        order
+                            .get(&(display.provider.clone(), display.id.clone()))
+                            .copied()
+                    })
+                    .unwrap_or(*position);
+                (
+                    playback_preference_rank(resolution, language, source),
+                    position,
+                    *handle,
+                )
             })
             .map(|(_, handle, _)| handle)
     }
+}
+
+pub(in crate::worker) fn playback_preference_rank(
+    resolution: Option<u16>,
+    language: Option<&str>,
+    source: &MediaSource,
+) -> (u8, u8) {
+    let quality = resolution.map_or(0, |wanted| match source.resolution {
+        Some(actual) if actual == wanted => 0,
+        Some(_) => 1,
+        None => 2,
+    });
+    let language = language.map_or(0, |wanted| language_distance(wanted, &source.languages));
+    (quality, language)
 }
 
 fn language_distance(wanted: &str, actual: &[String]) -> u8 {
@@ -165,7 +204,7 @@ impl Worker {
             self.discovery
                 .playback_request
                 .as_ref()
-                .unwrap_or(&crate::PlaybackPreferences::default()),
+                .unwrap_or(&self.discovery.global_playback_preferences()),
         ) == Some(index)
     }
 

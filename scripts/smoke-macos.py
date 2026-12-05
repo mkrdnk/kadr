@@ -27,6 +27,10 @@ class SmokeError(Exception):
     pass
 
 
+class FrameNotPresented(SmokeError):
+    pass
+
+
 def seconds(value):
     number = float(value)
     if not 0 < number <= 30:
@@ -66,12 +70,43 @@ def probe(helper, operation, argument, env, deadline):
     )
     if result.returncode == 1 and operation == "--pid":
         return None
+    if result.returncode == 3 and operation == "--check-image":
+        raise FrameNotPresented(result.stderr.strip() or "macOS frame is not fully painted")
     if result.returncode != 0:
         raise SmokeError(result.stderr.strip() or "macOS window probe failed")
     try:
         return json.loads(result.stdout)
     except json.JSONDecodeError as error:
         raise SmokeError("macOS window probe returned invalid JSON") from error
+
+
+def capture_rendered_window(app, window, helper, artifacts, env, deadline):
+    path = artifacts / "window.png"
+    last_unpainted = None
+    # GPUI submits a drawable asynchronously. Sample the live child window
+    # until WindowServer has presented it, under the same smoke deadline.
+    with (artifacts / "screencapture.log").open("wb") as capture_log:
+        while app.poll() is None and time.monotonic() < deadline:
+            current_window = probe(helper, "--pid", app.pid, env, deadline)
+            if current_window is None or current_window.get("window_id") != window["window_id"]:
+                raise SmokeError("Child window disappeared or changed before capture")
+            subprocess.run(
+                ["/usr/sbin/screencapture", "-x", "-o", "-l", str(window["window_id"]), str(path)],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=capture_log,
+                stderr=subprocess.STDOUT,
+                timeout=min(5, remaining(deadline)),
+                check=True,
+            )
+            try:
+                return probe(helper, "--check-image", path, env, deadline)
+            except FrameNotPresented as error:
+                last_unpainted = error
+            time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+    if last_unpainted is not None:
+        raise SmokeError(f"No fully rendered frame before the end of the smoke run ({last_unpainted})")
+    raise SmokeError("Application exited before window-only capture")
 
 
 def exercise(binary, artifacts, private, timeout, screenshot):
@@ -158,25 +193,7 @@ def exercise(binary, artifacts, private, timeout, screenshot):
                     time.sleep(min(0.05, remaining(deadline)))
             if screenshot:
                 # No whole-desktop fallback: never capture another app's window.
-                if app.poll() is not None:
-                    raise SmokeError("Application exited before window-only capture")
-                current_window = probe(helper, "--pid", app.pid, env, deadline)
-                if current_window is None or current_window.get("window_id") != window["window_id"]:
-                    raise SmokeError("Child window disappeared or changed before capture")
-                with (artifacts / "screencapture.log").open("wb") as capture_log:
-                    subprocess.run(
-                        [
-                            "/usr/sbin/screencapture", "-x", "-o", "-l",
-                            str(window["window_id"]), str(artifacts / "window.png"),
-                        ],
-                        env=env,
-                        stdin=subprocess.DEVNULL,
-                        stdout=capture_log,
-                        stderr=subprocess.STDOUT,
-                        timeout=min(5, remaining(deadline)),
-                        check=True,
-                    )
-                image = probe(helper, "--check-image", artifacts / "window.png", env, deadline)
+                image = capture_rendered_window(app, window, helper, artifacts, env, deadline)
                 if (
                     image.get("width", 0) < 100
                     or image.get("height", 0) < 100

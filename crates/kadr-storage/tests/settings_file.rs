@@ -1,0 +1,475 @@
+use std::{fs, path::PathBuf, sync::Barrier};
+
+use kadr_storage::{
+    AppPaths, AppState, AppStatePatch, CacheLimit, Error, PlayerChoice, PlayerPreference,
+    RateLimit, Settings, SettingsFile, SettingsPatch, SettingsSection, SourcePreferences, Storage,
+    SubtitlePreference, TorznabConfig, UserSettings, WindowBounds,
+};
+use rusqlite::Connection;
+
+fn profile() -> (tempfile::TempDir, AppPaths, SettingsFile) {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_roots(
+        root.path().join("data"),
+        root.path().join("config"),
+        root.path().join("cache"),
+    )
+    .unwrap();
+    let file = SettingsFile::new(&paths);
+    (root, paths, file)
+}
+
+#[test]
+fn fresh_profile_uses_auto_and_private_config_directory() {
+    let (_root, paths, file) = profile();
+    assert_eq!(file.path(), paths.config_dir().join("settings.toml"));
+    let mut store = Storage::open_default(&paths).unwrap();
+    assert!(!file.path().exists());
+    let settings = file.load_or_migrate(&mut store).unwrap();
+    assert_eq!(settings, UserSettings::default());
+    assert_eq!(settings.default_player, PlayerChoice::Auto);
+    assert_eq!(settings.cache_limit, CacheLimit::Auto);
+    assert_eq!(settings.preferred_resolution, None);
+    assert_eq!(settings.preferred_language, None);
+    assert_eq!(settings.subtitles, SubtitlePreference::PlayerDefault);
+    assert!(settings.prefetch_next_episode);
+    assert!(settings.catalog_enabled);
+    assert!(!settings.network.torrents_enabled);
+    assert_eq!(store.load_app_state().unwrap(), AppState::default());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(file.path()).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(paths.config_dir())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    }
+}
+
+#[test]
+fn migrated_profile_keeps_effective_values_and_never_uses_sqlite_again_after_deletion() {
+    let (_root, paths, file) = profile();
+    let mut store = Storage::open_default(&paths).unwrap();
+    let mut legacy = Settings {
+        default_player: PlayerPreference::Vlc,
+        cache_limit_bytes: 1 << 29,
+        cache_directory: Some(paths.cache_dir().join("custom")),
+        catalog_enabled: false,
+        catalog_proxy: Some("socks5h://localhost:9050".into()),
+        sidebar_collapsed: true,
+        ..Settings::default()
+    };
+    legacy.network.torrents_enabled = true;
+    legacy.network.download = RateLimit::Unlimited;
+    legacy.network.upload = RateLimit::BytesPerSecond(1 << 18);
+    legacy.network.max_connections = 23;
+    store.save_settings(&legacy).unwrap();
+    let sources = SourcePreferences {
+        rutracker_enabled: false,
+        commons_enabled: false,
+        popcorn_enabled: true,
+        auto_discover: true,
+        preferred_resolution: Some("1080p".into()),
+        preferred_language: Some("en-GB".into()),
+        torznab: vec![TorznabConfig {
+            name: "Local".into(),
+            base_url: "http://localhost:9090/api/".into(),
+            api_key_env: Some("KADR_TORZNAB_LOCAL".into()),
+            enabled: true,
+        }],
+    };
+    store.save_source_preferences(&sources).unwrap();
+    drop(store);
+    let raw = Connection::open(paths.database_path()).unwrap();
+    raw.execute_batch(
+        "DROP TABLE app_state;
+         UPDATE settings SET trakt_client_id = 'retired-id';
+         PRAGMA user_version = 14;",
+    )
+    .unwrap();
+    drop(raw);
+
+    let mut store = Storage::open_default(&paths).unwrap();
+    let migrated = file.load_or_migrate(&mut store).unwrap();
+    assert_eq!(
+        migrated.default_player,
+        PlayerChoice::Explicit(PlayerPreference::Vlc)
+    );
+    assert_eq!(
+        migrated.cache_limit,
+        CacheLimit::Fixed(legacy.cache_limit_bytes)
+    );
+    assert_eq!(migrated.cache_directory, legacy.cache_directory);
+    assert_eq!(migrated.network, legacy.network);
+    assert_eq!(migrated.catalog_enabled, legacy.catalog_enabled);
+    assert_eq!(migrated.catalog_proxy, legacy.catalog_proxy);
+    assert_eq!(migrated.preferred_resolution, Some(1080));
+    assert_eq!(migrated.preferred_language.as_deref(), Some("en-GB"));
+    assert_eq!(store.load_source_preferences().unwrap(), sources);
+    assert!(store.load_app_state().unwrap().sidebar_collapsed);
+    let document = fs::read_to_string(file.path()).unwrap();
+    for absent in [
+        "trakt_client_id",
+        "retired-id",
+        "sidebar_collapsed",
+        "[sources]",
+        "KADR_TORZNAB_LOCAL",
+    ] {
+        assert!(!document.contains(absent));
+    }
+
+    fs::remove_file(file.path()).unwrap();
+    drop(store);
+    let mut store = Storage::open_default(&paths).unwrap();
+    assert_eq!(
+        file.load_or_migrate(&mut store).unwrap(),
+        UserSettings::recovery_defaults()
+    );
+    assert!(store.load_app_state().unwrap().sidebar_collapsed);
+}
+
+#[test]
+fn v14_profile_with_only_bootstrap_defaults_still_has_explicit_legacy_choices() {
+    let (_root, paths, file) = profile();
+    drop(Storage::open_default(&paths).unwrap());
+    let raw = Connection::open(paths.database_path()).unwrap();
+    raw.execute_batch("DROP TABLE app_state; PRAGMA user_version = 14;")
+        .unwrap();
+    drop(raw);
+    let mut store = Storage::open_default(&paths).unwrap();
+    let settings = file.load_or_migrate(&mut store).unwrap();
+    assert_eq!(
+        settings.default_player,
+        PlayerChoice::Explicit(PlayerPreference::Mpv)
+    );
+    assert_eq!(
+        settings.cache_limit,
+        CacheLimit::Fixed(Settings::default().cache_limit_bytes)
+    );
+}
+
+#[test]
+fn a_preexisting_valid_document_takes_precedence_over_the_legacy_profile() {
+    let (_root, paths, file) = profile();
+    let mut store = Storage::open_default(&paths).unwrap();
+    store
+        .save_settings(&Settings {
+            default_player: PlayerPreference::Browser,
+            ..Settings::default()
+        })
+        .unwrap();
+    let manual = b"[playback]\nplayer = 'vlc' # choice from the file\n";
+    fs::write(file.path(), manual).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(file.path(), fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    let settings = file.load_or_migrate(&mut store).unwrap();
+    assert_eq!(
+        settings.default_player,
+        PlayerChoice::Explicit(PlayerPreference::Vlc)
+    );
+    assert_eq!(settings.cache_limit, CacheLimit::Auto);
+    assert_eq!(fs::read(file.path()).unwrap(), manual);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(file.path()).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    fs::remove_file(file.path()).unwrap();
+    assert_eq!(
+        file.load_or_migrate(&mut store).unwrap(),
+        UserSettings::recovery_defaults()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn existing_non_unicode_cache_directory_round_trips() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let (_root, paths, file) = profile();
+    let directory = paths.cache_dir().join(OsStr::from_bytes(b"cache-\xff"));
+    let mut store = Storage::open_default(&paths).unwrap();
+    store
+        .save_settings(&Settings {
+            cache_directory: Some(directory.clone()),
+            ..Settings::default()
+        })
+        .unwrap();
+    assert_eq!(
+        file.load_or_migrate(&mut store)
+            .unwrap()
+            .cache_directory
+            .as_ref(),
+        Some(&directory)
+    );
+    assert!(
+        fs::read_to_string(file.path())
+            .unwrap()
+            .contains("native_hex")
+    );
+    let patched = file
+        .patch(&mut store, SettingsPatch::PrefetchNextEpisode(false))
+        .unwrap();
+    assert_eq!(patched.cache_directory, Some(directory));
+    let restored = file.load_or_migrate(&mut store).unwrap();
+    assert_eq!(restored, patched);
+}
+
+#[test]
+fn patches_read_manual_edits_but_only_requested_fields_apply_to_runtime() {
+    let (_root, paths, file) = profile();
+    let mut store = Storage::open_default(&paths).unwrap();
+    let mut runtime = file.load_or_migrate(&mut store).unwrap();
+    fs::write(
+        file.path(),
+        r#"# Personal file
+network = { max_connections = 51, future_network_setting = "local" }
+
+[cache]
+limit = 2147483648 # An editor changed this
+
+[playback]
+player = 'vlc' # Keep this reference
+language = "en"
+future_setting = true
+
+[tooling]
+enabled = true
+"#,
+    )
+    .unwrap();
+    let patch = SettingsPatch::DefaultPlayer(PlayerChoice::Explicit(PlayerPreference::Mpv));
+    let disk = file.patch(&mut store, patch.clone()).unwrap();
+    patch.apply(&mut runtime);
+    assert_eq!(runtime.default_player, disk.default_player);
+    assert_eq!(runtime.cache_limit, CacheLimit::Auto);
+    assert_eq!(runtime.preferred_language, None);
+    assert_eq!(disk.cache_limit, CacheLimit::Fixed(2147483648));
+    assert_eq!(disk.preferred_language.as_deref(), Some("en"));
+    assert_eq!(disk.network.max_connections, 51);
+    let written = fs::read_to_string(file.path()).unwrap();
+    for line in [
+        "# Personal file",
+        "limit = 2147483648 # An editor changed this",
+        "player = \"mpv\" # Keep this reference",
+        "future_setting = true",
+        "future_network_setting = \"local\"",
+        "[tooling]",
+    ] {
+        assert!(written.contains(line), "{}", line);
+    }
+    let disk = file
+        .patch(
+            &mut store,
+            SettingsPatch::ResetSection(SettingsSection::Network),
+        )
+        .unwrap();
+    assert_eq!(disk.network, runtime.network);
+    assert_eq!(disk.cache_limit, CacheLimit::Fixed(2147483648));
+    assert!(
+        fs::read_to_string(file.path())
+            .unwrap()
+            .contains("future_network_setting = \"local\"")
+    );
+    assert_eq!(file.load_or_migrate(&mut store).unwrap(), disk);
+}
+
+#[test]
+fn app_state_survives_toml_recovery_and_does_not_depend_on_legacy_config() {
+    let (_root, paths, file) = profile();
+    let mut store = Storage::open_default(&paths).unwrap();
+    let bounds = WindowBounds {
+        x: -840.0,
+        y: 12.5,
+        width: 750.0,
+        height: 600.0,
+    };
+    store
+        .patch_app_state(AppStatePatch::SettingsWindowBounds(Some(bounds)))
+        .unwrap();
+    store
+        .patch_app_state(AppStatePatch::SidebarCollapsed(true))
+        .unwrap();
+    store
+        .patch_app_state(AppStatePatch::SettingsSection(SettingsSection::Network))
+        .unwrap();
+    assert!(
+        store
+            .patch_app_state(AppStatePatch::SettingsWindowBounds(Some(WindowBounds {
+                width: f32::INFINITY,
+                ..bounds
+            })))
+            .is_err()
+    );
+    fs::write(file.path(), b"broken TOML").unwrap();
+    file.reset(&mut store).unwrap();
+    drop(store);
+
+    let store = Storage::open_default(&paths).unwrap();
+    assert_eq!(
+        store.load_app_state().unwrap(),
+        AppState {
+            sidebar_collapsed: true,
+            settings_window_bounds: Some(bounds),
+            settings_section: SettingsSection::Network,
+        }
+    );
+    assert!(store.load_settings().unwrap().sidebar_collapsed);
+    assert!(
+        !fs::read_to_string(file.path())
+            .unwrap()
+            .contains("settings_window")
+    );
+}
+
+#[test]
+fn syntax_encoding_and_validation_errors_require_explicit_recovery() {
+    let (_root, paths, file) = profile();
+    let mut store = Storage::open_default(&paths).unwrap();
+    for bytes in [
+        &b"[playback\nplayer = 'vlc'"[..],
+        b"\xff\xfe",
+        b"[playback]\nresolution = 0",
+        b"[network]\nupload = 0",
+        b"[network]\nmax_connections = 4097",
+        b"[cache]\nlimit = 1048575",
+        b"[cache]\ndirectory = 'relative'",
+        b"[playback]\nsubtitles = 'invalid'",
+    ] {
+        fs::write(file.path(), bytes).unwrap();
+        assert!(matches!(
+            file.load_or_migrate(&mut store),
+            Err(Error::InvalidSettingsFile(_))
+        ));
+        assert!(matches!(
+            file.patch(&mut store, SettingsPatch::MaxConnections(24)),
+            Err(Error::InvalidSettingsFile(_))
+        ));
+        assert_eq!(fs::read(file.path()).unwrap(), bytes);
+    }
+    let recovered = file.reset(&mut store).unwrap();
+    assert_eq!(recovered, UserSettings::default());
+    assert!(recovered.catalog_enabled);
+    assert!(!recovered.network.torrents_enabled);
+    assert_eq!(file.load_or_migrate(&mut store).unwrap(), recovered);
+}
+
+#[test]
+fn bad_update_leaves_valid_settings_intact() {
+    let (_root, paths, file) = profile();
+    let mut store = Storage::open_default(&paths).unwrap();
+    let patch = SettingsPatch::CacheDirectory(Some(PathBuf::from("cache")));
+    assert!(matches!(
+        file.patch(&mut store, patch.clone()),
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(!file.path().exists());
+    file.load_or_migrate(&mut store).unwrap();
+    let original = fs::read(file.path()).unwrap();
+    assert!(matches!(
+        file.patch(&mut store, patch),
+        Err(Error::InvalidInput(_))
+    ));
+    assert_eq!(fs::read(file.path()).unwrap(), original);
+}
+
+#[test]
+fn patch_many_preserves_the_document_on_failure_and_merges_on_success() {
+    let (_root, paths, file) = profile();
+    let mut store = Storage::open_default(&paths).unwrap();
+    let original = "[playback]\nplayer = 'vlc' # from editor\n[extensions]\nflag = true\n";
+    fs::write(file.path(), original).unwrap();
+
+    assert!(matches!(
+        file.patch_many(
+            &mut store,
+            &[
+                SettingsPatch::CatalogEnabled(false),
+                SettingsPatch::MaxConnections(0)
+            ],
+        ),
+        Err(Error::InvalidInput(_))
+    ));
+    assert_eq!(fs::read_to_string(file.path()).unwrap(), original);
+
+    let saved = file
+        .patch_many(
+            &mut store,
+            &[
+                SettingsPatch::CatalogEnabled(false),
+                SettingsPatch::MaxConnections(12),
+            ],
+        )
+        .unwrap();
+    assert!(!saved.catalog_enabled);
+    assert_eq!(saved.network.max_connections, 12);
+    assert_eq!(
+        saved.default_player,
+        PlayerChoice::Explicit(PlayerPreference::Vlc)
+    );
+    let contents = fs::read_to_string(file.path()).unwrap();
+    assert!(contents.contains("player = 'vlc' # from editor"));
+    assert!(contents.contains("flag = true"));
+}
+
+#[test]
+fn concurrent_app_patches_keep_both_fields() {
+    let (_root, paths, file) = profile();
+    let mut store = Storage::open_default(&paths).unwrap();
+    file.load_or_migrate(&mut store).unwrap();
+    let start = Barrier::new(2);
+    std::thread::scope(|scope| {
+        for patch in [
+            SettingsPatch::Subtitles(SubtitlePreference::Off),
+            SettingsPatch::PrefetchNextEpisode(false),
+        ] {
+            let paths = &paths;
+            let file = &file;
+            let start = &start;
+            scope.spawn(move || {
+                let mut store = Storage::open_default(paths).unwrap();
+                start.wait();
+                file.patch(&mut store, patch).unwrap();
+            });
+        }
+    });
+    let settings = file.load_or_migrate(&mut store).unwrap();
+    assert_eq!(settings.subtitles, SubtitlePreference::Off);
+    assert!(!settings.prefetch_next_episode);
+}
+
+#[test]
+fn a_failed_file_creation_keeps_legacy_values_available_for_retry() {
+    let (_root, paths, file) = profile();
+    let mut store = Storage::open_default(&paths).unwrap();
+    store
+        .save_settings(&Settings {
+            default_player: PlayerPreference::Browser,
+            ..Settings::default()
+        })
+        .unwrap();
+    fs::remove_dir(paths.config_dir()).unwrap();
+    fs::write(paths.config_dir(), "obstacle").unwrap();
+    assert!(matches!(file.load_or_migrate(&mut store), Err(Error::Io)));
+    fs::remove_file(paths.config_dir()).unwrap();
+    let settings = file.load_or_migrate(&mut store).unwrap();
+    assert_eq!(
+        settings.default_player,
+        PlayerChoice::Explicit(PlayerPreference::Browser)
+    );
+}

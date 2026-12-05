@@ -7,8 +7,8 @@ use gpui::{
 
 use super::{
     ACCENT, BACKGROUND, Command, KadrView, MUTED, MediaCard, MediaKind, PANEL, ResumeAction,
-    ResumeRow, Section, SectionState, TEXT, UiEvent, body, cards::poster_title, icon,
-    section_heading, tonal_panel,
+    ResumeRow, Section, SectionState, SettingsSection, TEXT, UiEvent, body, cards::poster_title,
+    icon, section_heading, tonal_panel,
 };
 
 pub(super) const RESUME_CARD_WIDTH: f32 = 144.;
@@ -56,9 +56,7 @@ impl KadrView {
     }
 
     fn cinema_images_enabled(&self) -> bool {
-        self.preferences_loaded
-            && self.applied_catalog_enabled
-            && self.model.preferences.catalog_enabled
+        self.catalog_enabled()
     }
 
     pub(super) fn cinema_backdrop(
@@ -446,28 +444,6 @@ impl KadrView {
     }
 
     fn cinema_browse_state(&self, cx: &mut Context<Self>) -> Div {
-        if self.preferences_loaded
-            && self.model.preferences.catalog_enabled
-            && self.model.preferences.trakt_client_id.is_none()
-        {
-            return div()
-                .mt_6()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap_3()
-                .child(body(
-                    "Для поиска фильмов и сериалов укажите Client ID своего приложения Trakt.",
-                ))
-                .child(self.button(
-                    "configure-trakt",
-                    "Настроить Trakt",
-                    Command::Navigate(Section::Settings),
-                    true,
-                    true,
-                    cx,
-                ));
-        }
         let loading = matches!(self.model.browse_state, SectionState::Loading(_));
         tonal_panel()
             .mt_6()
@@ -488,11 +464,24 @@ impl KadrView {
                         },
                         Command::Emit(UiEvent::Browse),
                         true,
-                        !loading
-                            && self.applied_catalog_enabled
-                            && self.model.preferences.catalog_enabled,
+                        !loading && self.catalog_enabled(),
                         cx,
                     ))
+                    .when(
+                        self.catalog_available && !self.catalog_enabled(),
+                        |actions| {
+                            actions.child(self.button(
+                                "cinema-catalog-settings",
+                                "Настройки каталога",
+                                Command::Emit(UiEvent::OpenSettings(Some(
+                                    SettingsSection::Catalog,
+                                ))),
+                                false,
+                                true,
+                                cx,
+                            ))
+                        },
+                    )
                     .child(self.button(
                         "cinema-search",
                         "Поиск",
@@ -774,17 +763,17 @@ mod tests {
     }
 
     #[test]
-    fn cinema_images_require_loaded_acknowledged_preferences_and_no_draft_opt_out() {
-        let mut view = KadrView::default();
+    fn cinema_images_require_runtime_catalog_and_confirmed_opt_in() {
+        let mut view = KadrView::new();
         assert!(!view.cinema_images_enabled());
-        view.applied_catalog_enabled = true;
+        view.catalog_available = true;
         assert!(!view.cinema_images_enabled());
-        view.preferences_loaded = true;
+        view.settings = Some(crate::SettingsValues::default());
         assert!(view.cinema_images_enabled());
-        view.model.preferences.catalog_enabled = false;
+        view.settings.as_mut().unwrap().catalog_enabled = false;
         assert!(!view.cinema_images_enabled());
-        view.model.preferences.catalog_enabled = true;
-        view.applied_catalog_enabled = false;
+        view.settings.as_mut().unwrap().catalog_enabled = true;
+        view.catalog_available = false;
         assert!(!view.cinema_images_enabled());
     }
 

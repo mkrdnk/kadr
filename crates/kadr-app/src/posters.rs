@@ -40,20 +40,29 @@ impl PosterPolicy {
     }
 
     pub fn apply_event(&self, event: &Event) {
-        match event {
+        let (enabled, proxy) = match event {
             Event::Ready { settings, .. }
             | Event::PreferencesSaved(settings)
             | Event::PreferencesRejected { settings, .. } => {
-                let mut route = self.0.route.lock().unwrap();
-                if route.proxy != settings.catalog_proxy {
-                    route.proxy = settings.catalog_proxy.clone();
-                    route.client = None;
-                    self.0.changed.notify_waiters();
-                }
-                self.set_enabled(settings.catalog_enabled);
+                (settings.catalog_enabled, &settings.catalog_proxy)
             }
-            _ => {}
+            Event::SettingsState(state) => (
+                state.catalog_available && state.settings.catalog_enabled,
+                &state.settings.catalog_proxy,
+            ),
+            Event::SettingsResult(result) => (
+                result.state.catalog_available && result.state.settings.catalog_enabled,
+                &result.state.settings.catalog_proxy,
+            ),
+            _ => return,
+        };
+        let mut route = self.0.route.lock().unwrap();
+        if route.proxy != *proxy {
+            route.proxy.clone_from(proxy);
+            route.client = None;
+            self.0.changed.notify_waiters();
         }
+        self.set_enabled(enabled);
     }
 
     fn client(&self) -> gpui::http_client::Result<reqwest::Client> {

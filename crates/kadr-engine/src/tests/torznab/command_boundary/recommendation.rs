@@ -304,7 +304,7 @@ fn finish_quiet(app: &mut App) {
 
 fn quota(app: &mut App) {
     app.wait(
-        "existing whole-torrent quota rejects playback before any starts",
+        "selected file quota rejects playback before any starts",
         |event| {
             quiet(event);
             matches!(event, Event::Status(Level::Error, message) if message.contains("лимит кэша"))

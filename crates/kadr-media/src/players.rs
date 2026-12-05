@@ -8,10 +8,10 @@
 //! SIGINT on bridge exit, not guaranteed SIGKILL of a hostile host executable.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io,
     os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     time::Duration,
 };
@@ -69,12 +69,16 @@ pub struct PlayerOptions {
 
 impl PlayerOptions {
     pub fn for_player(kind: PlayerKind) -> Self {
+        let name = match kind {
+            PlayerKind::Mpv => "mpv",
+            PlayerKind::Vlc => "vlc",
+        };
+        #[cfg(target_os = "macos")]
+        let executable = macos_executable(kind).unwrap_or_else(|| name.into());
+        #[cfg(not(target_os = "macos"))]
+        let executable = name.into();
         Self {
-            executable: match kind {
-                PlayerKind::Mpv => "mpv",
-                PlayerKind::Vlc => "vlc",
-            }
-            .into(),
+            executable,
             headless: false,
             sequential_http: false,
             connect_timeout: Duration::from_secs(5),
@@ -82,6 +86,108 @@ impl PlayerOptions {
             stop_timeout: Duration::from_secs(2),
         }
     }
+
+    /// Select VLC only when mpv is absent. A broken or inaccessible player
+    /// remains a startup error for that player.
+    pub async fn discover(cancel: &CancellationToken) -> io::Result<PlayerKind> {
+        let path = std::env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
+        Self::discover_with_path(&path, is_flatpak(), cancel).await
+    }
+
+    async fn discover_with_path(
+        path: &OsStr,
+        flatpak: bool,
+        cancel: &CancellationToken,
+    ) -> io::Result<PlayerKind> {
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        for kind in [PlayerKind::Mpv, PlayerKind::Vlc] {
+            let options = Self::for_player(kind);
+            let found = if flatpak {
+                host_player_exists(&options.executable, cancel).await?
+            } else if options.executable.is_absolute() {
+                player_file_exists(&options.executable)?
+            } else {
+                let mut found = false;
+                for dir in std::env::split_paths(path) {
+                    if player_file_exists(&dir.join(&options.executable))? {
+                        found = true;
+                        break;
+                    }
+                }
+                found
+            };
+            if found {
+                return Ok(kind);
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no native player found",
+        ))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_executable(kind: PlayerKind) -> Option<PathBuf> {
+    let candidates = match kind {
+        PlayerKind::Mpv => [
+            "/opt/homebrew/bin/mpv",
+            "/usr/local/bin/mpv",
+            "/Applications/mpv.app/Contents/MacOS/mpv",
+        ],
+        PlayerKind::Vlc => [
+            "/Applications/VLC.app/Contents/MacOS/VLC",
+            "/opt/homebrew/bin/vlc",
+            "/usr/local/bin/vlc",
+        ],
+    };
+    candidates
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|path| path.is_file())
+}
+
+fn is_flatpak() -> bool {
+    cfg!(target_os = "linux") && std::env::var_os("FLATPAK_ID").is_some()
+}
+
+fn player_file_exists(path: &Path) -> io::Result<bool> {
+    match std::fs::metadata(path) {
+        Ok(metadata) => Ok(metadata.is_file()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(redacted(error, "cannot inspect player executable")),
+    }
+}
+
+async fn host_player_exists(name: &Path, cancel: &CancellationToken) -> io::Result<bool> {
+    // The sandbox PATH is unrelated to the host PATH. env uses status 127
+    // for a missing program and 126 when it exists but cannot be executed.
+    let mut command = Command::new("flatpak-spawn");
+    command
+        .args(["--host", "--watch-bus", "/usr/bin/env", "--"])
+        .arg(name)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let status = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(cancelled()),
+        result = timeout(Duration::from_secs(2), command.status()) => result
+            .map_err(|_| timed_out("host player discovery timed out"))?
+            .map_err(|error| redacted(error, "cannot inspect host player executable"))?,
+    };
+    Ok(status.code() != Some(127))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -181,7 +287,7 @@ impl PlayerSession {
         }
         // Flatpak's /tmp is private; the host player must see the same endpoint.
         // Native builds retain the short base needed by macOS sockaddr_un.
-        let flatpak = cfg!(target_os = "linux") && std::env::var_os("FLATPAK_ID").is_some();
+        let flatpak = is_flatpak();
         let base = if flatpak {
             shared_player_directory()?
         } else {
@@ -649,6 +755,25 @@ fn ipc_unavailable() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn automatic_selection_uses_vlc_only_when_mpv_is_missing() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().as_os_str();
+        let cancel = CancellationToken::new();
+        let discover = || PlayerOptions::discover_with_path(path, false, &cancel);
+
+        assert_eq!(
+            discover().await.unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        std::fs::write(directory.path().join("vlc"), b"fixture").unwrap();
+        assert_eq!(discover().await.unwrap(), PlayerKind::Vlc);
+        // Even a broken installation is reported by launch as an mpv error.
+        std::fs::write(directory.path().join("mpv"), b"fixture").unwrap();
+        assert_eq!(discover().await.unwrap(), PlayerKind::Mpv);
+    }
 
     #[tokio::test]
     async fn exit_drain_consumes_exactly_its_budget_and_leaves_later_eof_unobserved() {

@@ -13,9 +13,13 @@ use gpui::{
 };
 use kadr_ui::{KadrView, UiStatus};
 
-actions!(kadr, [Quit]);
+actions!(kadr, [Quit, OpenSettings]);
 
-fn request_quit(cx: &App) {
+fn request_quit(desktop: &RefCell<Option<Rc<RefCell<desktop::Desktop>>>>, cx: &App) {
+    if let Some(desktop) = desktop.borrow().clone() {
+        desktop::request_quit(desktop, cx);
+        return;
+    }
     // Run outside platform callbacks: startup can lose an early quit, and X11 holds a borrow.
     cx.spawn(async |cx| cx.update(|cx| cx.quit()))
         .detach_and_log_err(cx);
@@ -77,18 +81,31 @@ fn main() -> ExitCode {
         Err(_) => application,
     };
     application.run(move |cx: &mut App| {
-        cx.on_action(|_: &Quit, cx| request_quit(cx));
+        let quit_desktop = running_desktop.clone();
+        cx.on_action(move |_: &Quit, cx| request_quit(&quit_desktop, cx));
+        let settings_desktop = running_desktop.clone();
+        cx.on_action(move |_: &OpenSettings, cx| {
+            if let Some(desktop) = settings_desktop.borrow().as_ref() {
+                desktop::open_settings(desktop, cx);
+            }
+        });
         cx.bind_keys([
             KeyBinding::new("ctrl-q", Quit, None),
             KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("ctrl-,", OpenSettings, None),
+            KeyBinding::new("cmd-,", OpenSettings, None),
         ]);
         cx.set_menus(vec![Menu {
             name: "kadr".into(),
-            items: vec![MenuItem::action("Quit kadr", Quit)],
+            items: vec![
+                MenuItem::action("Настройки…", OpenSettings),
+                MenuItem::action("Выйти из kadr", Quit),
+            ],
         }]);
-        cx.on_window_closed(|cx| {
+        let quit_desktop = running_desktop.clone();
+        cx.on_window_closed(move |cx| {
             if cx.windows().is_empty() {
-                request_quit(cx);
+                request_quit(&quit_desktop, cx);
             }
         })
         .detach();
@@ -107,11 +124,22 @@ fn main() -> ExitCode {
 
         if let Err(error) = cx.open_window(options, |window, cx| {
             window.set_window_title("kadr");
+            let quit_desktop = running_desktop.clone();
+            window.on_window_should_close(cx, move |_, cx| {
+                request_quit(&quit_desktop, cx);
+                false
+            });
             #[cfg(target_os = "macos")]
             window
                 .on_next_frame(move |window, cx| sync_initial_backing_scale(window, cx, smoke_ui));
             let view = cx.new(|_| KadrView::new());
-            match desktop::attach(&view, poster_policy.clone(), smoke_ui, cx) {
+            match desktop::attach(
+                &view,
+                window.window_handle(),
+                poster_policy.clone(),
+                smoke_ui,
+                cx,
+            ) {
                 Ok(desktop) => *running_desktop.borrow_mut() = Some(desktop),
                 Err(_) => view.update(cx, |view, cx| {
                     view.set_status(
@@ -126,9 +154,10 @@ fn main() -> ExitCode {
                 let timer = cx
                     .background_executor()
                     .timer(std::time::Duration::from_secs(5));
+                let quit_desktop = running_desktop.clone();
                 cx.spawn(async move |cx| {
                     timer.await;
-                    let _ = cx.update(|cx| request_quit(cx));
+                    let _ = cx.update(|cx| request_quit(&quit_desktop, cx));
                 })
                 .detach();
             }
@@ -136,7 +165,7 @@ fn main() -> ExitCode {
         }) {
             eprintln!("Не удалось открыть окно kadr: {error:#}");
             startup_exit_code.set(ExitCode::FAILURE);
-            request_quit(cx);
+            request_quit(&running_desktop, cx);
             return;
         }
 

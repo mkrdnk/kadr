@@ -6,7 +6,7 @@ use gpui::{
 
 use super::{
     ACCENT, Command, ELEVATED, HOVER, KadrView, MUTED, SELECTED, SELECTED_HOVER, SIDEBAR, Section,
-    TEXT, icon,
+    TEXT, UiEvent, icon,
 };
 
 impl KadrView {
@@ -128,11 +128,20 @@ impl KadrView {
                     .hover(|item| item.bg(rgb(HOVER)).text_color(rgb(TEXT))),
                 format!("Открыть источник… · {}", shortcut("O")),
             ))
-            .child(self.navigation_item(
-                Section::Settings,
-                page == Section::Settings,
-                collapsed,
-                cx,
+            .child(with_tooltip(
+                self.navigation_button(
+                    self.action(
+                        "nav-settings",
+                        Command::Emit(UiEvent::OpenSettings(None)),
+                        true,
+                        cx,
+                    ),
+                    "Настройки",
+                    "settings",
+                    false,
+                    collapsed,
+                ),
+                format!("Настройки · {}", shortcut(",")),
             ))
     }
 
@@ -143,29 +152,46 @@ impl KadrView {
         collapsed: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let fg = if selected { ACCENT } else { MUTED };
         with_tooltip(
-            self.action(section.id(), Command::Navigate(section), true, cx)
-                .flex()
-                .items_center()
-                .gap(px(9.))
-                .h(px(36.))
-                .my(px(1.))
-                .px(px(if collapsed { 0. } else { 8. }))
-                .text_size(px(12.))
-                .text_color(rgb(fg))
-                .when(collapsed, |item| item.justify_center())
-                .when(selected, |item| item.bg(rgb(SELECTED)))
-                .hover(move |item| {
-                    item.bg(rgb(if selected { SELECTED_HOVER } else { 0x242428 }))
-                        .text_color(rgb(if selected { ACCENT } else { TEXT }))
-                })
-                .child(icon(navigation_icon(section), 17., fg))
-                .when(!collapsed, |item| {
-                    item.child(div().flex_1().min_w_0().truncate().child(section.title()))
-                }),
+            self.navigation_button(
+                self.action(section.id(), Command::Navigate(section), true, cx),
+                section.title(),
+                navigation_icon(section),
+                selected,
+                collapsed,
+            ),
             section.title(),
         )
+    }
+
+    fn navigation_button(
+        &self,
+        button: Stateful<Div>,
+        label: &'static str,
+        symbol: &'static str,
+        selected: bool,
+        collapsed: bool,
+    ) -> Stateful<Div> {
+        let fg = if selected { ACCENT } else { MUTED };
+        button
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .h(px(36.))
+            .my(px(1.))
+            .px(px(if collapsed { 0. } else { 8. }))
+            .text_size(px(12.))
+            .text_color(rgb(fg))
+            .when(collapsed, |item| item.justify_center())
+            .when(selected, |item| item.bg(rgb(SELECTED)))
+            .hover(move |item| {
+                item.bg(rgb(if selected { SELECTED_HOVER } else { 0x242428 }))
+                    .text_color(rgb(if selected { ACCENT } else { TEXT }))
+            })
+            .child(icon(symbol, 17., fg))
+            .when(!collapsed, |item| {
+                item.child(div().flex_1().min_w_0().truncate().child(label))
+            })
     }
 }
 
@@ -191,7 +217,6 @@ fn navigation_icon(section: Section) -> &'static str {
         Section::History => "clock",
         Section::Transfers => "download",
         Section::Sources => "link",
-        Section::Settings => "settings",
     }
 }
 

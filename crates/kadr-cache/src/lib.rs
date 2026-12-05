@@ -1,7 +1,7 @@
 //! Worker-only disk cache and interruption-safe, bounded streaming saves.
 //!
 //! Pass `AppPaths::cache_dir().join("torrents-v1")` to [`CacheManager::open`].
-//! Reserve the WHOLE torrent before creating any torrent files, and retain its
+//! Reserve all writable file ranges before creating payload, and retain the
 //! lease until every writer/reader/save has stopped. Never save inside this root.
 //! All filesystem operations require Unix (the desktop targets Linux/macOS).
 
@@ -10,9 +10,11 @@ compile_error!("kadr-cache currently supports Linux and macOS only");
 
 mod cache;
 mod fs;
+mod payload;
 mod save;
 
-pub use cache::{CacheLease, CacheManager, CacheUsage};
+pub use cache::{AUTO_HEADROOM_BYTES, CacheLease, CacheManager, CachePolicy, CacheUsage};
+pub use payload::FileCoverage;
 pub use save::{SaveProgress, save_reader, save_source};
 
 /// Sanitized failures: no underlying OS/source errors, keys, or private paths.
@@ -23,8 +25,10 @@ pub enum Error {
     Busy,
     CorruptIndex,
     QuotaExceeded,
+    QuotaCapacity { needed: u64, available: u64 },
     ReservationExceeded,
     OutOfSpace,
+    DiskCapacity { needed: u64, available: u64 },
     AlreadyExists,
     Cancelled,
     Source,
@@ -39,8 +43,20 @@ impl std::fmt::Display for Error {
             Self::Busy => "cache is already owned by another manager",
             Self::CorruptIndex => "cache index is invalid or unsupported",
             Self::QuotaExceeded => "cache quota cannot accommodate active reservations",
+            Self::QuotaCapacity { needed, available } => {
+                return write!(
+                    f,
+                    "кэш требует {needed} байт при доступном лимите {available} байт"
+                );
+            }
             Self::ReservationExceeded => "cache data exceeds its reservation; stop the writer",
             Self::OutOfSpace => "insufficient free disk space",
+            Self::DiskCapacity { needed, available } => {
+                return write!(
+                    f,
+                    "на диске требуется {needed} байт при доступных {available} байтах"
+                );
+            }
             Self::AlreadyExists => "save destination already exists",
             Self::Cancelled => "save cancelled",
             Self::Source => "source read failed or violated its byte contract",

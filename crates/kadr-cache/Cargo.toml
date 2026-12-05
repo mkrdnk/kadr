@@ -10,7 +10,7 @@ cap-std = "=3.4.5"
 fs2 = "=0.4.3"
 kadr-media = { path = "../kadr-media" }
 rand = "=0.8.8"
-rustix = { version = "=1.1.6", features = ["fs", "process"] }
+rustix = { version = "=1.1.6", features = ["fs", "param", "process"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "=1.0.154"
 tokio = { version = "=1.54.1", features = ["fs", "io-util", "rt", "sync", "macros"] }

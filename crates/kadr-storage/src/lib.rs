@@ -58,16 +58,21 @@
 //! }
 //! ```
 
+mod app_state;
 mod error;
 mod models;
 mod paths;
 mod resume;
 pub mod rutracker_credentials;
 mod settings;
+mod settings_file;
+mod settings_toml;
 mod snapshots;
 mod source_resolver;
 mod storage;
+mod user_settings;
 
+pub use app_state::{AppState, AppStatePatch, SettingsSection, WindowBounds};
 pub use error::{Error, Result};
 pub use models::{
     EpisodeKey, LibraryEntry, LibraryItem, MediaId, MediaKind, MediaRecord, PlaybackProgress,
@@ -76,5 +81,9 @@ pub use models::{
 pub use paths::AppPaths;
 pub use resume::{ResumeAction, ResumeItem};
 pub use settings::{NetworkLimits, PlayerPreference, RateLimit, Settings};
+pub use settings_file::SettingsFile;
 pub use source_resolver::{SourcePreferences, TorznabConfig};
 pub use storage::{SCHEMA_VERSION, Storage};
+pub use user_settings::{
+    CacheLimit, PlayerChoice, SettingsPatch, SubtitlePreference, UserSettings,
+};

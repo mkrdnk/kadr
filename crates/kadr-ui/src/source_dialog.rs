@@ -6,6 +6,7 @@ use gpui::FontWeight;
 pub(super) struct SourceDialogState {
     importing: bool,
     attach: bool,
+    attach_episode_on_import: bool,
     selected: Option<usize>,
     manual_selection: bool,
     expanded: Option<usize>,
@@ -14,6 +15,11 @@ pub(super) struct SourceDialogState {
 impl SourceDialogState {
     pub(super) fn show_picker(&mut self) {
         self.importing = false;
+        self.attach_episode_on_import = false;
+    }
+
+    pub(super) fn attach_episode_on_import(&mut self) {
+        self.attach_episode_on_import = true;
     }
 
     pub(super) fn reset(&mut self) {
@@ -49,6 +55,12 @@ pub(super) enum SourceDialogCommand {
 }
 
 impl KadrView {
+    pub fn source_picker_visible(&self) -> bool {
+        self.modal_from.is_some()
+            && self.model.section == Section::Sources
+            && !self.source_dialog.importing
+    }
+
     pub(super) fn sync_source_dialog(&mut self) {
         if !self.model.files.is_empty() && !self.source_dialog.manual_selection {
             self.source_dialog.selected = None;
@@ -71,8 +83,11 @@ impl KadrView {
     ) {
         match command {
             SourceDialogCommand::OpenImport => {
+                self.source_dialog.attach = self.model.media.is_some()
+                    && (self.detail_open
+                        || self.source_picker_visible()
+                            && self.source_dialog.attach_episode_on_import);
                 self.source_dialog.importing = true;
-                self.source_dialog.attach = self.detail_open && self.model.media.is_some();
                 self.show_overlay(Section::Sources, cx);
             }
             SourceDialogCommand::BackToSources => self.source_dialog.importing = false,
@@ -124,15 +139,19 @@ impl KadrView {
             .flex()
             .flex_col()
             .gap(px(14.))
-            .when_some(self.source_search_notice(), |content, notice| {
-                content.child(body(notice)).child(self.button(
-                    "allow-discovery",
-                    "Разрешить и найти раздачи",
-                    Command::Emit(UiEvent::AllowPlaybackDiscovery),
-                    true,
-                    self.preferences_loaded,
-                    cx,
-                ))
+            .when_some(self.source_search_notice(), |content, (notice, section)| {
+                content
+                    .child(body(notice))
+                    .when_some(section, |content, section| {
+                        content.child(self.button(
+                            "source-discovery-settings",
+                            section.title(),
+                            Command::Emit(UiEvent::OpenSettings(Some(section))),
+                            true,
+                            true,
+                            cx,
+                        ))
+                    })
             })
             .when(self.source_search_notice().is_none(), |content| {
                 content.child(self.compact_discovery_status(cx))
@@ -423,29 +442,15 @@ impl KadrView {
         self.model.can_play() && self.playback_error.is_some()
     }
 
-    fn retry_player_choices(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.))
-            .child(body("Плеер по умолчанию"))
-            .children(
-                PlayerChoice::ALL
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, player)| {
-                        let selected = self.model.default_player == player;
-                        self.choice(
-                            ("source-retry-player", index),
-                            player.label(),
-                            Command::Emit(UiEvent::SetDefaultPlayer(player)),
-                            selected,
-                            !selected,
-                            cx,
-                        )
-                    }),
-            )
+    fn retry_player_choices(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.button(
+            "source-player-settings",
+            "Настройки плеера",
+            Command::Emit(UiEvent::OpenSettings(Some(SettingsSection::Playback))),
+            false,
+            true,
+            cx,
+        )
     }
 
     fn compact_source_toolbar(&self, cx: &mut Context<Self>) -> Div {
@@ -897,6 +902,50 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn next_episode_fallback_attaches_a_manual_source_from_outside_the_card() {
+        gpui::Application::headless().run(|cx| {
+            let view = cx.new(|_| KadrView::new());
+            let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let _subscription = cx.subscribe(&view, {
+                let actions = actions.clone();
+                move |_, event, _| actions.borrow_mut().push(event.clone())
+            });
+            view.update(cx, |view, cx| {
+                view.set_media_detail(
+                    Some(MediaCard {
+                        id: "series".into(),
+                        title: "Series".into(),
+                        kind: MediaKind::Series,
+                        ..MediaCard::default()
+                    }),
+                    cx,
+                );
+                view.set_catalog_episode(Some((2, 1)), cx);
+                view.show_section(Section::Transfers, cx);
+                assert!(!view.detail_open);
+                view.show_next_episode_sources(cx);
+                assert_eq!(
+                    view.source_target_label().as_deref(),
+                    Some("Series · S02E01")
+                );
+                view.begin_source_discovery(cx);
+                view.run_source_dialog_command(&SourceDialogCommand::OpenImport, cx);
+                assert!(view.source_dialog.attach);
+                assert!(!view.model.can_play());
+                view.run_source_dialog_command(&SourceDialogCommand::ImportClipboard, cx);
+            });
+            assert!(actions.borrow().contains(&UiEvent::ImportSource {
+                torrent: false,
+                attach: true
+            }));
+            assert!(!actions.borrow().contains(&UiEvent::Play));
+            cx.spawn(async |cx| cx.update(|cx| cx.quit()).unwrap())
+                .detach();
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn metadata_timeout_returns_to_the_same_picker_and_allows_another_release() {
         gpui::Application::headless().run(|cx| {
             let view = cx.new(|_| KadrView::new());
@@ -976,8 +1025,8 @@ mod tests {
             let _subscription = cx.subscribe(&view, {
                 let actions = actions.clone();
                 move |_, event, _| match event {
-                    UiEvent::SetDefaultPlayer(PlayerChoice::Vlc) => {
-                        actions.borrow_mut().push("vlc")
+                    UiEvent::OpenSettings(Some(SettingsSection::Playback)) => {
+                        actions.borrow_mut().push("settings")
                     }
                     UiEvent::Play => actions.borrow_mut().push("play"),
                     _ => {}
@@ -1003,12 +1052,12 @@ mod tests {
                 assert_eq!(view.source_feedback(), Some((missing, ERROR)));
                 assert!(view.player_retry_available());
                 view.run_command(
-                    &Command::Emit(UiEvent::SetDefaultPlayer(PlayerChoice::Vlc)),
+                    &Command::Emit(UiEvent::OpenSettings(Some(SettingsSection::Playback))),
                     cx,
                 );
                 assert_eq!(view.model.default_player, PlayerChoice::Mpv);
 
-                // The controller applies the new player only after PreferencesSaved.
+                // Apply the newly acknowledged player without discarding the prepared file.
                 view.set_default_player(PlayerChoice::Vlc, cx);
                 assert!(view.player_retry_available());
                 assert_eq!(view.model.selected_episode, Some((2, 4)));
@@ -1016,7 +1065,7 @@ mod tests {
                 assert_eq!(view.model.source.as_ref().unwrap().title, "Popcorn");
                 view.run_command(&Command::Emit(UiEvent::Play), cx);
             });
-            assert_eq!(actions.borrow().as_slice(), ["vlc", "play"]);
+            assert_eq!(actions.borrow().as_slice(), ["settings", "play"]);
             cx.spawn(async |cx| cx.update(|cx| cx.quit()).unwrap())
                 .detach();
         });
