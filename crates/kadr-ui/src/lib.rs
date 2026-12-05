@@ -701,9 +701,12 @@ impl KadrView {
     pub fn set_resume_items(&mut self, rows: Vec<ResumeRow>, cx: &mut Context<Self>) {
         let mut focus = std::mem::take(&mut self.resume_focus);
         for row in &rows {
-            let handles = focus
-                .remove(&row.media_id)
-                .unwrap_or_else(|| (cx.focus_handle(), cx.focus_handle()));
+            let handles = focus.remove(&row.media_id).unwrap_or_else(|| {
+                (
+                    cx.focus_handle().tab_stop(true),
+                    cx.focus_handle().tab_stop(true),
+                )
+            });
             self.resume_focus.insert(row.media_id.clone(), handles);
         }
         if self
@@ -728,7 +731,7 @@ impl KadrView {
             {
                 self.model.resume_undo = Some((media_id, row.title.clone()));
                 self.resume_undo_focus
-                    .get_or_insert_with(|| cx.focus_handle());
+                    .get_or_insert_with(|| cx.focus_handle().tab_stop(true));
                 self.focus_resume_undo = true;
             }
         } else if self
@@ -1268,6 +1271,14 @@ impl Render for KadrView {
         let section = self.page();
         let detail = self.detail_open && self.model.media.is_some();
         if !modal_active && !detail {
+            if self.model.resume_undo.is_none()
+                && self
+                    .resume_undo_focus
+                    .as_ref()
+                    .is_some_and(|focus| focus.is_focused(window))
+            {
+                window.focus(self.focus.as_ref().expect("focus initialized above"));
+            }
             if matches!(section, Section::Home | Section::Search | Section::Sources) {
                 self.reveal_resume_focus(window);
             }
