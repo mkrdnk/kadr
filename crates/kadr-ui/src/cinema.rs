@@ -276,6 +276,8 @@ impl KadrView {
                     enabled,
                     cx,
                 )
+                // Measure wrapped captions at their final width when sizing the rail.
+                .w(px(width))
                 .flex()
                 .flex_col()
                 .flex_shrink_0()
