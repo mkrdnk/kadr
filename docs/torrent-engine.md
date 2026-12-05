@@ -17,10 +17,13 @@ server, player, UI, or persistent library.
 3. Display `prepared.files` (`TorrentFile { id, relative_filename, len }`) for
    selection. `info_hash` is the lowercase 40-character BTv1 hex cache key;
    `total_bytes` is the **whole torrent** size, not selected-file size.
-4. The cache manager must reserve that whole size **before** `start`. This
-   conservative reservation includes unselected files and shared boundary
-   pieces. Give the engine a dedicated, private, exclusively owned directory
-   for this hash. Never start two sessions concurrently in the same root.
+4. Compute `selected_file_coverage(file_id)` and reserve the writable ranges
+   **before** `start`. Whole pieces can span the selected file and adjacent
+   files. The coverage API returns filenames relative to the `payload`
+   subdirectory. Prefix each non-padding path with `payload/` when constructing
+   the cache reservation and pass along its declared length for sparse writes.
+   Give the engine a dedicated, private, exclusively owned directory for this
+   hash. Never start two sessions concurrently in the same root.
 5. `prepared.start(file_id, cache_output, options, cancel).await` opens storage
    under the fixed `cache_output/payload` subfolder, rehashes existing blocks,
    and registers a selected-file stream **while paused**, before allowing any
@@ -145,8 +148,9 @@ Use the verified source to copy that file to permanent storage, not an
 unchecked guessed filesystem path. Readiness does not imply the other files
 are complete.
 
-`total_bytes` remains the full reservation size; upstream `progress_bytes`
-counts the wanted pieces, including shared boundaries. Rates describe payload
+`total_bytes` is the torrent's metadata size. The selected-file statistics
+and cache reservation describe different quantities. Upstream `progress_bytes`
+counts wanted pieces, including shared boundaries. Rates describe payload
 traffic. Upload counters are upstream live-state counters and can reset across
 pause/restart; they are not lifetime accounting or cache disk usage.
 
@@ -154,6 +158,27 @@ Reopening in the same owned root uses `overwrite: true`, no truncate, and
 rehashes existing pieces before trusting them. Already checked cached bytes
 work without any live peer. There is no fast-resume bitmap that skips integrity
 checks.
+
+## Bounded startup preparation
+
+`startup_coverage(file_id)` takes up to the first **32 MiB** of the selected
+file and aligns that range to torrent pieces. The application reserves this coverage
+without eviction for speculative work. `open_startup` opens a paused,
+independent torrent. `buffer_next_file` can prepare that handle or reuse the
+current handle once the foreground file is fully verified. A stationary
+file stream prioritizes this window. Buffering returns after piece verification
+or cancellation and stops its network work. The startup handle may be retained
+with its cache lease for a later explicit handoff.
+
+The application caps background downloads at 2 MiB/s and uploads at 128 KiB/s,
+honors stricter configured rates, and gives preparation up to 90 seconds.
+For a separate torrent, it pauses the verified foreground torrent
+while the background torrent uses the network, so they share the aggregate
+budget. Foreground reads remain available. On a user-initiated switch, reserve
+full selected-file coverage, stop the old reader and use `select_file` to
+promote the handle and obtain the new verified source. Application-level
+eligibility, source priority and fallback are in
+[Desktop](desktop.md#перейти-к-следующей-серии).
 
 ## Cancellation and shutdown
 
@@ -186,8 +211,9 @@ user logs: librqbit itself can trace metainfo and filesystem errors.
 The engine unit tests generate their own deterministic multi-file torrents.
 They cover offline metadata, consent rejection before payload creation,
 metadata-only public-marked magnet exchange against an explicit loopback peer,
-selected-file first/last reads, full save readiness, cached restart with the
-seed stopped, real upload-disable configuration, paused limits, cancellation,
+selected-file first/last reads, bounded startup coverage, promotion and
+cancellation, full save readiness, cached restart with the
+seed stopped, real upload-disable configuration, paused limits,
 listener release, unsafe paths and symlink rejection. A rate-limited startup
 regression also verifies the fourth contiguous prefix piece is present in the
 initial four-piece request burst, before a player has registered any reads;

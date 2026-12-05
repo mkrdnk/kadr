@@ -1,7 +1,8 @@
 # GPUI presentation layer
 
 `kadr-ui` implements the MVP screens on GPUI `=0.2.2`. `KadrView` owns display
-state and editable drafts; the application controller owns validation of actual
+state. The separate `settings_window::SettingsWindow` owns its editable drafts.
+The application controller owns validation of actual
 sources, persistence, asynchronous tasks, native dialogs and player lifecycle.
 The UI never performs filesystem, SQL, process or application-network IO in
 render. Public poster images use GPUI's asynchronous image loader and require
@@ -12,15 +13,17 @@ the application to configure a GPUI HTTP client.
 - **Home** (initial screen): a measured-resume hero or a catalog spotlight,
   with movie and show shelves. The **Movies/Shows** catalog uses server-side
   popular/trending feeds, genre/year filters and incremental pages. Cards
-  share hover and keyboard styling with search and library; no startup requests
-  or placeholder films. The sidebar can collapse to icons with tooltips.
+  share hover and keyboard styling with search and library. On startup the
+  desktop can request shelves when Trakt is available and the catalog is
+  enabled. The sidebar can collapse to icons with tooltips.
 - **Search overlay** (`Ctrl+K` / `⌘K`): explicit Enter/button submission, poster
   results, Arrow key selection and Escape to close. Detail view shows
   available title, year, rating, description, attribution, favorite control
   and series season/episode selection.
 - **Details**: shared film/show metadata, labelled ratings and source
-  preferences. Only the selected season's episodes are shown. Discovery and
-  playback are separate intents, and only explicit Watch can start playback.
+  preferences. Per-title quality, audio and subtitles can inherit the global
+  settings or override them. Only the selected season's episodes are shown.
+  Discovery presents choices and Watch explicitly requests playback.
 - **Source picker**: a modal with quality, codec, language, size, seeds and
   provider when available. Details and provider diagnostics are expandable.
   Partial failures leave successful rows selectable. Refresh bypasses the
@@ -37,11 +40,20 @@ the application to configure a GPUI HTTP client.
 - **Downloads and preparation overlay**: stage/player summary, downloaded/total bytes and percentage,
   buffered bytes, download/upload rates, peers, save summary; Save, Open in and
   Stop controls. Every unknown statistic is explicitly unknown, not zero.
-- **Settings**: default player; editable cache bytes/path, download/upload
-  limits, peer cap, BitTorrent and catalogue toggles, directory picker, save,
-  clear-cache and clear-history requests. Source preferences have a separate
-  editor/acknowledgement: provider switches, endpoints, optional names of
-  key environment variables (not secrets), preferred resolution and language.
+- **Next episode**: during torrent playback in mpv, the panel can display the
+  exact season and episode with «Готовится» or «Готова». After confirmed EOF it
+  offers «Следующая серия». The controller can promote the prepared source, or
+  open the source picker for that episode. Manual Stop cancels the offer.
+- **Settings**: one separate GPUI window, opened from the sidebar, a settings
+  link or `Ctrl+,` / `⌘,`. Its sections are «Воспроизведение», «Каталог и
+  источники», «Сеть», «Кэш и данные» and «О приложении». Fields apply individually
+  after controller acknowledgement. The window shows settings deferred to the
+  next session, catalog availability and cache occupancy, limit and free space.
+  BitTorrent consent, destructive clear/reset actions and disabling an active
+  torrent session are confirmed. `Esc` or native close returns to the main
+  window and leaves playback running. When the user selects a different cache
+  folder, confirmation shows the old and new paths. Keeping the old cache is
+  the default. The other actions clear its inactive entries or cancel the change.
 
 Sections support `SectionState::{Unavailable,Loading,Empty,Error}`.
 Source/search work is cancellable; retry repeats the corresponding request.
@@ -53,133 +65,45 @@ Loading/Error state. No fake rows or progress values are generated.
 
 ## Controller API
 
-Every public presentation type is exported at the crate root.
-Instantiate with `cx.new(|_| KadrView::new())` and subscribe to
-`UiEvent` using GPUI `cx.subscribe`. Retain the returned `Subscription`.
+Instantiate the main view with `cx.new(|_| KadrView::new())` and retain its
+`UiEvent` subscription. Presentation types for the main view are exported at
+crate root. The settings models, fields, actions and intents are exported in
+`kadr_ui::settings_window`.
 
-New DTOs (all derive Clone, Debug, PartialEq, Eq):
-
-```rust,ignore
-MediaCard {
-    id: String, title: String, original_title: Option<String>, year: Option<u16>,
-    description: Option<String>, poster_url: Option<String>, kind: MediaKind,
-    rating_tenths: Option<u8>,
-    episodes: Vec<EpisodeRow>, attribution: String,
-}
-EpisodeRow { season: u16, number: u16, title: String }
-SourceRow {
-    index: usize, title: String, kind: SourceKind, quality: Option<String>,
-    language: Option<String>, origin: String, license: Option<String>,
-    size: Option<u64>, seeds: Option<u32>, rutracker: bool, recommended: bool,
-}
-TorrentFileRow {
-    index: usize, name: String, size: u64, season: Option<u16>,
-    episode: Option<u16>, ambiguous: bool,
-}
-LibraryRow {
-    id: String, title: String, poster_url: Option<String>, details: String, favorite: bool,
-    opened_at: Option<i64>, completed: bool,
-    position: Option<u64>, duration: Option<u64>, // seconds
-}
-TransferView {
-    stage: String, download_bps: Option<u64>, upload_bps: Option<u64>,
-    peers: Option<usize>, done: Option<u64>, total: Option<u64>,
-    buffered: Option<u64>, saving: String,
-}
-PreferencesDraft {
-    cache_limit_bytes: u64, download_limit: RateLimit, upload_limit: RateLimit,
-    peer_limit: u32, torrents_enabled: bool, catalog_enabled: bool,
-    catalog_proxy: Option<String>, cache_directory: String,
-}
-```
-
-Enums: `MediaKind::{Movie,Series}`, `RateLimit::{Paused,Unlimited,Bps(u64)}`,
-`SourceKind::{Http,Magnet,TorrentFile,LocalFile}`, `PlayerChoice::{Mpv,Vlc,Browser}`.
-Search, source selection and manual import open over the current page.
-`Section::Sources` is an internal dialog state, not a sidebar destination.
-
-Relevant events:
-
-```rust,ignore
-Search(String), Browse, CatalogPage(CatalogRequest), CatalogGenres(MediaKind),
-OpenMedia(String), WatchDetail { resume: bool, preferences: PlaybackOptions },
-DiscoverSources, FindSources, WatchSource(usize), SetSidebarCollapsed(bool),
-ImportSource { torrent: bool, attach: bool },
-SelectEpisode { season: u16, number: u16 }, ChooseSource(usize),
-ToggleFavorite, SetFavorite { id: String, favorite: bool }, OpenLibrary(String),
-ChooseTorrentFile(usize), AssignEpisode { season: u16, number: u16 },
-Save, OpenIn(PlayerChoice), SavePreferences(PreferencesDraft),
-ChooseCacheDirectory, ClearCache, ClearHistory, UnlinkMedia,
-SignInRuTracker(RuTrackerCredentials), ForgetRuTracker
-```
-
-Existing events remain `PasteSource,OpenTorrent,Play,PlayFromStart,Stop`,
-`SetDefaultPlayer(PlayerChoice),Retry(Section),Cancel(Section)`.
-`WatchDetail` requests explicit playback on the current movie or episode.
-`DiscoverSources` looks up options in place; `FindSources` opens the picker.
-Neither starts playback. A highlighted source in the picker is a UI selection
-until the user confirms `WatchSource`. The view renders the engine's
-`recommended` marker and does not determine which source can launch automatically.
-The source/torrent indices are controller-provided identifiers, not visual row
-positions. `AssignEpisode` applies to the last selected torrent-file index.
-The controller must reject stale selections or operations when their underlying
-session has changed. `OpenLibrary` loads the saved source and position; mpv can
-restore a measured position, while VLC/browser must not promise telemetry.
-`Save` opens the native destination picker in the application. Clear actions
-request application confirmation, rather than deleting anything in the UI.
-
-Every setter takes `(&mut self, value, &mut Context<KadrView>)` and notifies GPUI:
-
-```rust,ignore
-set_search_results(Vec<MediaCard>)
-set_browse_catalog(Vec<MediaCard>, Vec<MediaCard>) // movies, shows
-set_browse_state(SectionState)
-set_catalog_page(&CatalogRequest, Result<CatalogPage, String>)
-set_catalog_genres(MediaKind, Result<Vec<CatalogGenre>, String>)
-set_sidebar_collapsed(bool)
-set_media_detail(Option<MediaCard>)
-set_catalog_episode(Option<(u16, u16)>)
-set_media_favorite(bool)
-set_sources(Vec<SourceRow>)
-begin_source_discovery()
-set_source_discovery(Option<SourceDiscovery>)
-set_source_preferences(SourcePreferencesDraft)
-set_torrent_files(Vec<TorrentFileRow>)
-set_library(Vec<LibraryRow>)
-set_transfer(Option<TransferView>)
-set_preferences(PreferencesDraft)
-set_cache_directory(String)
-```
-
-`set_media_detail` resets the favorite display to false; acknowledge favorite
-with `set_media_favorite` after setting detail. `set_torrent_files` resets local
-file selection. `set_preferences` replaces all editable fields, so call it for
-initial load or acknowledged save, not on every telemetry tick.
-Returning to search results does not implicitly unlink media from Sources.
-`set_search_results` updates results without changing detail or source binding.
-Acknowledge an explicit unlink with `set_media_detail(None)`.
-`set_cache_directory` changes only the path field and preserves other unsaved
-settings edits. Numeric form validation rejects overflow, negative sizes,
-non-positive peer caps and invalid rate strings without emitting a save event.
-Rate fields accept `paused`, `unlimited`, or a positive integer in bytes/second;
-zero is rejected rather than silently interpreted as unlimited. Season zero
-supports specials; episode numbers must be positive.
-
-Existing setters remain `set_status(UiStatus),set_default_player(PlayerChoice)`,
-`set_source_preview(Option<SourcePreview>),set_playback_available(bool)`,
-`set_playback_active(bool),set_section_state(Section,SectionState)`,
-`set_preferences_status(impl Into<String>),show_section(Section)`.
-
-Set playback active **before** asynchronous launch to suppress duplicate Play
-and source replacement. Set it false after Stop or a failed launch. Play also
-requires a source, connected playback and no Sources loading state. Save/Open in
-require an active source. Controllers retain the cancellable task and invalidate
-stale generation results; setters themselves do not cancel work.
-
-Player choice is acknowledged, not optimistically applied: persist then call
-`set_default_player`. Network/catalogue toggle selections are an unsaved local
-draft until `SavePreferences`. Default values are presentation defaults, not
-proof that settings were loaded or a player is installed.
+- `OpenSettings(Option<SettingsSection>)` asks the controller to open or focus
+  the single settings window, optionally selecting a section. The controller
+  restores the saved section/bounds and routes `SettingsIntent` events to the
+  engine or an explicit native action. `SettingsModel` projects acknowledged
+  values, usage, catalog availability and the configuration path. Field/action
+  status setters show pending, confirmed or error states while preserving
+  unrelated edits. Playback, settings-file and cache IO belong to the controller
+  and worker. [Desktop persistence contract](desktop.md#изменить-настройки).
+- `WatchDetail` requests explicit playback and carries `PlaybackOptions`.
+  An outer `None` inherits the configured value. For quality/audio,
+  `Some(None)` explicitly chooses Auto. `WatchMovie` can use a ready choice or
+  ask the worker for a recommendation. `FindSources` opens the picker. A
+  highlighted option is selected for playback only after `WatchSource`; the
+  worker controls which results qualify as recommendations.
+- Source and file identifiers come from the controller. `AssignEpisode`
+  applies to the selected torrent file. The controller rejects stale dialog
+  results and source selections after target or session changes.
+- `PlayNextEpisode` carries the offered episode ID. The `set_next_episode`
+  snapshot drives its status and affordance. The main view presents the action
+  after playback finishes; the controller correlates acknowledgement and
+  opens `show_next_episode_sources` for a manual fallback. The Continue
+  Watching shelf has a separate `OpenNextEpisode` action.
+- `set_media_detail` resets the favorite display before the controller calls
+  `set_media_favorite`. `set_torrent_files` resets local file selection.
+  `set_search_results` leaves the detail and source binding intact.
+  `set_settings` applies confirmed settings and catalog availability to the
+  main view. Transfer updates use `set_transfer` independently.
+- Set playback active before asynchronous launch to suppress duplicate Play
+  and source replacement. Stop remains available during preparation. Save
+  opens the native destination picker. Controllers retain cancellation tokens
+  and invalidate stale results. A view setter alone does not cancel work.
+- Network rate fields display MiB/s and the fixed cache field GiB. Input
+  validation rejects overflow, invalid values and zero numeric rates. Season
+  zero is available for specials, and episode numbers must be positive.
 
 ## Text input and privacy
 
@@ -201,11 +125,9 @@ intentional display content. Source previews, errors, transfer stage/save
 summaries and all controller messages must already be privacy-safe: never pass
 raw network errors containing credentials, tokens or private URLs. Public poster
 URLs must not be authenticated playback URLs. Only HTTP(S) poster URLs are used.
-Images remain off until `set_preferences` confirms catalogue access is enabled.
-Turning the catalogue draft off suppresses image elements immediately; turning
-it on does not permit new poster requests until persistence is acknowledged.
-Existing GPUI image tasks are owned by its loader; application HTTP policy must
-also honor opt-out for already scheduled requests.
+Poster rendering uses confirmed settings and build availability. The
+application HTTP policy also checks the configured catalog permission, proxy
+and approved image hosts for loader requests.
 
 ## Validation
 
@@ -231,8 +153,11 @@ This is not a substitute for final integrated workspace checks.
 Manual acceptance needs the integrated app: type a non-ASCII query, edit it with
 selection/clipboard, submit with Enter; open a real card and episode; attach and
 unlink sources; choose a torrent video and correct its episode; exercise library
-filters/resume/favorite; observe live transfer values and cancellation; save
-settings and verify persistence. Repeat at minimum window size and with keyboard
+filters/resume/favorite; observe live transfer values and cancellation; open Settings twice to verify
+single-window focus, apply a field, close it while playing local video, and
+verify the field and the last section after restart. For a known two-episode
+local torrent verify that preparation only displays a status during playback
+and the explicit action appears after EOF. Repeat at minimum window size and with keyboard
 navigation. Test real IME composition and clipboard on Linux/macOS.
 
 For native Wayland lifecycle, the existing `scripts/smoke-wayland.py` runs Xvfb,
