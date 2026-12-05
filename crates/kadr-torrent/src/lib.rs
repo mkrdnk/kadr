@@ -271,6 +271,7 @@ impl LocalSession {
                 handle,
                 file_id,
                 length,
+                streaming_enabled: true,
                 startup_stream: std::sync::Mutex::new(None),
             }),
         })
@@ -295,6 +296,7 @@ pub struct TorrentByteSource {
     handle: Arc<ManagedTorrent>,
     file_id: usize,
     length: u64,
+    streaming_enabled: bool,
     // Production registers this stream while paused, before any peer requests.
     // Type erasure is drop-only: upstream's FileStream type isn't re-exported.
     startup_stream: std::sync::Mutex<Option<Box<dyn Send>>>,
@@ -320,6 +322,12 @@ impl ByteSource for TorrentByteSource {
         Box::pin(async move {
             if offset >= self.length || max_len == 0 {
                 return Ok(Bytes::new());
+            }
+            if !self.streaming_enabled {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "torrent startup buffer must be promoted before streaming",
+                ));
             }
             let read = async {
                 // Independent stream per read: seek changes upstream's built-in

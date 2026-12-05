@@ -2,6 +2,8 @@ use super::*;
 use crate::LocalSession;
 use tokio::time::timeout;
 
+mod buffering;
+
 mod fixture {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/mod.rs"));
 }
@@ -227,7 +229,7 @@ async fn selected_download_seek_save_readiness_and_rehash_resume() {
             .await
             .unwrap();
         assert!(playback.upload_disabled);
-        assert_eq!(playback.lease.0.peer_limit, Some(1));
+        assert_eq!(playback.lease.session.peer_limit, Some(1));
         // Independent readers reprioritize widely separated verified pieces.
         let (front, back) = tokio::join!(
             playback.source.read_at(0, 1024),
@@ -316,7 +318,7 @@ async fn magnet_exchange_is_metadata_only_with_explicit_loopback_seed() {
             .await
             .unwrap();
         let mut options = local_options();
-        options.initial_peers = vec![seed.lease.0.listen_addr().unwrap()];
+        options.initial_peers = vec![seed.lease.session.listen_addr().unwrap()];
         let resolved = PreparedTorrent::from_magnet(
             &format!("magnet:?xt=urn:btih:{}", prepared.info_hash),
             options.clone(),
@@ -371,7 +373,7 @@ async fn cancelled_magnet_and_dropped_session_release_listener() {
             .await
             .unwrap();
         let address = session.listen_addr().unwrap();
-        let lease = SessionLease(session.clone());
+        let lease = SessionLease::new(session.clone(), None);
         drop(lease);
         assert!(token.is_cancelled());
         timeout(Duration::from_secs(3), async {
@@ -494,7 +496,7 @@ async fn disabled_uploads_refuse_payload_and_live_limits_are_applied() {
                 output.path().into(),
                 EngineOptions {
                     download_limit: RateLimit::Paused,
-                    initial_peers: vec![seed.lease.0.listen_addr().unwrap()],
+                    initial_peers: vec![seed.lease.session.listen_addr().unwrap()],
                     ..local_options()
                 },
                 CancellationToken::new(),
@@ -508,11 +510,23 @@ async fn disabled_uploads_refuse_payload_and_live_limits_are_applied() {
             .await
             .unwrap();
         assert_eq!(
-            leecher.lease.0.ratelimits.get_download_bps().unwrap().get(),
+            leecher
+                .lease
+                .session
+                .ratelimits
+                .get_download_bps()
+                .unwrap()
+                .get(),
             65_536
         );
         assert_eq!(
-            leecher.lease.0.ratelimits.get_upload_bps().unwrap().get(),
+            leecher
+                .lease
+                .session
+                .ratelimits
+                .get_upload_bps()
+                .unwrap()
+                .get(),
             32_768
         );
         let result = timeout(Duration::from_millis(500), leecher.source.read_at(0, 1024)).await;
