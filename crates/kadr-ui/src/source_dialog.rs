@@ -113,7 +113,7 @@ impl KadrView {
         }
         let busy = self.source_loading();
         let has_rows = !self.model.sources.is_empty();
-        let subtitle = self.source_dialog_subtitle();
+        let subtitle = self.source_target_label();
         let header = self.source_header("POPCORN", "Выберите раздачу", subtitle.as_deref(), cx);
         let content = div()
             .id("source-picker-body")
@@ -220,7 +220,7 @@ impl KadrView {
         modal::surface(width, height, 840., 640., header, content, footer)
     }
 
-    fn source_dialog_subtitle(&self) -> Option<String> {
+    fn source_target_label(&self) -> Option<String> {
         let media = self.model.media.as_ref()?;
         Some(
             match self
@@ -555,6 +555,7 @@ impl KadrView {
     }
 
     fn import_dialog(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        let target = self.source_target_label();
         let content = div()
             .id("manual-import-body")
             .overflow_y_scroll()
@@ -563,10 +564,10 @@ impl KadrView {
             .flex_col()
             .gap(px(14.))
             .child(body("Добавьте HTTP(S) / magnet-ссылку из буфера обмена или выберите .torrent на компьютере. Ссылка не отображается в интерфейсе."))
-            .when_some(self.model.media.as_ref(), |content, media| {
+            .when_some(target.as_deref(), |content, target| {
                 content
                     .child(eyebrow("ПРИВЯЗКА"))
-                    .child(body(public_label(&media.title)))
+                    .child(body(public_label(target)))
                     .child(self.button(
                         "import-attachment",
                         if self.source_dialog.attach { "● К этой карточке" } else { "○ Без привязки к карточке" },
@@ -576,7 +577,7 @@ impl KadrView {
                         cx,
                     ))
             })
-            .when(self.model.media.is_none(), |content| {
+            .when(target.is_none(), |content| {
                 content.child(body("Источник будет добавлен без привязки к карточке."))
             })
             .child(
@@ -756,22 +757,27 @@ mod tests {
     }
 
     #[test]
-    fn picker_subtitle_uses_actual_media_and_series_episode() {
+    fn source_target_label_uses_actual_media_and_series_episode() {
         let mut view = KadrView::default();
-        assert_eq!(view.source_dialog_subtitle(), None);
+        assert_eq!(view.source_target_label(), None);
         view.model.media = Some(MediaCard {
             title: "Title".into(),
             kind: MediaKind::Series,
             ..MediaCard::default()
         });
-        assert_eq!(view.source_dialog_subtitle().as_deref(), Some("Title"));
+        assert_eq!(view.source_target_label().as_deref(), Some("Title"));
         view.model.selected_episode = Some((1, 2));
         assert_eq!(
-            view.source_dialog_subtitle().as_deref(),
+            view.source_target_label().as_deref(),
             Some("Title · S01E02")
         );
+        view.model.selected_episode = Some((0, 3));
+        assert_eq!(
+            view.source_target_label().as_deref(),
+            Some("Title · S00E03")
+        );
         view.model.media.as_mut().unwrap().kind = MediaKind::Movie;
-        assert_eq!(view.source_dialog_subtitle().as_deref(), Some("Title"));
+        assert_eq!(view.source_target_label().as_deref(), Some("Title"));
     }
 
     #[test]
@@ -924,7 +930,7 @@ mod tests {
                 assert_eq!(view.source_feedback(), Some((timeout, ERROR)));
                 assert_eq!(view.source_dialog.selected, Some(41));
                 assert_eq!(
-                    view.source_dialog_subtitle().as_deref(),
+                    view.source_target_label().as_deref(),
                     Some("Series · S02E04")
                 );
                 assert!(!view.model.accepts(&UiEvent::Play));
