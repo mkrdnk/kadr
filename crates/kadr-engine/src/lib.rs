@@ -16,11 +16,11 @@ mod worker;
 
 pub use dto::{
     CacheUsage, EngineDirectories, LibraryEpisode, LibraryItem, LibraryProgress, NetworkLimits,
-    PlaybackPreferences, PlayerPreference, RateLimit, Settings, SourceCandidate,
+    PlaybackPreferences, PlayerPreference, RateLimit, ResumeItem, Settings, SourceCandidate,
 };
 pub use kadr_catalog::BrowseCatalog;
 pub use kadr_core::source;
-pub use kadr_storage::{SourcePreferences, TorznabConfig};
+pub use kadr_storage::{ResumeAction, SourcePreferences, TorznabConfig};
 
 /// Provider-neutral metadata, without actionable source descriptors.
 ///
@@ -163,6 +163,11 @@ pub enum Event {
     },
     TorrentFiles(Vec<FileChoice>),
     Library(Vec<LibraryItem>),
+    ResumeItems(Vec<ResumeItem>),
+    ResumeHidden {
+        media_id: String,
+        hidden: bool,
+    },
     LibraryOpened {
         source_available: bool,
     },
@@ -247,6 +252,11 @@ pub enum Command {
     OpenLibrary(String),
     OpenDesktopLibrary(String),
     PrepareLibraryPlayback(String),
+    OpenNextEpisode(String),
+    SetResumeHidden {
+        media_id: String,
+        hidden: bool,
+    },
     UpdateSettings(Settings),
     SetSidebarCollapsed(bool),
     SetSourcePreferences(SourcePreferences),
@@ -434,6 +444,7 @@ impl Engine {
             | Command::ChooseSource(_)
             | Command::OpenLibrary(_)
             | Command::OpenDesktopLibrary(_)
+            | Command::OpenNextEpisode(_)
             | Command::SignInRuTracker { .. }
             | Command::ForgetRuTracker
             | Command::UnlinkMedia => {

@@ -186,8 +186,39 @@ impl Storage {
     }
 
     pub fn upsert_media(&mut self, media: &MediaRecord) -> Result<()> {
+        Self::write_media(&self.connection, media)
+    }
+
+    /// Store the catalog's episode order alongside its local display snapshot.
+    /// An empty provider response leaves the last known list available offline.
+    pub fn upsert_media_with_episodes(
+        &mut self,
+        media: &MediaRecord,
+        episodes: &[EpisodeKey],
+    ) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        Self::write_media(&transaction, media)?;
+        if !episodes.is_empty() {
+            transaction.execute(
+                "DELETE FROM series_episodes WHERE media_id = ?1",
+                [media.id.as_str()],
+            )?;
+            let mut insert = transaction.prepare(
+                "INSERT INTO series_episodes(media_id, season, episode) VALUES (?1, ?2, ?3)
+                 ON CONFLICT DO NOTHING",
+            )?;
+            for episode in episodes {
+                episode.validate()?;
+                insert.execute(params![media.id.as_str(), episode.season, episode.episode])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    fn write_media(connection: &Connection, media: &MediaRecord) -> Result<()> {
         media.validate()?;
-        self.connection.execute(
+        connection.execute(
             "INSERT INTO media_records
              (media_id, title, original_title, year, kind, description, poster_url, attribution)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -570,7 +601,11 @@ fn decode_file_id(id: Option<i64>) -> Result<Option<usize>> {
         .map_err(|_| Error::CorruptData("torrent file ID"))
 }
 
-fn decode_target(media_id: MediaId, season: i64, episode: i64) -> Result<PlaybackTarget> {
+pub(crate) fn decode_target(
+    media_id: MediaId,
+    season: i64,
+    episode: i64,
+) -> Result<PlaybackTarget> {
     let episode = match (season, episode) {
         (-1, -1) => None,
         (season, episode) => Some(

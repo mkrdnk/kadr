@@ -10,7 +10,7 @@ use crate::{
     snapshots::link_source_row,
 };
 
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 
 /// Synchronous connection, intended to be owned by one background worker.
 /// No raw connection is exposed, so writes always pass validation.
@@ -192,11 +192,32 @@ impl Storage {
         source_id: &SourceId,
         opened_at: i64,
     ) -> Result<()> {
+        self.record_target_open(target, source_id, opened_at, true)
+    }
+
+    /// Reopening within the current session records history without restoring
+    /// an item the viewer has hidden from the resume shelf.
+    pub fn record_reopened_target(
+        &mut self,
+        target: &PlaybackTarget,
+        source_id: &SourceId,
+        opened_at: i64,
+    ) -> Result<()> {
+        self.record_target_open(target, source_id, opened_at, false)
+    }
+
+    fn record_target_open(
+        &mut self,
+        target: &PlaybackTarget,
+        source_id: &SourceId,
+        opened_at: i64,
+        explicit_launch: bool,
+    ) -> Result<()> {
         target.validate()?;
         validate_timestamp(opened_at)?;
         let (season, episode) = target.sql_episode();
         let transaction = self.connection.transaction()?;
-        transaction.execute(
+        let media_changed = transaction.execute(
             "INSERT INTO library(media_id, favorite, last_opened_at, last_source_id)
              VALUES (?1, 0, ?2, ?3)
              ON CONFLICT(media_id) DO UPDATE SET
@@ -228,6 +249,12 @@ impl Storage {
         )?;
         if changed != 0 {
             link_source_row(&transaction, target, source_id, false, None)?;
+        }
+        if explicit_launch && media_changed != 0 {
+            transaction.execute(
+                "DELETE FROM resume_hidden WHERE media_id = ?1",
+                [target.media_id.as_str()],
+            )?;
         }
         transaction.commit()?;
         Ok(())
@@ -350,6 +377,16 @@ impl Storage {
             ],
         )?;
         if changed != 0 {
+            transaction.execute(
+                "DELETE FROM resume_eof WHERE media_id = ?1 AND season = ?2 AND episode = ?3
+                 AND finished_at <= ?4",
+                params![
+                    progress.target.media_id.as_str(),
+                    season,
+                    episode,
+                    progress.updated_at
+                ],
+            )?;
             link_source_row(
                 &transaction,
                 &progress.target,
@@ -413,6 +450,7 @@ impl Storage {
     pub fn clear_playback_data(&mut self) -> Result<()> {
         let transaction = self.connection.transaction()?;
         transaction.execute("DELETE FROM playback_progress", [])?;
+        transaction.execute("DELETE FROM resume_eof", [])?;
         transaction.execute("DELETE FROM target_history", [])?;
         // Keep episode selections only for favorites. Saved copies need only
         // their own paths, not private origin URLs or torrent paths.
@@ -726,6 +764,10 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     if version < 13 {
         transaction.execute_batch("ALTER TABLE settings ADD COLUMN trakt_client_id TEXT;")?;
         transaction.pragma_update(None, "user_version", 13)?;
+    }
+    if version < 14 {
+        crate::resume::migrate(&transaction)?;
+        transaction.pragma_update(None, "user_version", 14)?;
     }
     if version < 1 {
         write_settings(&transaction, &Settings::default())?;

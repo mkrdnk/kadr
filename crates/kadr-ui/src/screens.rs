@@ -161,7 +161,7 @@ impl LibraryFilter {
         match self {
             Self::All => true,
             Self::Favorites => row.favorite,
-            Self::Resume => row.can_resume(),
+            Self::Resume => false, // Uses the per-media shelf supplied by the engine.
             Self::History => row.has_history(),
         }
     }
@@ -383,7 +383,16 @@ impl KadrView {
             .iter()
             .filter(|row| filter.matches(row))
             .collect();
-        let empty = rows.is_empty();
+        let empty = if filter == LibraryFilter::Resume {
+            self.model.resume.is_empty()
+        } else {
+            rows.is_empty()
+        };
+        if filter == LibraryFilter::Resume
+            && let Some(undo) = self.resume_undo(cx)
+        {
+            content = content.child(undo);
+        }
         let state = &self.model.states[section.index()];
         if empty && matches!(state, SectionState::Empty(_)) {
             let (heading, message) = match filter {
@@ -397,7 +406,7 @@ impl KadrView {
                 ),
                 LibraryFilter::Resume => (
                     "Пока нечего продолжить",
-                    "Здесь появятся незавершённые просмотры с известной позицией воспроизведения.",
+                    "Здесь появятся незавершённые просмотры и следующие серии.",
                 ),
                 LibraryFilter::History => (
                     "История пока пуста",
@@ -434,6 +443,16 @@ impl KadrView {
                         true,
                         cx,
                     ))),
+            );
+        }
+        if filter == LibraryFilter::Resume {
+            return content.child(
+                div().flex().flex_wrap().gap_3().children(
+                    self.model
+                        .resume
+                        .iter()
+                        .map(|row| self.resume_card(row, super::cinema::RESUME_CARD_WIDTH, cx)),
+                ),
             );
         }
         content = content.child(column().gap_3().children(rows.into_iter().enumerate().map(
@@ -849,7 +868,7 @@ mod tests {
     }
 
     #[test]
-    fn library_filters_do_not_invent_history_or_resume() {
+    fn library_filters_keep_history_independent_of_favorites_and_progress() {
         let mut row = LibraryRow {
             id: "local:item".into(),
             media_id: "local:item".into(),
@@ -866,17 +885,13 @@ mod tests {
         assert!(LibraryFilter::All.matches(&row));
         assert!(LibraryFilter::Favorites.matches(&row));
         assert!(!LibraryFilter::History.matches(&row));
+        row.position = Some(25);
+        row.duration = Some(100);
+        assert!(!LibraryFilter::History.matches(&row));
         assert!(!LibraryFilter::Resume.matches(&row));
 
         row.opened_at = Some(100);
         assert!(LibraryFilter::History.matches(&row));
-        assert!(!LibraryFilter::Resume.matches(&row));
-
-        row.position = Some(25);
-        row.duration = Some(100);
-        assert!(LibraryFilter::Resume.matches(&row));
-        row.completed = true;
-        assert!(!LibraryFilter::Resume.matches(&row));
     }
 
     #[test]

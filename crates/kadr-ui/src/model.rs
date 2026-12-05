@@ -232,6 +232,11 @@ pub enum UiEvent {
     },
     OpenLibrary(String),
     ResumeLibrary(String),
+    OpenNextEpisode(String),
+    SetResumeHidden {
+        media_id: String,
+        hidden: bool,
+    },
     ChooseTorrentFile(usize),
     AssignEpisode {
         season: u16,
@@ -373,6 +378,41 @@ pub struct LibraryRow {
     pub duration: Option<u64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResumeRow {
+    pub id: String,
+    pub media_id: String,
+    pub episode: Option<(u16, u16)>,
+    pub title: String,
+    pub poster_url: Option<String>,
+    pub action: ResumeAction,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResumeAction {
+    Continue {
+        position: u64,
+        duration: Option<u64>,
+    },
+    NextEpisode,
+}
+
+impl ResumeRow {
+    pub(crate) fn open_event(&self) -> UiEvent {
+        match self.action {
+            ResumeAction::Continue { .. } => UiEvent::ResumeLibrary(self.id.clone()),
+            ResumeAction::NextEpisode => UiEvent::OpenNextEpisode(self.id.clone()),
+        }
+    }
+
+    pub(crate) fn hide_event(&self) -> UiEvent {
+        UiEvent::SetResumeHidden {
+            media_id: self.media_id.clone(),
+            hidden: true,
+        }
+    }
+}
+
 impl LibraryRow {
     pub fn has_history(&self) -> bool {
         self.opened_at.is_some()
@@ -490,6 +530,8 @@ pub(crate) struct ShellModel {
     pub movie_watch_pending: bool,
     pub files: Vec<TorrentFileRow>,
     pub library: Vec<LibraryRow>,
+    pub resume: Vec<ResumeRow>,
+    pub resume_undo: Option<(String, String)>,
     pub transfer: Option<TransferView>,
     pub preferences: PreferencesDraft,
     pub selected_episode: Option<(u16, u16)>,
@@ -536,6 +578,8 @@ impl Default for ShellModel {
             movie_watch_pending: false,
             files: Vec::new(),
             library: Vec::new(),
+            resume: Vec::new(),
+            resume_undo: None,
             transfer: None,
             preferences: PreferencesDraft::default(),
             selected_episode: None,
@@ -546,6 +590,10 @@ impl Default for ShellModel {
 }
 
 impl ShellModel {
+    pub(crate) fn can_open_resume(&self) -> bool {
+        !self.playback_active && !self.preparing
+    }
+
     pub fn can_play(&self) -> bool {
         self.playback_available
             && self.source.is_some()
@@ -651,10 +699,24 @@ impl ShellModel {
             }
             UiEvent::OpenMedia(id) => self.can_open_media(id, || false),
             UiEvent::Browse => !matches!(self.browse_state, SectionState::Loading(_)),
-            UiEvent::OpenLibrary(id) | UiEvent::ResumeLibrary(id) => {
-                !self.playback_active
-                    && !self.preparing
-                    && self.library.iter().any(|row| row.id == *id)
+            UiEvent::OpenLibrary(id) => {
+                self.can_open_resume() && self.library.iter().any(|row| row.id == *id)
+            }
+            UiEvent::ResumeLibrary(id) | UiEvent::OpenNextEpisode(id) => {
+                let next = matches!(event, UiEvent::OpenNextEpisode(_));
+                self.can_open_resume()
+                    && self.resume.iter().any(|row| {
+                        row.id == *id && (row.action == ResumeAction::NextEpisode) == next
+                    })
+            }
+            UiEvent::SetResumeHidden { media_id, hidden } => {
+                if *hidden {
+                    self.resume.iter().any(|row| row.media_id == *media_id)
+                } else {
+                    self.resume_undo
+                        .as_ref()
+                        .is_some_and(|(id, _)| id == media_id)
+                }
             }
             UiEvent::SetFavorite { id, .. } => self.library.iter().any(|row| row.id == *id),
             UiEvent::UnlinkMedia => {
@@ -840,6 +902,38 @@ mod tests {
             !row.has_history(),
             "a measurement is not an invented open timestamp"
         );
+    }
+
+    #[test]
+    fn shelf_controls_match_the_current_action_and_hide_by_media() {
+        let next = ResumeRow {
+            id: "series@2:1".into(),
+            media_id: "series".into(),
+            episode: Some((2, 1)),
+            title: "Series".into(),
+            poster_url: None,
+            action: ResumeAction::NextEpisode,
+        };
+        let open = next.open_event();
+        let hide = next.hide_event();
+        let undo = UiEvent::SetResumeHidden {
+            media_id: next.media_id.clone(),
+            hidden: false,
+        };
+        let mut model = ShellModel {
+            resume: vec![next],
+            ..ShellModel::default()
+        };
+        assert!(model.accepts(&open));
+        assert!(!model.accepts(&UiEvent::ResumeLibrary("series@2:1".into())));
+        assert!(!model.accepts(&undo));
+        model.playback_active = true;
+        assert!(!model.accepts(&open));
+        assert!(model.accepts(&hide));
+        model.resume.clear();
+        model.resume_undo = Some(("series".into(), "Series".into()));
+        assert!(!model.accepts(&hide));
+        assert!(model.accepts(&undo));
     }
 
     #[test]
