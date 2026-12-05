@@ -377,12 +377,15 @@ impl PlayerSession {
                     // IPC can close just before the process exits at EOF.
                     // Resolve that race without assuming that IPC EOF means
                     // process exit, or waiting indefinitely on a live child.
+                    let socket = self.socket.take();
                     let exited = tokio::select! {
                         biased;
                         () = cancel.cancelled() => return Err(cancelled()),
                         result = timeout(self.command_timeout, self.child.wait()) => result,
                     };
                     if let Ok(Ok(status)) = exited {
+                        self.socket = socket;
+                        self.drain_exit_events(cancel).await;
                         return Ok(PlayerSnapshot {
                             position: Telemetry::Unavailable,
                             duration: Telemetry::Unavailable,
@@ -505,7 +508,14 @@ impl PlayerSession {
                 self.socket = Some(socket);
                 Ok(Some(value))
             }
-            Ok(Err(error)) => Err(redacted(error, "player IPC telemetry failed")),
+            Ok(Err(error)) => {
+                if error.kind() == io::ErrorKind::BrokenPipe {
+                    // A failed write can leave a complete end-file event
+                    // queued on the read half. Snapshot drains it on exit.
+                    self.socket = Some(socket);
+                }
+                Err(redacted(error, "player IPC telemetry failed"))
+            }
             // The request was fully sent and the connection went silent. Drop
             // the old socket so a late reply cannot reach the next sample.
             Err(_) if allow_reconnect && awaiting_first_reply && remaining == MAX_REPLY => Ok(None),

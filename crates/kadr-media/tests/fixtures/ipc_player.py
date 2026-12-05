@@ -93,6 +93,11 @@ for line in c.makefile("rb"):
     if mode == "eof_on_query":
         c.sendall(b'{"event":"end-file","reason":"eof"}\n')
         sys.exit()
+    if mode == "eof_before_next_write":
+        c.shutdown(socket.SHUT_RD)
+        c.sendall(json.dumps(dict(request_id=request["request_id"], error="success", data=12.5)).encode() + b"\n")
+        c.sendall(b'{"event":"end-file","reason":"eof"}\n')
+        sys.exit()
     if mode == "partial":
         c.sendall(b'{"request_id":')
         time.sleep(30)
