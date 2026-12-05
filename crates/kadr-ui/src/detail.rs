@@ -517,9 +517,19 @@ impl KadrView {
                         .child("Список эпизодов отсутствует. Сезон и эпизод можно указать при выборе файла источника."),
                 )
             })
-            .child(div().id("detail-episode-list").max_h(px(210.)).overflow_y_scroll().flex().flex_col().children(episodes.into_iter().map(
-                |episode| self.detail_episode_row(episode, narrow, cx),
-            )))
+            .child(
+                div()
+                    .id("detail-episode-list")
+                    .flex()
+                    .flex_col()
+                    // Keep short seasons on the page and bound longer lists near the watch actions.
+                    .when(episodes.len() > 6, |list| {
+                        list.max_h(px(300.)).overflow_y_scroll()
+                    })
+                    .children(episodes.into_iter().map(|episode| {
+                        self.detail_episode_row(episode, narrow, cx)
+                    })),
+            )
     }
 
     fn detail_episode_row(
@@ -607,6 +617,7 @@ impl KadrView {
                 .child(
                     div()
                         .text_size(px(13.))
+                        .line_height(px(16.))
                         .font_weight(if selected {
                             FontWeight::SEMIBOLD
                         } else {
@@ -624,6 +635,7 @@ impl KadrView {
                         .flex_wrap()
                         .gap_2()
                         .text_size(px(10.))
+                        .line_height(px(12.))
                         .text_color(rgb(MUTED))
                         .when_some(
                             episode.runtime_minutes.filter(|minutes| *minutes > 0),
