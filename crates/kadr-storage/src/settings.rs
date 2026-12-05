@@ -63,6 +63,7 @@ pub struct Settings {
     pub catalog_enabled: bool,
     /// Optional unauthenticated proxy for catalog providers and images.
     pub catalog_proxy: Option<String>,
+    pub trakt_client_id: Option<String>,
     /// None uses AppPaths::cache_dir(). Persisting this does not move files.
     pub cache_directory: Option<PathBuf>,
     /// Persisted layout preference; false keeps the sidebar expanded.
@@ -88,6 +89,7 @@ impl Default for Settings {
             cache_limit_bytes: 10 * 1024 * 1024 * 1024,
             catalog_enabled: true,
             catalog_proxy: None,
+            trakt_client_id: None,
             cache_directory: None,
             sidebar_collapsed: false,
         }
@@ -105,6 +107,13 @@ impl Settings {
         }
         if !(1024 * 1024..=i64::MAX as u64).contains(&self.cache_limit_bytes) {
             return Err(Error::InvalidInput("cache limit"));
+        }
+        if self
+            .trakt_client_id
+            .as_deref()
+            .is_some_and(|id| !kadr_core::catalog::valid_trakt_client_id(id))
+        {
+            return Err(Error::InvalidInput("Trakt Client ID"));
         }
         if let Some(endpoint) = &self.catalog_proxy
             && !kadr_core::proxy::is_valid_endpoint(endpoint)

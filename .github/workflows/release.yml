@@ -9,9 +9,6 @@ on:
         default: false
         required: true
   workflow_call:
-    secrets:
-      KADR_TRAKT_CLIENT_ID:
-        required: true
     inputs:
       retain_artifacts:
         description: Retain unsigned candidates only after the caller's platform checks
@@ -34,10 +31,6 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
-      - name: Require Trakt application ID for packaged catalog
-        env:
-          KADR_TRAKT_CLIENT_ID: ${{ secrets.KADR_TRAKT_CLIENT_ID }}
-        run: test -n "$KADR_TRAKT_CLIENT_ID"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -70,8 +63,6 @@ jobs:
         run: cargo fetch --locked --target x86_64-unknown-linux-gnu
       - run: cargo test --locked -p kadr-media --test flatpak_player --test players
       - run: cargo build --locked --release -p kadr-app
-        env:
-          KADR_TRAKT_CLIENT_ID: ${{ secrets.KADR_TRAKT_CLIENT_ID }}
       - name: Package unsigned Linux candidates
         run: |
           rm -rf target/dist
@@ -110,10 +101,6 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
-      - name: Require Trakt application ID for packaged catalog
-        env:
-          KADR_TRAKT_CLIENT_ID: ${{ secrets.KADR_TRAKT_CLIENT_ID }}
-        run: test -n "$KADR_TRAKT_CLIENT_ID"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -131,8 +118,6 @@ jobs:
       - name: Fetch complete locked metadata source graph
         run: cargo fetch --locked --target aarch64-apple-darwin
       - run: cargo build --locked --release -p kadr-app
-        env:
-          KADR_TRAKT_CLIENT_ID: ${{ secrets.KADR_TRAKT_CLIENT_ID }}
       - name: Package unsigned macOS candidate
         run: |
           rm -rf target/dist

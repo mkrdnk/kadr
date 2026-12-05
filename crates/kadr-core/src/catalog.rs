@@ -3,6 +3,15 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+/// Trakt application IDs are opaque ASCII identifiers suitable for an HTTP header.
+pub fn valid_trakt_client_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 256
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum MediaKind {
     Movie,

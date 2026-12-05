@@ -118,6 +118,7 @@ pub(super) fn preferences_draft(settings: &Settings) -> PreferencesDraft {
         torrents_enabled: settings.network.torrents_enabled,
         catalog_enabled: settings.catalog_enabled,
         catalog_proxy: settings.catalog_proxy.clone(),
+        trakt_client_id: settings.trakt_client_id.clone(),
         cache_directory: settings
             .cache_directory
             .as_ref()
@@ -140,6 +141,7 @@ pub(super) fn settings_from_draft(
     settings.network.max_connections = peers;
     settings.network.torrents_enabled = draft.torrents_enabled;
     settings.catalog_enabled = draft.catalog_enabled;
+    settings.trakt_client_id = draft.trakt_client_id.clone();
     settings.catalog_proxy = draft
         .catalog_proxy
         .as_deref()

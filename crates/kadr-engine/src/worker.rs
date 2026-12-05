@@ -372,11 +372,12 @@ pub(super) async fn run(
 }
 
 fn catalog_client(settings: &Settings) -> Result<Client, kadr_catalog::Error> {
-    Client::new_with_proxy(
+    Client::with_settings(
         Options {
             enabled: settings.catalog_enabled,
         },
         settings.catalog_proxy.as_deref(),
+        settings.trakt_client_id.as_deref(),
     )
 }
 
@@ -2075,6 +2076,14 @@ impl Worker {
             self.send(Event::BrowseState(AsyncState::Error(
                 "Запрос каталога отменён изменением настроек.".into(),
             )));
+        }
+        if settings
+            .trakt_client_id
+            .as_deref()
+            .is_some_and(|id| !kadr_core::catalog::valid_trakt_client_id(id))
+        {
+            self.reject_settings("Проверьте Trakt Client ID. Допустимы латинские буквы, цифры, дефис и подчёркивание, до 256 символов.");
+            return;
         }
         if let Some(endpoint) = &settings.catalog_proxy
             && !kadr_core::proxy::is_valid_endpoint(endpoint)

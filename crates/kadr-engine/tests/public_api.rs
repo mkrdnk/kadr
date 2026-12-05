@@ -260,12 +260,13 @@ fn rejected_catalog_disable_still_finishes_cancelled_browse_presentation() {
 }
 
 #[test]
-fn catalog_proxy_can_be_saved_restored_and_cleared_without_network_access() {
+fn catalog_connection_settings_can_be_saved_restored_and_cleared_without_network_access() {
     let root = tempfile::tempdir().unwrap();
     let (mut engine, mut events) =
         Engine::start_with_directories(directories(root.path())).unwrap();
     wait(&mut events, |event| matches!(event, Event::Ready { .. }));
     let configured = Settings {
+        trakt_client_id: Some("test-application_123".into()),
         catalog_proxy: Some("socks5h://127.0.0.1:1080".into()),
         ..Settings::default()
     };
@@ -273,6 +274,14 @@ fn catalog_proxy_can_be_saved_restored_and_cleared_without_network_access() {
     wait(
         &mut events,
         |event| matches!(event, Event::PreferencesSaved(settings) if settings == &configured),
+    );
+    assert!(engine.dispatch(Command::UpdateSettings(Settings {
+        trakt_client_id: Some("invalid id".into()),
+        ..configured.clone()
+    })));
+    assert!(
+        matches!(wait(&mut events, |event| matches!(event, Event::PreferencesRejected { .. })),
+        Event::PreferencesRejected { settings, message } if settings == configured && message.contains("Trakt Client ID") && !message.contains("invalid id"))
     );
     let invalid = Settings {
         catalog_proxy: Some("http://user:password@proxy.example:8080".into()),

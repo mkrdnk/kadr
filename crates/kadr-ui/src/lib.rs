@@ -649,12 +649,18 @@ impl KadrView {
         if let Some(inputs) = &self.inputs {
             inputs.set_preferences(&preferences, cx);
         }
-        if !preferences.catalog_enabled {
+        if !preferences.catalog_enabled
+            || preferences.trakt_client_id != self.model.preferences.trakt_client_id
+        {
             self.catalogs.reset();
             self.model.movies.clear();
             self.model.shows.clear();
             self.model.results.clear();
-            self.model.browse_state = SectionState::Unavailable("Сетевой каталог отключён.".into());
+            self.model.browse_state = if preferences.catalog_enabled {
+                SectionState::Empty("Каталог ещё не загружен.".into())
+            } else {
+                SectionState::Unavailable("Сетевой каталог отключён.".into())
+            };
         } else if !self.applied_catalog_enabled {
             self.model.browse_state = SectionState::Empty("Каталог ещё не загружен.".into());
         }

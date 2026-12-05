@@ -410,6 +410,7 @@ pub struct PreferencesDraft {
     pub torrents_enabled: bool,
     pub catalog_enabled: bool,
     pub catalog_proxy: Option<String>,
+    pub trakt_client_id: Option<String>,
     pub cache_directory: String,
 }
 
@@ -441,6 +442,7 @@ impl Default for PreferencesDraft {
             torrents_enabled: true,
             catalog_enabled: true,
             catalog_proxy: None,
+            trakt_client_id: None,
             cache_directory: String::new(),
         }
     }
