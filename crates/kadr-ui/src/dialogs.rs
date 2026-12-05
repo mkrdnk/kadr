@@ -277,6 +277,7 @@ impl KadrView {
                     cx,
                 )
                 .flex_shrink_0()
+                .bg(rgb(PANEL))
                 .h(px(32.)),
             )
     }
