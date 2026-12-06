@@ -59,12 +59,12 @@ jobs:
           test -d /Applications/Xcode.app/Contents/Developer
           sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
           xcrun --find metal
-      - name: Install macOS test players
+      - name: Install macOS packaging tools and test players
         if: runner.os == 'macOS'
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
-          brew install mpv ffmpeg
+          brew install librsvg mpv ffmpeg
           brew install --cask vlc
           # Use the cask's command wrapper so VLC receives its bundle entry path.
           # A hand-made lowercase symlink is not the installed launcher.
