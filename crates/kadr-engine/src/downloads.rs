@@ -4,11 +4,13 @@ use std::path::PathBuf;
 
 pub use kadr_storage::{DownloadFailure, DownloadId};
 
-use crate::{LibraryEpisode, catalog::Media};
+use crate::{LibraryEpisode, SourceCandidate, catalog::Media};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Downloads {
     pub titles: Vec<DownloadTitle>,
+    /// False for a passive instance that shares the queue's local state.
+    pub queue_owner: bool,
     pub directory: PathBuf,
     pub default_directory: PathBuf,
     pub data_directory: PathBuf,
@@ -59,6 +61,47 @@ pub enum DownloadTarget {
         media_id: String,
         season: u16,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DownloadSelection {
+    Film,
+    /// Request episodes whose release date is known and has passed.
+    Season {
+        season: u16,
+    },
+    /// Explicit checkboxes from the opened Trakt details.
+    Episodes(Vec<LibraryEpisode>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadSourceOptions {
+    pub targets: Vec<DownloadSourceTarget>,
+    /// Each row has an exact, distinct video file for every offered target.
+    pub common: Vec<SourceCandidate>,
+    pub issues: Vec<DownloadSourceIssue>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadSourceTarget {
+    /// None identifies a film.
+    pub episode: Option<LibraryEpisode>,
+    pub sources: Vec<SourceCandidate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadSourceIssue {
+    pub episode: Option<LibraryEpisode>,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadSourceReview {
+    /// Bound to this review in this request, including the replacement list.
+    pub confirmation: u64,
+    pub ready: Vec<Option<LibraryEpisode>>,
+    pub replacements: Vec<Option<LibraryEpisode>>,
+    pub issues: Vec<DownloadSourceIssue>,
 }
 
 /// The exact ready copies shown in a bulk deletion confirmation.

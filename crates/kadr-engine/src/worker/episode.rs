@@ -719,7 +719,7 @@ impl Preparation {
             Origin::RuTracker {
                 topic_id: *topic_id,
                 kind,
-                prepared,
+                prepared: Arc::new(prepared),
             }
         } else {
             let source = stored.manual_source().ok()?;
@@ -754,7 +754,7 @@ impl Preparation {
             };
             Origin::Manual {
                 source,
-                prepared: Some(prepared),
+                prepared: Some(Arc::new(prepared)),
             }
         };
         let files = &origin.prepared()?.files;
@@ -898,7 +898,7 @@ impl Popcorn {
             return torrent_selection(
                 Origin::Manual {
                     source,
-                    prepared: Some(prepared),
+                    prepared: Some(Arc::new(prepared)),
                 },
                 id,
                 offer.seeds,
@@ -909,7 +909,7 @@ impl Popcorn {
     }
 }
 
-fn popcorn_file(
+pub(super) fn popcorn_file(
     offer: &MediaSource,
     episode: EpisodeNumber,
     verified_hash: &str,
@@ -924,7 +924,7 @@ fn popcorn_file(
     }
 }
 
-fn video_candidate(file: &TorrentFile) -> Option<VideoCandidate> {
+pub(super) fn video_candidate(file: &TorrentFile) -> Option<VideoCandidate> {
     if file.len == 0 {
         return None;
     }
@@ -937,7 +937,7 @@ fn video_candidate(file: &TorrentFile) -> Option<VideoCandidate> {
     VideoCandidate::from_file(FileIndex(file.id.try_into().ok()?), path, file.len)
 }
 
-fn unique_episode_file(files: &[TorrentFile], episode: EpisodeNumber) -> Option<usize> {
+pub(super) fn unique_episode_file(files: &[TorrentFile], episode: EpisodeNumber) -> Option<usize> {
     let mut matches = files.iter().filter(|file| {
         video_candidate(file).is_some_and(|video| {
             matches!(video.episode(), EpisodeRecognition::Recognized(found) if *found == episode)
@@ -947,7 +947,7 @@ fn unique_episode_file(files: &[TorrentFile], episode: EpisodeNumber) -> Option<
     matches.next().is_none().then_some(matched.id)
 }
 
-fn torrent_selection(
+pub(super) fn torrent_selection(
     origin: Origin,
     file_id: usize,
     indexed_seeds: Option<u32>,

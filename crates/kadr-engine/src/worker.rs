@@ -9,7 +9,7 @@ use std::{
 use futures_channel::mpsc::UnboundedSender;
 use futures_util::StreamExt;
 use kadr_cache::{CacheManager, SaveProgress};
-use kadr_catalog::{Client, rutracker};
+use kadr_catalog::{Client, EpisodeAiring, MediaDetails, rutracker};
 use kadr_core::{
     catalog::{Episode, Media, MediaKind},
     source::{ManualSource, SourceKind},
@@ -59,17 +59,17 @@ enum LibraryOpen {
 enum Origin {
     Manual {
         source: ManualSource,
-        prepared: Option<PreparedTorrent>,
+        prepared: Option<Arc<PreparedTorrent>>,
     },
     RuTracker {
         topic_id: u64,
         kind: SourceKind,
-        prepared: PreparedTorrent,
+        prepared: Arc<PreparedTorrent>,
     },
     /// Remote metainfo stays in memory. Never persist an authenticated enclosure
     /// or invent a magnet; reopening requires explicit discovery and selection.
     RemoteTorrent {
-        prepared: PreparedTorrent,
+        prepared: Arc<PreparedTorrent>,
         kind: SourceKind,
     },
     Saved {
@@ -82,9 +82,9 @@ enum Origin {
 impl Origin {
     fn prepared(&self) -> Option<&PreparedTorrent> {
         match self {
-            Self::Manual { prepared, .. } => prepared.as_ref(),
+            Self::Manual { prepared, .. } => prepared.as_deref(),
             Self::RuTracker { prepared, .. } | Self::RemoteTorrent { prepared, .. } => {
-                Some(prepared)
+                Some(prepared.as_ref())
             }
             Self::Saved { .. } | Self::Managed(_) => None,
         }
@@ -191,9 +191,10 @@ enum CatalogAnswer {
     Page(u64, Result<catalog::CatalogPage, String>),
     Genres(MediaKind, Result<Vec<catalog::Genre>, String>),
     Search(Result<Vec<Media>, String>),
-    Details(Option<u64>, Result<Box<Media>, String>),
-    LibraryDetails(Box<Media>),
+    Details(Option<u64>, Result<Box<MediaDetails>, String>),
+    LibraryDetails(Box<MediaDetails>),
     Sources(crate::resolver::ProviderResult),
+    DownloadSources(u64, discovery::DownloadSourceAnswer),
 }
 
 struct CatalogResult {
@@ -238,9 +239,11 @@ struct Worker {
     events: UnboundedSender<Event>,
     selection: Option<Selection>,
     media: Option<Media>,
+    media_airings: Option<(String, Vec<EpisodeAiring>)>,
     episode: Option<Episode>,
     episode_explicit: bool,
     discovery: discovery::Discovery,
+    download_sources: discovery::DownloadSourcePicker,
     popcorn_only: bool,
     source_preferences: super::SourcePreferences,
     tracker: tracker::Account,
@@ -349,9 +352,11 @@ pub(super) async fn run(
         events,
         selection: None,
         media: None,
+        media_airings: None,
         episode: None,
         episode_explicit: false,
         discovery: discovery::Discovery::default(),
+        download_sources: discovery::DownloadSourcePicker::default(),
         popcorn_only: false,
         source_preferences,
         tracker,
@@ -591,7 +596,21 @@ impl Worker {
                 self.catalog_answer(CatalogResult {
                     revision: self.catalog_revision,
                     cancel,
-                    answer: CatalogAnswer::Details(None, Ok(media)),
+                    answer: CatalogAnswer::Details(
+                        None,
+                        Ok(Box::new(MediaDetails {
+                            media: *media,
+                            episode_airings: None,
+                        })),
+                    ),
+                });
+            }
+            #[cfg(test)]
+            Command::OpenFixtureDownloadDetails(details) => {
+                self.catalog_answer(CatalogResult {
+                    revision: self.catalog_revision,
+                    cancel,
+                    answer: CatalogAnswer::Details(None, Ok(details)),
                 });
             }
             #[cfg(test)]
@@ -605,6 +624,25 @@ impl Worker {
             }
             Command::OpenMedia(id) => self.open_media(id, None, cancel),
             Command::OpenMediaDetails { id, request } => self.open_media(id, Some(request), cancel),
+            Command::FindDownloadSources {
+                request,
+                media_id,
+                selection,
+            } => {
+                self.find_download_sources(request, &media_id, selection, cancel);
+            }
+            Command::CancelDownloadSources { request } => {
+                self.download_sources.cancel_request(request);
+            }
+            Command::PrepareDownload { request, choices } => {
+                self.prepare_download_sources(request, choices, cancel);
+            }
+            Command::ConfirmDownload {
+                request,
+                confirmation,
+            } => {
+                self.confirm_download_sources(request, confirmation);
+            }
             Command::PrefetchMovieSources(id) => {
                 if !self.has_managed_movie(&id) {
                     self.prefetch_movie(&id, cancel);
@@ -1058,14 +1096,24 @@ impl Worker {
         self.reset_tracker_prompt();
         self.discovery.clear();
         self.media = None;
+        self.media_airings = None;
         self.episode = None;
         self.episode_explicit = false;
         self.selection = None;
         if let Some(media) = self.managed_media(&id) {
+            let episode_airings = self
+                .cached_details(&id)
+                .and_then(|details| details.episode_airings);
             self.catalog_answer(CatalogResult {
                 revision: self.catalog_revision,
                 cancel,
-                answer: CatalogAnswer::Details(request, Ok(Box::new(media))),
+                answer: CatalogAnswer::Details(
+                    request,
+                    Ok(Box::new(MediaDetails {
+                        media,
+                        episode_airings,
+                    })),
+                ),
             });
             return;
         }
@@ -1091,13 +1139,21 @@ impl Worker {
                 self.send(Event::CatalogPage { request, result })
             }
             CatalogAnswer::Genres(kind, result) => self.send(Event::CatalogGenres { kind, result }),
-            CatalogAnswer::LibraryDetails(media) => {
+            CatalogAnswer::LibraryDetails(details) => {
+                let MediaDetails {
+                    media,
+                    episode_airings,
+                } = *details;
                 if self.settings.catalog_enabled
                     && self
                         .media
                         .as_ref()
                         .is_some_and(|current| current.id == media.id)
                 {
+                    self.media_airings = episode_airings.map(|airings| (media.id.clone(), airings));
+                    if self.media.as_ref() == Some(&media) {
+                        return;
+                    }
                     let favorite = MediaId::new(&media.id)
                         .ok()
                         .and_then(|id| self.storage.library_entry(&id).ok().flatten())
@@ -1105,7 +1161,7 @@ impl Worker {
                     if let Some(record) = media_record(&media) {
                         self.save_catalog_snapshot(&record, &media.episodes);
                     }
-                    self.media = Some(*media);
+                    self.media = Some(media);
                     self.send(Event::MediaSelected {
                         media: self.media.clone().map(Box::new),
                         favorite,
@@ -1118,8 +1174,11 @@ impl Worker {
                 Err(message) => AsyncState::Error(message),
             })),
             CatalogAnswer::Details(request, result) => match result {
-                Ok(media) => {
-                    let media = *media;
+                Ok(details) => {
+                    let MediaDetails {
+                        media,
+                        episode_airings,
+                    } = *details;
                     if self.active.is_some() {
                         let message = "Остановите просмотр перед выбором другого произведения.";
                         if let Some(request) = request {
@@ -1140,6 +1199,7 @@ impl Worker {
                     let favorite = record
                         .and_then(|record| self.storage.library_entry(&record.id).ok().flatten())
                         .is_some_and(|entry| entry.favorite);
+                    self.media_airings = episode_airings.map(|airings| (media.id.clone(), airings));
                     self.media = Some(media.clone());
                     self.episode = None;
                     self.episode_explicit = false;
@@ -1183,6 +1243,9 @@ impl Worker {
                 }
             },
             CatalogAnswer::Sources(result) => self.provider_answer(result),
+            CatalogAnswer::DownloadSources(request, answer) => {
+                self.download_source_answer(request, answer, result.cancel);
+            }
         }
     }
 
@@ -1282,7 +1345,10 @@ impl Worker {
             "BitTorrent".into()
         };
         self.finish_selection(Selection {
-            origin: Origin::Manual { source, prepared },
+            origin: Origin::Manual {
+                source,
+                prepared: prepared.map(Arc::new),
+            },
             file_id,
             indexed_seeds,
             title,
@@ -2407,32 +2473,39 @@ impl Worker {
         } else {
             None
         };
-        self.media = current_media.or_else(|| cached.clone()).or_else(|| {
-            item.media.map(|record| Media {
-                id: record.id.as_str().to_owned(),
-                external: Default::default(),
-                title: record.title,
-                original_title: record.original_title,
-                year: record.year,
-                rating_tenths: None,
-                runtime_minutes: None,
-                genres: Vec::new(),
-                certification: None,
-                external_ratings: Vec::new(),
-                kind: if record.kind == kadr_storage::MediaKind::Series {
-                    MediaKind::Series
-                } else {
-                    MediaKind::Movie
-                },
-                description: record.description,
-                poster_url: super::dto::public_catalog_poster(record.poster_url),
-                backdrop_url: None,
-                attribution: record.attribution,
-                episodes,
-                license: None,
-                source_page: String::new(),
-            })
-        });
+        if current_media.is_none() {
+            self.media_airings = cached.as_ref().and_then(|details| {
+                Some((details.media.id.clone(), details.episode_airings.clone()?))
+            });
+        }
+        self.media = current_media
+            .or_else(|| cached.as_ref().map(|details| details.media.clone()))
+            .or_else(|| {
+                item.media.map(|record| Media {
+                    id: record.id.as_str().to_owned(),
+                    external: Default::default(),
+                    title: record.title,
+                    original_title: record.original_title,
+                    year: record.year,
+                    rating_tenths: None,
+                    runtime_minutes: None,
+                    genres: Vec::new(),
+                    certification: None,
+                    external_ratings: Vec::new(),
+                    kind: if record.kind == kadr_storage::MediaKind::Series {
+                        MediaKind::Series
+                    } else {
+                        MediaKind::Movie
+                    },
+                    description: record.description,
+                    poster_url: super::dto::public_catalog_poster(record.poster_url),
+                    backdrop_url: None,
+                    attribution: record.attribution,
+                    episodes,
+                    license: None,
+                    source_page: String::new(),
+                })
+            });
         self.episode = target.episode.map(snapshot_episode);
         self.episode_explicit = desktop && self.episode.is_some();
         self.send(Event::MediaSelected {
@@ -2460,7 +2533,10 @@ impl Worker {
             {
                 // Older local snapshots have no external IDs. Restore the IMDb
                 // identity before the controller offers alternative releases.
-                if let Ok(details) = client.refresh_details(&id, ratings, &cancel).await {
+                if let Ok(details) = client
+                    .refresh_details_with_airings(&id, ratings, &cancel)
+                    .await
+                {
                     if !cancel.is_cancelled() {
                         cache.store_details(&details).await;
                     }
@@ -2475,15 +2551,17 @@ impl Worker {
                 }
             } else {
                 self.catalog_jobs.spawn(async move {
-                    if let Ok(media) = client.refresh_details(&id, ratings, &cancel).await
+                    if let Ok(details) = client
+                        .refresh_details_with_airings(&id, ratings, &cancel)
+                        .await
                         && !cancel.is_cancelled()
-                        && cached.as_ref() != Some(&media)
+                        && cached.as_ref() != Some(&details)
                     {
-                        cache.store_details(&media).await;
+                        cache.store_details(&details).await;
                         let _ = output.send(CatalogResult {
                             revision,
                             cancel,
-                            answer: CatalogAnswer::LibraryDetails(Box::new(media)),
+                            answer: CatalogAnswer::LibraryDetails(Box::new(details)),
                         });
                     }
                 });

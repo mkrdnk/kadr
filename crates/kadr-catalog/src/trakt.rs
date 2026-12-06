@@ -409,13 +409,21 @@ pub(super) fn media(data: &Value, kind: MediaKind) -> Option<Media> {
     })
 }
 
+#[cfg(test)]
 pub(super) fn episodes(data: &Value) -> Result<Vec<Episode>, Error> {
+    episodes_with_airings(data).map(|(episodes, _)| episodes)
+}
+
+pub(super) fn episodes_with_airings(
+    data: &Value,
+) -> Result<(Vec<Episode>, Vec<EpisodeAiring>), Error> {
     let seasons = data.as_array().ok_or(Error::InvalidResponse)?;
     if seasons.len() > SEASON_LIMIT {
         return Err(Error::TooLarge);
     }
     let mut seen_seasons = BTreeSet::new();
     let mut episodes = Vec::new();
+    let mut airings = Vec::new();
     for row in seasons {
         let season = row["number"]
             .as_u64()
@@ -438,6 +446,18 @@ pub(super) fn episodes(data: &Value) -> Result<Vec<Episode>, Error> {
             if row["season"].as_u64() != Some(u64::from(season)) || !seen.insert(number) {
                 return Err(Error::InvalidResponse);
             }
+            if let Some(first_aired_at) = row["first_aired"]
+                .as_str()
+                .filter(|value| value.len() <= 40)
+                .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+                .map(|date| date.timestamp())
+            {
+                airings.push(EpisodeAiring {
+                    season,
+                    number,
+                    first_aired_at,
+                });
+            }
             episodes.push(Episode {
                 season,
                 number,
@@ -452,5 +472,6 @@ pub(super) fn episodes(data: &Value) -> Result<Vec<Episode>, Error> {
         }
     }
     episodes.sort_by_key(|episode| (episode.season, episode.number));
-    Ok(episodes)
+    airings.sort_by_key(|airing| (airing.season, airing.number));
+    Ok((episodes, airings))
 }

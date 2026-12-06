@@ -435,7 +435,7 @@ impl Worker {
                     origin: Origin::RuTracker {
                         topic_id: request.topic_id,
                         kind,
-                        prepared,
+                        prepared: Arc::new(prepared),
                     },
                     file_id,
                     indexed_seeds: request.indexed_seeds,
@@ -553,6 +553,7 @@ impl Worker {
     }
 
     pub(super) async fn forget_tracker(&mut self, cancel: CancellationToken) {
+        self.download_sources.cancel();
         self.reset_tracker_prompt();
         self.tracker_search.cancel();
         self.discovery.clear();

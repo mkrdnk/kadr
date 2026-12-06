@@ -169,7 +169,9 @@ impl Worker {
         if state.query != query {
             return None;
         }
-        let providers = self.registry(&query).available(&query);
+        let providers = self
+            .registry(&query, self.popcorn_only, None)
+            .available(&query);
         self.discovery.recommendation(preferences, |source| {
             providers.iter().any(|provider| {
                 provider.id() == source.provider

@@ -341,3 +341,76 @@ fn older_media_and_episode_snapshots_default_new_metadata_and_roundtrip() {
     let restored: Media = serde_json::from_slice(&serde_json::to_vec(&enriched).unwrap()).unwrap();
     assert_eq!(restored, enriched);
 }
+
+#[test]
+fn details_keep_valid_first_air_dates_and_read_older_cache_entries() {
+    let rows = json!([{"number":1,"episodes":[
+        {"season":1,"number":3,"title":"Unknown","first_aired":null},
+        {"season":1,"number":2,"title":"Invalid","first_aired":"2030-02-31T12:00:00Z"},
+        {"season":1,"number":1,"title":"Released","first_aired":"2026-03-20T14:00:00+02:00"}
+    ]}]);
+    let (episodes, episode_airings) = trakt::episodes_with_airings(&rows).unwrap();
+    assert_eq!(
+        episodes.iter().map(|ep| ep.number).collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    assert_eq!(
+        episode_airings,
+        vec![EpisodeAiring {
+            season: 1,
+            number: 1,
+            first_aired_at: 1_774_008_000,
+        }]
+    );
+    let media = trakt::media(&movie(1), MediaKind::Movie).unwrap();
+    let older: MediaDetails =
+        serde_json::from_value(serde_json::to_value(&media).unwrap()).unwrap();
+    assert_eq!(older.media, media);
+    assert!(older.episode_airings.is_none());
+    let details = MediaDetails {
+        media,
+        episode_airings: Some(episode_airings),
+    };
+    let encoded = serde_json::to_value(&details).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Media>(encoded.clone()).unwrap(),
+        details.media
+    );
+    assert_eq!(
+        serde_json::from_value::<MediaDetails>(encoded).unwrap(),
+        details
+    );
+}
+
+#[tokio::test]
+async fn fallback_episode_details_use_one_bounded_seasons_request() {
+    let fixture = fixture(vec![(
+        "/shows/2/seasons".into(),
+        (
+            200,
+            json!([{"number":1,"episodes":[
+                {"season":1,"number":1,"title":"Released","first_aired":"2026-03-20T12:00:00Z"}
+            ]}]),
+        ),
+    )])
+    .await;
+    let client = fixture_client(&fixture);
+    let cancel = CancellationToken::new();
+    let (episodes, airings) = client
+        .episode_details("trakt:show:2", &cancel)
+        .await
+        .unwrap();
+    assert_eq!(episodes.len(), 1);
+    assert_eq!(airings[0].number, episodes[0].number);
+    cancel.cancel();
+    assert_eq!(
+        client.episode_details("trakt:show:2", &cancel).await,
+        Err(Error::Cancelled)
+    );
+    let requests = fixture.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        request_url(&requests[0]).query(),
+        Some("extended=episodes,full")
+    );
+}

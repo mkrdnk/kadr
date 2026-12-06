@@ -17,8 +17,9 @@ mod tests;
 mod worker;
 
 pub use downloads::{
-    DownloadFailure, DownloadId, DownloadItem, DownloadRemoval, DownloadState, DownloadTarget,
-    DownloadTitle, Downloads,
+    DownloadFailure, DownloadId, DownloadItem, DownloadRemoval, DownloadSelection,
+    DownloadSourceIssue, DownloadSourceOptions, DownloadSourceReview, DownloadSourceTarget,
+    DownloadState, DownloadTarget, DownloadTitle, Downloads,
 };
 pub use dto::{
     CacheUsage, EngineDirectories, LibraryEpisode, LibraryItem, LibraryProgress, NetworkLimits,
@@ -237,6 +238,20 @@ pub enum Event {
     LibraryPreparationFinished(DiscoveryStamp),
     Transfer(Option<TransferStatus>),
     Downloads(Downloads),
+    DownloadSourceOptions {
+        request: u64,
+        stamp: DiscoveryStamp,
+        state: AsyncState<DownloadSourceOptions>,
+    },
+    DownloadSourceReview {
+        request: u64,
+        stamp: DiscoveryStamp,
+        state: AsyncState<DownloadSourceReview>,
+    },
+    DownloadEnqueueResult {
+        request: u64,
+        result: Result<Vec<DownloadId>, String>,
+    },
     DownloadClearPreview(Result<DownloadRemoval, String>),
     DownloadClearResult(Result<(), String>),
     DownloadAction(Result<(), String>),
@@ -265,6 +280,8 @@ pub enum Command {
     /// Supply a local Trakt card to command-boundary tests without API credentials.
     #[cfg(test)]
     OpenFixtureMovie(Box<kadr_core::catalog::Media>),
+    #[cfg(test)]
+    OpenFixtureDownloadDetails(Box<kadr_catalog::MediaDetails>),
     #[cfg(test)]
     EnqueueFixtureDownload {
         media: Box<Media>,
@@ -340,6 +357,23 @@ pub enum Command {
     Stop,
     OpenIn(PlayerPreference),
     SaveTo(PathBuf),
+    FindDownloadSources {
+        request: u64,
+        media_id: String,
+        selection: DownloadSelection,
+    },
+    CancelDownloadSources {
+        request: u64,
+    },
+    /// One common handle, or at most one handle per target.
+    PrepareDownload {
+        request: u64,
+        choices: Vec<usize>,
+    },
+    ConfirmDownload {
+        request: u64,
+        confirmation: u64,
+    },
     RefreshDownloads,
     PauseDownload(DownloadId),
     ResumeDownload(DownloadId),
@@ -404,12 +438,19 @@ pub struct Engine {
     catalog_pages: [CancellationToken; 2],
     genre_stop: CancellationToken,
     catalog_stop: CancellationToken,
+    download_source_request: Option<DownloadSourceRequest>,
     movie_prefetch_stop: CancellationToken,
     source_stop: CancellationToken,
     playback_stop: CancellationToken,
     next_episode_stop: CancellationToken,
     save_stop: CancellationToken,
     thread: Option<thread::JoinHandle<()>>,
+}
+
+struct DownloadSourceRequest {
+    request: u64,
+    discovery: CancellationToken,
+    preparation: CancellationToken,
 }
 
 impl Engine {
@@ -487,6 +528,7 @@ impl Engine {
                 genre_stop: shutdown.child_token(),
                 movie_prefetch_stop: catalog_stop.child_token(),
                 catalog_stop,
+                download_source_request: None,
                 source_stop: shutdown.child_token(),
                 playback_stop: shutdown.child_token(),
                 next_episode_stop: shutdown.child_token(),
@@ -505,7 +547,61 @@ impl Engine {
     pub fn dispatch(&mut self, command: Command) -> bool {
         // Cancellation bypasses the queue: a pending metadata/IPC operation
         // cannot prevent Stop, a newer search, or application shutdown.
+        if matches!(
+            &command,
+            Command::OpenMedia(_)
+                | Command::OpenMediaDetails { .. }
+                | Command::OpenLibrary(_)
+                | Command::OpenDesktopLibrary(_)
+                | Command::OpenNextEpisode(_)
+                | Command::PlayDownload { .. }
+                | Command::PrepareLibraryPlayback(_)
+                | Command::PlayNextEpisode(_)
+                | Command::ImportSource { attach: false, .. }
+                | Command::UnlinkMedia
+                | Command::Cancel
+        ) && let Some(previous) = self.download_source_request.take()
+        {
+            previous.discovery.cancel();
+        }
         let cancel = match &command {
+            Command::FindDownloadSources { request, .. } => {
+                if let Some(previous) = self.download_source_request.take() {
+                    previous.discovery.cancel();
+                }
+                let discovery = self.shutdown.child_token();
+                self.download_source_request = Some(DownloadSourceRequest {
+                    request: *request,
+                    preparation: discovery.child_token(),
+                    discovery: discovery.clone(),
+                });
+                discovery
+            }
+            Command::CancelDownloadSources { request } => {
+                if self
+                    .download_source_request
+                    .as_ref()
+                    .is_some_and(|current| current.request == *request)
+                    && let Some(current) = self.download_source_request.take()
+                {
+                    current.discovery.cancel();
+                }
+                self.shutdown.child_token()
+            }
+            Command::PrepareDownload { request, .. } => {
+                if let Some(current) = self
+                    .download_source_request
+                    .as_mut()
+                    .filter(|current| current.request == *request)
+                {
+                    current.preparation.cancel();
+                    current.preparation = current.discovery.child_token();
+                    current.preparation.clone()
+                } else {
+                    self.shutdown.child_token()
+                }
+            }
+            Command::ConfirmDownload { .. } => self.shutdown.child_token(),
             Command::PrefetchMovieSources(_) => {
                 if self.catalog_stop.is_cancelled() {
                     self.catalog_stop = self.shutdown.child_token();

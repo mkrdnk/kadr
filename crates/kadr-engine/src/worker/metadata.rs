@@ -106,9 +106,12 @@ impl Cache {
         let _ = tokio::task::spawn_blocking(move || cache.put(&key, &value)).await;
     }
 
-    pub(super) async fn store_details(&self, media: &Media) {
-        self.write(format!("trakt:details:{}", media.id), media.clone())
-            .await;
+    pub(super) async fn store_details(&self, details: &MediaDetails) {
+        self.write(
+            format!("trakt:details:{}", details.media.id),
+            details.clone(),
+        )
+        .await;
     }
 
     async fn refresh<T, F>(
@@ -227,9 +230,9 @@ impl Worker {
             let key = format!("trakt:details:{id}");
             let cached = if allow_cache {
                 cache
-                    .read::<Media>(key.clone())
+                    .read::<MediaDetails>(key.clone())
                     .await
-                    .filter(|media| media.id == id)
+                    .filter(|details| details.media.id == id)
             } else {
                 None
             };
@@ -250,9 +253,11 @@ impl Worker {
             };
             let ratings = cached
                 .as_ref()
-                .map(|media| media.external_ratings.clone())
+                .map(|details| details.media.external_ratings.clone())
                 .unwrap_or_default();
-            let result = catalog.refresh_details(&id, ratings, &token).await;
+            let result = catalog
+                .refresh_details_with_airings(&id, ratings, &token)
+                .await;
             if token.is_cancelled() {
                 return;
             }
@@ -278,10 +283,10 @@ impl Worker {
         });
     }
 
-    pub(super) fn cached_details(&self, id: &str) -> Option<Media> {
+    pub(super) fn cached_details(&self, id: &str) -> Option<MediaDetails> {
         self.metadata
-            .get::<Media>(&format!("trakt:details:{id}"))
-            .filter(|media| media.id == id)
+            .get::<MediaDetails>(&format!("trakt:details:{id}"))
+            .filter(|details| details.media.id == id)
     }
 }
 

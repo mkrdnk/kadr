@@ -580,3 +580,446 @@ fn a_replaced_local_torrent_cannot_change_a_queued_target() {
     assert!(!unchanged.location.work_dir.join("torrent").exists());
     app.finish();
 }
+
+fn open_picker_card(app: &mut App, media: &Media, release_dates: &[(u16, i64)]) {
+    app.command(Command::OpenFixtureDownloadDetails(Box::new(
+        kadr_catalog::MediaDetails {
+            media: media.clone(),
+            episode_airings: Some(
+                release_dates
+                    .iter()
+                    .map(|(number, first_aired_at)| kadr_catalog::EpisodeAiring {
+                        season: 1,
+                        number: *number,
+                        first_aired_at: *first_aired_at,
+                    })
+                    .collect(),
+            ),
+        },
+    )));
+    app.wait("opened Trakt card", |event| {
+        matches!(event,
+        Event::MediaSelected { media: Some(opened), .. } if opened.id == media.id)
+    });
+}
+
+fn picker_options(
+    app: &mut App,
+    request: u64,
+    media: &Media,
+    selection: DownloadSelection,
+) -> (DiscoveryStamp, DownloadSourceOptions) {
+    app.command(Command::FindDownloadSources {
+        request,
+        media_id: media.id.clone(),
+        selection,
+    });
+    let Event::DownloadSourceOptions { stamp, state, .. } = app.wait("download source choices", |event| {
+        matches!(event, Event::DownloadSourceOptions { request: id, state: AsyncState::Ready(_) | AsyncState::Error(_), .. } if *id == request)
+    }) else { unreachable!() };
+    match state {
+        AsyncState::Ready(options) => (stamp, options),
+        AsyncState::Error(message) => panic!("{message}"),
+        AsyncState::Loading => unreachable!(),
+    }
+}
+
+fn picker_review(
+    app: &mut App,
+    request: u64,
+    choices: Vec<usize>,
+) -> (DiscoveryStamp, AsyncState<DownloadSourceReview>) {
+    app.command(Command::PrepareDownload { request, choices });
+    let Event::DownloadSourceReview { stamp, state, .. } = app.wait("reviewed download targets", |event| {
+        matches!(event, Event::DownloadSourceReview { request: id, state: AsyncState::Ready(_) | AsyncState::Error(_), .. } if *id == request)
+    }) else { unreachable!() };
+    (stamp, state)
+}
+
+fn picker_confirm(app: &mut App, request: u64, confirmation: u64) -> Vec<DownloadId> {
+    app.command(Command::ConfirmDownload {
+        request,
+        confirmation,
+    });
+    match app.wait("confirmed download enqueue", |event| {
+        matches!(event,
+        Event::DownloadEnqueueResult { request: id, .. } if *id == request)
+    }) {
+        Event::DownloadEnqueueResult { result, .. } => result.unwrap(),
+        _ => unreachable!(),
+    }
+}
+
+fn bind_picker_source(
+    storage: &mut Storage,
+    media: &Media,
+    number: Option<u16>,
+    source: &StoredSource,
+) {
+    let source_id = source.source_id().unwrap();
+    let target = target(media, number.map(|number| (1, number)));
+    storage.save_source(&source_id, source).unwrap();
+    storage.link_source(&target, &source_id).unwrap();
+}
+
+fn picker_torrent_app(paths: &AppPaths) -> App {
+    let mut storage = Storage::open_default(paths).unwrap();
+    let mut settings = storage.load_settings().unwrap();
+    settings.network.torrents_enabled = true;
+    settings.catalog_enabled = false;
+    storage.save_settings(&settings).unwrap();
+    let (backend, events) = Engine::start_with_network(
+        Some(paths.clone()),
+        true,
+        Some(kadr_torrent::engine::EngineOptions {
+            discovery_enabled: false,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let mut app = App { backend, events };
+    app.ready();
+    app
+}
+
+fn write_picker_torrent(root: &Path, name: &str, files: &[&str]) -> StoredSource {
+    let path = root.join(name);
+    let payloads = files
+        .iter()
+        .enumerate()
+        .map(|(index, filename)| (*filename, vec![u8::try_from(index).unwrap(); 16 * 1024]))
+        .collect::<Vec<_>>();
+    fs::write(&path, metainfo(&payloads, false)).unwrap();
+    StoredSource::TorrentFile {
+        path,
+        file_id: None,
+    }
+}
+
+#[test]
+fn source_picker_film_confirms_exact_http_without_opening_playback() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = paths(root.path());
+    let playback = HttpOrigin::new(vec![2; 2 * MIB], HttpBehavior::Stable);
+    let download = HttpOrigin::new(vec![9; 8192], HttpBehavior::Stable);
+    let movie = media(210, MediaKind::Movie);
+    let mut app = App::start(&paths);
+    app.ready();
+    open_picker_card(&mut app, &movie, &[]);
+    app.command(Command::ImportSource {
+        source: ManualSource::parse_link(&format!("http://{}/playing.mp4", playback.address))
+            .unwrap(),
+        attach: true,
+    });
+    app.selected();
+    // The current explicit binding takes precedence over a stale database
+    // attachment. The picker leaves the existing playback selection alone.
+    let mut storage = Storage::open_default(&paths).unwrap();
+    bind_picker_source(
+        &mut storage,
+        &movie,
+        None,
+        &StoredSource::Link(format!("http://{}/other.mp4", download.address)),
+    );
+    let (options_stamp, options) = picker_options(&mut app, 1, &movie, DownloadSelection::Film);
+    assert!(options.common.is_empty());
+    assert_eq!(options.targets.len(), 1);
+    assert_eq!(options.targets[0].episode, None);
+    assert!(options_stamp.is_current());
+    let (_, review) = picker_review(&mut app, 1, vec![options.targets[0].sources[0].index]);
+    let AsyncState::Ready(review) = review else {
+        panic!("film review missing")
+    };
+    assert_eq!(review.ready, vec![None]);
+    assert!(review.replacements.is_empty());
+    assert!(storage.download_jobs().unwrap().is_empty());
+    assert_eq!(playback.heads.load(Ordering::Relaxed), 0);
+    assert_eq!(picker_confirm(&mut app, 1, review.confirmation).len(), 1);
+    let ready = item(&mut app, &movie, |item| item.state == DownloadState::Ready);
+    assert_eq!(ready.total_bytes, Some(2 * MIB as u64));
+    let copied = copy(&storage, &movie, None);
+    assert_eq!(fs::read(copied.path).unwrap(), vec![2; 2 * MIB]);
+    assert!(playback.heads.load(Ordering::Relaxed) > 0);
+    assert_eq!(download.heads.load(Ordering::Relaxed), 0);
+    app.finish();
+}
+
+#[test]
+fn source_picker_commits_exact_common_season_files_and_skips_pending_targets() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = paths(root.path());
+    let series = media(211, MediaKind::Series);
+    let torrent = write_picker_torrent(
+        root.path(),
+        "pack.torrent",
+        &["Show.S01E02.mkv", "Extras.txt", "Show.S01E01.mp4"],
+    );
+    let mut app = picker_torrent_app(&paths);
+    open_picker_card(&mut app, &series, &[(1, 0), (2, 0)]);
+    let mut storage = Storage::open_default(&paths).unwrap();
+    bind_picker_source(&mut storage, &series, Some(1), &torrent);
+    bind_picker_source(&mut storage, &series, Some(2), &torrent);
+
+    let (_, options) = picker_options(
+        &mut app,
+        1,
+        &series,
+        DownloadSelection::Season { season: 1 },
+    );
+    assert_eq!(options.targets.len(), 2);
+    assert_eq!(options.common.len(), 1);
+    let (_, review) = picker_review(&mut app, 1, vec![options.common[0].index]);
+    let AsyncState::Ready(review) = review else {
+        panic!("season review missing")
+    };
+    assert_eq!(
+        review.ready,
+        vec![
+            Some(LibraryEpisode {
+                season: 1,
+                number: 1
+            }),
+            Some(LibraryEpisode {
+                season: 1,
+                number: 2
+            }),
+        ]
+    );
+    let ids = picker_confirm(&mut app, 1, review.confirmation);
+    assert_eq!(ids.len(), 2);
+    let jobs = storage.download_jobs().unwrap();
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[0].target.episode.unwrap().episode, 1);
+    assert_eq!(jobs[0].source.file_id(), Some(2));
+    assert_eq!(jobs[1].target.episode.unwrap().episode, 2);
+    assert_eq!(jobs[1].source.file_id(), Some(0));
+
+    let (_, options) = picker_options(
+        &mut app,
+        2,
+        &series,
+        DownloadSelection::Season { season: 1 },
+    );
+    assert!(options.targets.is_empty());
+    assert_eq!(options.issues.len(), 2);
+    assert!(
+        options
+            .issues
+            .iter()
+            .all(|issue| issue.message.contains("в очереди"))
+    );
+    app.finish();
+}
+
+#[test]
+fn source_picker_reports_ambiguous_and_unreleased_episodes_before_partial_confirmation() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = paths(root.path());
+    let mut series = media(212, MediaKind::Series);
+    for number in [3, 4] {
+        let mut episode = series.episodes[0].clone();
+        episode.number = number;
+        series.episodes.push(episode);
+    }
+    let ambiguous_pack = write_picker_torrent(
+        root.path(),
+        "pack.torrent",
+        &[
+            "Show.S01E01.mkv",
+            "Show.S01E02.mkv",
+            "Alt.S01E02.mp4",
+            "Show.S01E02-E03.mkv",
+        ],
+    );
+    let mut app = picker_torrent_app(&paths);
+    open_picker_card(&mut app, &series, &[(1, 0), (2, 0), (3, i64::MAX)]);
+    let mut storage = Storage::open_default(&paths).unwrap();
+    bind_picker_source(&mut storage, &series, Some(1), &ambiguous_pack);
+    bind_picker_source(&mut storage, &series, Some(2), &ambiguous_pack);
+    let (_, options) = picker_options(
+        &mut app,
+        1,
+        &series,
+        DownloadSelection::Season { season: 1 },
+    );
+    assert_eq!(options.targets.len(), 2);
+    assert!(options.common.is_empty());
+    assert!(
+        options
+            .issues
+            .iter()
+            .any(|issue| issue.episode.unwrap().number == 3
+                && issue.message.contains("ещё не вышел"))
+    );
+    assert!(options.issues.iter().any(
+        |issue| issue.episode.unwrap().number == 4 && issue.message.contains("не указал дату")
+    ));
+
+    let choices = options
+        .targets
+        .iter()
+        .map(|target| target.sources[0].index)
+        .collect();
+    let (_, review) = picker_review(&mut app, 1, choices);
+    let AsyncState::Ready(review) = review else {
+        panic!("partial review missing")
+    };
+    assert_eq!(
+        review.ready,
+        vec![Some(LibraryEpisode {
+            season: 1,
+            number: 1
+        })]
+    );
+    assert!(
+        review
+            .issues
+            .iter()
+            .any(|issue| issue.episode.unwrap().number == 2
+                && issue.message.contains("единственного"))
+    );
+    assert_eq!(picker_confirm(&mut app, 1, review.confirmation).len(), 1);
+    assert_eq!(
+        storage.download_jobs().unwrap()[0].source,
+        torrent_with_id(ambiguous_pack, 0)
+    );
+    app.finish();
+}
+
+fn torrent_with_id(source: StoredSource, file_id: usize) -> StoredSource {
+    let StoredSource::TorrentFile { path, .. } = source else {
+        unreachable!()
+    };
+    StoredSource::TorrentFile {
+        path,
+        file_id: Some(file_id),
+    }
+}
+
+#[test]
+fn source_picker_independent_choices_ignore_superseded_handles_and_confirmations() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = paths(root.path());
+    let series = media(213, MediaKind::Series);
+    let first = write_picker_torrent(root.path(), "first.torrent", &["Show.S01E01.mkv"]);
+    let second = write_picker_torrent(root.path(), "second.torrent", &["Show.S01E02.mp4"]);
+    let mut app = picker_torrent_app(&paths);
+    open_picker_card(&mut app, &series, &[(1, 0), (2, 0)]);
+    let mut storage = Storage::open_default(&paths).unwrap();
+    bind_picker_source(&mut storage, &series, Some(1), &first);
+    bind_picker_source(&mut storage, &series, Some(2), &second);
+    let selection = DownloadSelection::Episodes(vec![
+        LibraryEpisode {
+            season: 1,
+            number: 2,
+        },
+        LibraryEpisode {
+            season: 1,
+            number: 1,
+        },
+        LibraryEpisode {
+            season: 1,
+            number: 2,
+        },
+    ]);
+    let (old_options, options) = picker_options(&mut app, 1, &series, selection.clone());
+    let old_handle = options.targets[0].sources[0].index;
+    let (old_review, review) = picker_review(&mut app, 1, vec![old_handle]);
+    let AsyncState::Ready(old) = review else {
+        panic!("old review missing")
+    };
+
+    let (current_options, options) = picker_options(&mut app, 2, &series, selection);
+    assert!(!old_options.is_current());
+    assert!(!old_review.is_current());
+    assert!(current_options.is_current());
+    assert_eq!(options.targets.len(), 2);
+    assert!(options.common.is_empty());
+    assert!(matches!(
+        picker_review(&mut app, 2, vec![old_handle]).1,
+        AsyncState::Error(_)
+    ));
+    app.command(Command::CancelDownloadSources { request: 1 });
+    assert!(current_options.is_current());
+
+    let choices = options
+        .targets
+        .iter()
+        .map(|target| target.sources[0].index)
+        .collect();
+    let (_, review) = picker_review(&mut app, 2, choices);
+    let AsyncState::Ready(review) = review else {
+        panic!("new review missing")
+    };
+    assert_ne!(review.confirmation, old.confirmation);
+    app.command(Command::ConfirmDownload {
+        request: 1,
+        confirmation: old.confirmation,
+    });
+    app.command(Command::ConfirmDownload {
+        request: 2,
+        confirmation: old.confirmation,
+    });
+    let ids = picker_confirm(&mut app, 2, review.confirmation);
+    let jobs = storage.download_jobs().unwrap();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(jobs[0].source, torrent_with_id(second, 0));
+    assert_eq!(jobs[1].source, torrent_with_id(first, 0));
+    app.finish();
+}
+
+#[test]
+fn source_picker_requires_fresh_confirmation_if_a_copy_appears_during_review() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = paths(root.path());
+    let original = HttpOrigin::new(vec![2; 8192], HttpBehavior::Stable);
+    let replacement = HttpOrigin::new(vec![8; 8192], HttpBehavior::StallHead);
+    let movie = media(214, MediaKind::Movie);
+    let mut app = App::start(&paths);
+    app.ready();
+    open_picker_card(&mut app, &movie, &[]);
+    let mut storage = Storage::open_default(&paths).unwrap();
+    bind_picker_source(
+        &mut storage,
+        &movie,
+        None,
+        &StoredSource::Link(format!("http://{}/replacement.mp4", replacement.address)),
+    );
+    let (_, options) = picker_options(&mut app, 1, &movie, DownloadSelection::Film);
+    let (_, review) = picker_review(&mut app, 1, vec![options.targets[0].sources[0].index]);
+    let AsyncState::Ready(review) = review else {
+        panic!("initial review missing")
+    };
+    assert!(review.replacements.is_empty());
+
+    enqueue(&mut app, &movie, &original, None);
+    item(&mut app, &movie, |item| item.state == DownloadState::Ready);
+    let original_copy = copy(&storage, &movie, None);
+    app.command(Command::ConfirmDownload {
+        request: 1,
+        confirmation: review.confirmation,
+    });
+    let Event::DownloadSourceReview {
+        state: AsyncState::Ready(revised),
+        ..
+    } = app.wait("updated replacement confirmation", |event| {
+        matches!(
+            event,
+            Event::DownloadSourceReview {
+                request: 1,
+                state: AsyncState::Ready(_),
+                ..
+            }
+        )
+    })
+    else {
+        unreachable!()
+    };
+    assert_ne!(revised.confirmation, review.confirmation);
+    assert_eq!(revised.replacements, vec![None]);
+    assert!(storage.download_jobs().unwrap().is_empty());
+    assert_eq!(picker_confirm(&mut app, 1, revised.confirmation).len(), 1);
+    assert_eq!(copy(&storage, &movie, None).id, original_copy.id);
+    assert_eq!(fs::read(original_copy.path).unwrap(), vec![2; 8192]);
+    app.finish();
+}

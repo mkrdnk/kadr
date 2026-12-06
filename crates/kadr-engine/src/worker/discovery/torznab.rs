@@ -187,7 +187,7 @@ impl Worker {
             Ok(prepared) => {
                 self.finish_selection(Selection {
                     origin: Origin::RemoteTorrent {
-                        prepared,
+                        prepared: Arc::new(prepared),
                         kind: SourceKind::TorrentFile,
                     },
                     file_id: None,
