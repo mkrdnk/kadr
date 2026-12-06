@@ -7,6 +7,7 @@
 //!
 //! [`Engine::cancel`] is non-blocking. Call [`Engine::join`] outside the UI event
 //! loop to wait for player teardown, pending saves and storage cleanup.
+mod downloads;
 mod dto;
 mod playback;
 mod resolver;
@@ -15,6 +16,10 @@ mod settings;
 mod tests;
 mod worker;
 
+pub use downloads::{
+    DownloadFailure, DownloadId, DownloadItem, DownloadRemoval, DownloadState, DownloadTarget,
+    DownloadTitle, Downloads,
+};
 pub use dto::{
     CacheUsage, EngineDirectories, LibraryEpisode, LibraryItem, LibraryProgress, NetworkLimits,
     PlaybackPreferences, PlayerPreference, RateLimit, ResumeItem, Settings, SourceCandidate,
@@ -89,6 +94,8 @@ pub struct FileChoice {
 }
 
 pub struct TransferStatus {
+    pub media_id: String,
+    pub episode: Option<LibraryEpisode>,
     pub stage: String,
     /// False when playback has exited but an explicit save still needs the stream.
     pub viewing: bool,
@@ -98,6 +105,13 @@ pub struct TransferStatus {
     pub total: Option<u64>,
     pub buffered: Option<u64>,
     pub saving: String,
+    pub export: Option<ExportProgress>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExportProgress {
+    pub written_bytes: u64,
+    pub total_bytes: Option<u64>,
 }
 
 pub struct TorrentTransferStatus {
@@ -222,6 +236,11 @@ pub enum Event {
     },
     LibraryPreparationFinished(DiscoveryStamp),
     Transfer(Option<TransferStatus>),
+    Downloads(Downloads),
+    DownloadClearPreview(Result<DownloadRemoval, String>),
+    DownloadAction(Result<(), String>),
+    /// Titles whose last managed job or copy has been removed.
+    DownloadMediaRemoved(Vec<String>),
     CacheUsage(CacheUsage),
 }
 
@@ -245,9 +264,18 @@ pub enum Command {
     /// Supply a local Trakt card to command-boundary tests without API credentials.
     #[cfg(test)]
     OpenFixtureMovie(Box<kadr_core::catalog::Media>),
+    #[cfg(test)]
+    EnqueueFixtureDownload {
+        media: Box<Media>,
+        source: ManualSource,
+        episode: Option<(u16, u16)>,
+    },
     OpenMedia(String),
     /// Fetch details for a desktop navigation request.
-    OpenMediaDetails { id: String, request: u64 },
+    OpenMediaDetails {
+        id: String,
+        request: u64,
+    },
     /// Warm only RuTracker on an explicitly opened movie. Never starts playback.
     PrefetchMovieSources(String),
     CancelMoviePrefetch,
@@ -311,6 +339,18 @@ pub enum Command {
     Stop,
     OpenIn(PlayerPreference),
     SaveTo(PathBuf),
+    RefreshDownloads,
+    PauseDownload(DownloadId),
+    ResumeDownload(DownloadId),
+    RetryDownload(DownloadId),
+    CancelDownload(DownloadId),
+    PlayDownload {
+        id: DownloadId,
+        resume: bool,
+    },
+    RemoveDownloads(DownloadTarget),
+    PreviewClearDownloads,
+    ClearDownloads(DownloadRemoval),
     SetFavorite {
         media_id: String,
         favorite: Option<bool>,
@@ -549,8 +589,12 @@ impl Engine {
             | Command::WatchRecommendedWithOverrides { .. }
             | Command::WatchSource { .. }
             | Command::WatchSourceWithOverrides { .. }
+            | Command::PlayDownload { .. }
             | Command::PrepareLibraryPlayback(_) => {
-                if matches!(&command, Command::PrepareLibraryPlayback(_)) {
+                if matches!(
+                    &command,
+                    Command::PrepareLibraryPlayback(_) | Command::PlayDownload { .. }
+                ) {
                     self.catalog_stop.cancel();
                     self.source_stop.cancel();
                 }

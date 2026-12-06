@@ -172,6 +172,15 @@ impl Stream {
         Self::serve(Arc::new(source), None, None, cancel, mime).await
     }
 
+    pub async fn local_file(
+        source: LocalFile,
+        path: PathBuf,
+        cancel: CancellationToken,
+    ) -> io::Result<Self> {
+        let mime = mime_for_name(&path.to_string_lossy());
+        Self::serve(Arc::new(source), None, None, cancel, mime).await
+    }
+
     pub async fn torrent(
         prepared: &PreparedTorrent,
         file_id: usize,

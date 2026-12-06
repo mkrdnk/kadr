@@ -94,7 +94,9 @@ pub(super) fn open_cache(
     settings: &UserSettings,
 ) -> Result<CacheManager, kadr_cache::Error> {
     let root = cache_root(paths, settings.cache_directory.as_deref());
-    if root.parent().is_some_and(managed_cache_ancestor) {
+    if root.parent().is_some_and(managed_cache_ancestor)
+        || downloads::inside_download_namespace(&root)
+    {
         return Err(kadr_cache::Error::UnsafePath);
     }
     CacheManager::open_with_policy(root, cache_policy(settings.cache_limit))
@@ -318,6 +320,12 @@ impl Worker {
         next.validate()
             .and_then(|()| validate_network(&next))
             .map_err(|error| settings_error(&error))?;
+        let network_changed = next.network != self.settings.network;
+        let download_directory_changed =
+            next.downloads_directory != self.settings.downloads_directory;
+        if download_directory_changed && let Some(directory) = next.downloads_directory.as_deref() {
+            self.check_download_directory_setting(directory)?;
+        }
         let catalog_changed = next.catalog_enabled != self.settings.catalog_enabled;
         let proxy_changed = next.catalog_proxy != self.settings.catalog_proxy;
         let catalog = if catalog_changed || proxy_changed {
@@ -327,6 +335,14 @@ impl Worker {
         };
         let cache_changed = next.cache_limit != self.settings.cache_limit
             || next.cache_directory != self.settings.cache_directory;
+        if next.cache_directory != self.settings.cache_directory {
+            let cache = cache_root(&self.paths, next.cache_directory.as_deref());
+            let default = self.paths.downloads_dir();
+            self.check_cache_download_overlap(
+                &cache,
+                next.downloads_directory.as_deref().unwrap_or(&default),
+            )?;
+        }
         let cache_update = if cache_changed || (patches.is_none() && self.cache.is_none()) {
             let same_target = cache_root(&self.paths, next.cache_directory.as_deref())
                 == cache_root(&self.paths, self.settings.cache_directory.as_deref());
@@ -402,6 +418,10 @@ impl Worker {
             self.reset_tracker_prompt();
             self.discovery.clear();
             self.publish_source_offers();
+        }
+        self.download_network_changed(network_changed, tracker_disabled || proxy_changed);
+        if download_directory_changed || network_changed || catalog_changed || proxy_changed {
+            self.publish_downloads();
         }
         if catalog_changed && !self.settings.catalog_enabled || proxy_changed {
             let message = if self.settings.catalog_enabled {

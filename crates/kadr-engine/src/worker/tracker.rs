@@ -112,11 +112,26 @@ impl Account {
         options: kadr_torrent::engine::EngineOptions,
         cancel: &CancellationToken,
     ) -> Result<(SourceKind, PreparedTorrent), PrepareError> {
+        self.prepare_saved_source(request, options, None, cancel)
+            .await
+    }
+
+    pub(super) async fn prepare_saved_source(
+        &self,
+        request: &SelectionRequest,
+        options: kadr_torrent::engine::EngineOptions,
+        vault: Option<&Vault>,
+        cancel: &CancellationToken,
+    ) -> Result<(SourceKind, PreparedTorrent), PrepareError> {
         let source = load_selection_source(
             request,
-            false,
+            vault.is_some(),
             || self.lookup_magnet(request.topic_id, cancel),
-            || async { Err(PrepareError::Login(LOGIN_REQUIRED)) },
+            || async {
+                let vault = vault.ok_or(PrepareError::Login(LOGIN_REQUIRED))?;
+                self.client(cancel).await?.logout();
+                self.sign_in_saved(vault, LOGIN_REQUIRED, cancel).await
+            },
             || async {
                 self.client(cancel)
                     .await?
