@@ -25,7 +25,7 @@ impl SettingsSection {
             Self::Catalog => "Каталог и источники",
             Self::Network => "Сеть",
             Self::Cache => "Кэш и данные",
-            Self::About => "О приложении",
+            Self::About => "Приложение",
         }
     }
 
@@ -38,6 +38,14 @@ impl SettingsSection {
             Self::About => "about",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,6 +66,7 @@ pub enum SettingsCacheLimit {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct SettingsValues {
+    pub theme: ThemePreference,
     pub player: SettingsPlayer,
     pub quality: Option<String>,
     pub audio: Option<String>,
@@ -75,6 +84,7 @@ pub struct SettingsValues {
 impl Default for SettingsValues {
     fn default() -> Self {
         Self {
+            theme: ThemePreference::System,
             player: SettingsPlayer::Auto,
             quality: None,
             audio: None,
@@ -132,6 +142,7 @@ impl Default for SettingsModel {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsField {
+    Theme,
     Player,
     Quality,
     Audio,
@@ -150,6 +161,7 @@ pub enum SettingsField {
 impl SettingsField {
     pub const fn section(self) -> SettingsSection {
         match self {
+            Self::Theme => SettingsSection::About,
             Self::Player
             | Self::Quality
             | Self::Audio
@@ -168,6 +180,7 @@ impl SettingsField {
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum SettingsChange {
+    Theme(ThemePreference),
     Player(SettingsPlayer),
     Quality(Option<String>),
     Audio(Option<String>),
@@ -185,6 +198,7 @@ pub enum SettingsChange {
 impl SettingsChange {
     pub const fn field(&self) -> SettingsField {
         match self {
+            Self::Theme(_) => SettingsField::Theme,
             Self::Player(_) => SettingsField::Player,
             Self::Quality(_) => SettingsField::Quality,
             Self::Audio(_) => SettingsField::Audio,
@@ -202,6 +216,7 @@ impl SettingsChange {
 
     pub(super) fn matches(&self, values: &SettingsValues) -> bool {
         match self {
+            Self::Theme(value) => *value == values.theme,
             Self::Player(value) => *value == values.player,
             Self::Quality(value) => *value == values.quality,
             Self::Audio(value) => *value == values.audio,

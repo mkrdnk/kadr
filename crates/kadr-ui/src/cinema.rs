@@ -6,18 +6,19 @@ use gpui::{
 };
 
 use super::{
-    ACCENT, BACKGROUND, Command, KadrView, MUTED, MediaCard, MediaKind, PANEL, ResumeAction,
-    ResumeRow, Section, SectionState, SettingsSection, TEXT, UiEvent, body, cards::poster_title,
-    icon, section_heading, tonal_panel,
+    Command, KadrView, MediaCard, MediaKind, Palette, ResumeAction, ResumeRow, Section,
+    SectionState, SettingsSection, UiEvent, body, cards::poster_title, icon, section_heading,
+    tonal_panel,
 };
 
 pub(super) const RESUME_CARD_WIDTH: f32 = 144.;
 
 impl KadrView {
     pub(super) fn home(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let layout = Layout::new(width);
         let resume = &self.model.resume;
-        let mut home = page(layout);
+        let mut home = page(palette, layout);
         if self.modal_from.is_none()
             && let Some(inputs) = &self.inputs
         {
@@ -65,6 +66,7 @@ impl KadrView {
         poster: Option<&str>,
         height: f32,
     ) -> Div {
+        let palette = self.palette;
         div()
             .absolute()
             .top_0()
@@ -72,7 +74,7 @@ impl KadrView {
             .w_full()
             .h(px(height))
             .overflow_hidden()
-            .bg(rgb(PANEL))
+            .bg(rgb(palette.panel))
             .when_some(
                 backdrop_image_url(backdrop, poster, self.cinema_images_enabled()),
                 |backdrop, url| {
@@ -80,23 +82,24 @@ impl KadrView {
                         img(url)
                             .size_full()
                             .object_fit(ObjectFit::Cover)
-                            .opacity(0.5),
+                            .opacity(if palette.is_dark { 0.36 } else { 0.24 }),
                     )
                 },
             )
             .child(div().absolute().inset_0().bg(linear_gradient(
                 90.,
-                linear_color_stop(rgba(0x101012f5), 0.),
-                linear_color_stop(rgba(0x10101240), 1.),
+                linear_color_stop(rgba((palette.background << 8) | 0xf5), 0.),
+                linear_color_stop(rgba((palette.background << 8) | 0x40), 1.),
             )))
             .child(div().absolute().inset_0().bg(linear_gradient(
                 180.,
-                linear_color_stop(rgba(0x14141600), 0.),
-                linear_color_stop(rgb(BACKGROUND), 1.),
+                linear_color_stop(rgba(palette.background << 8), 0.),
+                linear_color_stop(rgb(palette.background), 1.),
             )))
     }
 
     fn cinema_hero(&self, width: f32, row: &ResumeRow, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let poster = row.poster_url.as_deref();
         let event = row.open_event();
         let enabled = self.model.can_open_resume();
@@ -115,7 +118,7 @@ impl KadrView {
                         .right(px(28.))
                         .top(px(44.))
                         .opacity(0.08)
-                        .child(icon("film", 160., TEXT)),
+                        .child(icon("film", 160., palette.text)),
                 )
             })
             .child(
@@ -125,7 +128,7 @@ impl KadrView {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(kicker("ПРОДОЛЖИТЬ ПРОСМОТР"))
+                    .child(kicker(palette, "ПРОДОЛЖИТЬ ПРОСМОТР"))
                     .child(
                         div()
                             .max_w(px(650.))
@@ -159,7 +162,7 @@ impl KadrView {
                                         .flex()
                                         .justify_between()
                                         .text_size(px(10.))
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(palette.muted))
                                         .child(format!("Просмотрено {}", time_label(position)))
                                         .child(format!(
                                             "Осталось {}",
@@ -171,15 +174,20 @@ impl KadrView {
                                         .mt_2()
                                         .h(px(3.))
                                         .rounded_full()
-                                        .bg(rgba(0xffffff29))
-                                        .child(div().h_full().rounded_full().bg(rgb(ACCENT)).w(
-                                            px(progress_width * position as f32 / duration as f32),
-                                        )),
+                                        .bg(rgb(palette.control_border))
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .rounded_full()
+                                                .bg(rgb(palette.accent))
+                                                .w(px(progress_width * position as f32
+                                                    / duration as f32)),
+                                        ),
                                 ),
                         )
                     })
                     .when_some(unknown_duration(row), |hero, position| {
-                        hero.child(body(format!("Позиция {}", time_label(position))))
+                        hero.child(body(palette, format!("Позиция {}", time_label(position))))
                     }),
             )
     }
@@ -252,6 +260,7 @@ impl KadrView {
     }
 
     pub(super) fn resume_card(&self, row: &ResumeRow, width: f32, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let poster_width = (width - 2.).max(1.);
         let event = row.open_event();
         let enabled = self.model.can_open_resume();
@@ -289,14 +298,14 @@ impl KadrView {
                     card.child(
                         div()
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(palette.muted))
                             .child(episode_label(episode)),
                     )
                 })
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(palette.muted))
                         .child(resume_caption(row)),
                 ),
             )
@@ -319,6 +328,7 @@ impl KadrView {
     }
 
     pub(super) fn resume_undo(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let palette = self.palette;
         let (media_id, title) = self.model.resume_undo.as_ref()?;
         Some(
             div()
@@ -327,7 +337,7 @@ impl KadrView {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(body(format!("Скрыто: {title}")))
+                .child(body(palette, format!("Скрыто: {title}")))
                 .child(
                     self.button(
                         "resume-undo",
@@ -355,6 +365,7 @@ impl KadrView {
         layout: Layout,
         cx: &mut Context<Self>,
     ) -> Div {
+        let palette = self.palette;
         div()
             .mt(px(27.))
             .child(
@@ -409,7 +420,7 @@ impl KadrView {
                     div()
                         .py_4()
                         .text_size(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(palette.muted))
                         .child("Здесь появятся названия из каталога."),
                 )
             })
@@ -423,6 +434,7 @@ impl KadrView {
         show_kind: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let palette = self.palette;
         let event = UiEvent::OpenMedia(media.id.clone());
         let enabled = self.accepts(&event);
         self.poster_action(("cinema-card", index), Command::Emit(event), enabled, cx)
@@ -433,7 +445,7 @@ impl KadrView {
                     div()
                         .mt_1()
                         .text_size(px(10.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(palette.muted))
                         .child(metadata),
                 )
             })
@@ -444,12 +456,13 @@ impl KadrView {
     }
 
     fn cinema_browse_state(&self, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let loading = matches!(self.model.browse_state, SectionState::Loading(_));
-        tonal_panel()
+        tonal_panel(palette)
             .mt_6()
             .items_start()
             .child(section_heading(self.model.browse_state.heading()))
-            .child(body(self.model.browse_state.message()))
+            .child(body(palette, self.model.browse_state.message()))
             .child(
                 div()
                     .flex()
@@ -531,7 +544,7 @@ impl Layout {
     }
 }
 
-pub(super) fn page(layout: Layout) -> Div {
+pub(super) fn page(palette: Palette, layout: Layout) -> Div {
     div()
         .w(px(layout.width))
         .max_w_full()
@@ -540,14 +553,14 @@ pub(super) fn page(layout: Layout) -> Div {
         .px(px(layout.padding))
         .pt(px(29.))
         .pb(px(48.))
-        .text_color(rgb(TEXT))
+        .text_color(rgb(palette.text))
 }
 
-fn kicker(text: impl Into<String>) -> Div {
+fn kicker(palette: Palette, text: impl Into<String>) -> Div {
     div()
         .text_size(px(10.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(MUTED))
+        .text_color(rgb(palette.muted))
         .child(text.into())
 }
 

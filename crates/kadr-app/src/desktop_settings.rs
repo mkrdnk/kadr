@@ -12,7 +12,7 @@ use gpui::{
 use kadr_engine::{
     AppState, AppStatePatch, CacheLimit, CacheUsage, Command, Engine, PlayerChoice,
     PlayerPreference, RateLimit, SettingsPatch, SettingsResult, SettingsState, SubtitlePreference,
-    UserSettings, WindowBounds,
+    ThemePreference as EngineTheme, UserSettings, WindowBounds,
 };
 use kadr_ui::{
     KadrView, UiStatus,
@@ -20,7 +20,7 @@ use kadr_ui::{
         SETTINGS_WINDOW_TITLE, SettingsAction, SettingsCacheFolderChoice, SettingsCacheLimit,
         SettingsCacheStats, SettingsChange, SettingsField, SettingsIntent, SettingsModel,
         SettingsPlayer, SettingsProvider, SettingsSection, SettingsStatus, SettingsValues,
-        SettingsWindow,
+        SettingsWindow, ThemePreference,
     },
 };
 
@@ -728,6 +728,11 @@ fn submit_cache_folder(desktop: &mut Desktop, patch: SettingsPatch, cx: &mut App
 pub(super) fn values(settings: &UserSettings) -> SettingsValues {
     use PlayerChoice::{Auto, Explicit};
     SettingsValues {
+        theme: match settings.theme {
+            EngineTheme::System => ThemePreference::System,
+            EngineTheme::Light => ThemePreference::Light,
+            EngineTheme::Dark => ThemePreference::Dark,
+        },
         player: match settings.default_player {
             Auto => SettingsPlayer::Auto,
             Explicit(PlayerPreference::Mpv) => SettingsPlayer::Mpv,
@@ -755,6 +760,11 @@ pub(super) fn values(settings: &UserSettings) -> SettingsValues {
 
 fn patch(change: &SettingsChange) -> Result<SettingsPatch, &'static str> {
     Ok(match change {
+        SettingsChange::Theme(theme) => SettingsPatch::Theme(match theme {
+            ThemePreference::System => EngineTheme::System,
+            ThemePreference::Light => EngineTheme::Light,
+            ThemePreference::Dark => EngineTheme::Dark,
+        }),
         SettingsChange::Player(player) => SettingsPatch::DefaultPlayer(match player {
             SettingsPlayer::Auto => PlayerChoice::Auto,
             SettingsPlayer::Mpv => PlayerChoice::Explicit(PlayerPreference::Mpv),
@@ -881,6 +891,29 @@ fn engine_rate(rate: kadr_ui::RateLimit) -> RateLimit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_preferences_map_between_saved_settings_and_ui() {
+        assert_eq!(
+            values(&UserSettings::default()).theme,
+            ThemePreference::System
+        );
+        for (engine, ui) in [
+            (EngineTheme::System, ThemePreference::System),
+            (EngineTheme::Light, ThemePreference::Light),
+            (EngineTheme::Dark, ThemePreference::Dark),
+        ] {
+            let settings = UserSettings {
+                theme: engine,
+                ..UserSettings::default()
+            };
+            assert_eq!(values(&settings).theme, ui);
+            assert_eq!(
+                patch(&SettingsChange::Theme(ui)),
+                Ok(SettingsPatch::Theme(engine))
+            );
+        }
+    }
 
     #[test]
     fn cache_folder_confirmation_maps_each_choice() {

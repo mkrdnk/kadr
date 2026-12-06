@@ -1,0 +1,8 @@
+<svg width="256" height="256" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <g fill="#EAE2CF">
+    <path fill-rule="evenodd" d="
+      M44 88H212A4 4 0 0 1 216 92V164A4 4 0 0 1 212 168H44A4 4 0 0 1 40 164V92A4 4 0 0 1 44 88Z
+      M54 100H202A2 2 0 0 1 204 102V154A2 2 0 0 1 202 156H54A2 2 0 0 1 52 154V102A2 2 0 0 1 54 100Z"/>
+    <circle cx="128" cy="128" r="16"/>
+  </g>
+</svg>

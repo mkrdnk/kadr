@@ -1,7 +1,14 @@
-use gpui::{AssetSource, Result, SharedString, Styled, Svg, px, rgb, svg};
+use gpui::{
+    AssetSource, ImageSource, Img, Resource, Result, SharedString, Styled, Svg, img, px, rgb, svg,
+};
 use std::borrow::Cow;
 
-/// The native shell's glyphs, embedded locally.
+use crate::Palette;
+
+const LOGO: &str = include_str!("../../../packaging/branding/logo.svg");
+const MARK: &str = include_str!("../../../packaging/branding/mark.svg");
+
+/// The native shell's glyphs and branding, embedded locally.
 pub struct IconAssets;
 
 macro_rules! glyph {
@@ -17,6 +24,10 @@ macro_rules! glyph {
 impl AssetSource for IconAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let data = match path {
+            "kadr/branding/dark/logo.svg" => return Ok(Some(brand_asset(LOGO, Palette::DARK))),
+            "kadr/branding/dark/mark.svg" => return Ok(Some(brand_asset(MARK, Palette::DARK))),
+            "kadr/branding/light/logo.svg" => return Ok(Some(brand_asset(LOGO, Palette::LIGHT))),
+            "kadr/branding/light/mark.svg" => return Ok(Some(brand_asset(MARK, Palette::LIGHT))),
             "kadr/home.svg" => glyph!("m3 10 9-7 9 7M5 9v11h14V9M9 20v-6h6v6"),
             "kadr/film.svg" => glyph!(
                 "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM7 4v16m10-16v16M3 9h4m10 0h4M3 15h4m10 0h4"
@@ -57,10 +68,62 @@ impl AssetSource for IconAssets {
     }
 }
 
+fn brand_asset(svg: &str, palette: Palette) -> Cow<'static, [u8]> {
+    let svg = svg
+        .replace("#141416", &format!("#{:06x}", palette.sidebar))
+        .replace("#EAE2CF", &format!("#{:06x}", palette.text))
+        .replace("#A4B8D3", &format!("#{:06x}", palette.accent));
+    Cow::Owned(svg.into_bytes())
+}
+
+pub(super) fn sidebar_brand(collapsed: bool, palette: Palette) -> Img {
+    let theme = if palette.is_dark { "dark" } else { "light" };
+    let artwork = if collapsed { "mark" } else { "logo" };
+    let path = format!("kadr/branding/{theme}/{artwork}.svg");
+    // GPUI's image loader rasterizes the full-color SVG at twice its native size.
+    let image = img(ImageSource::Resource(Resource::Embedded(path.into()))).flex_shrink_0();
+    if collapsed {
+        // The visible mark occupies the center 176 × 80 of the 256 × 256 image.
+        image.size(px(40.))
+    } else {
+        const WIDTH: f32 = 108.;
+        image.w(px(WIDTH)).h(px(WIDTH * 90. / 478.))
+    }
+}
+
 pub(super) fn icon(name: &str, size: f32, color: u32) -> Svg {
     svg()
         .path(format!("kadr/{name}.svg"))
         .size(px(size))
         .flex_shrink_0()
         .text_color(rgb(color))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_sidebar_brand_uses_each_palettes_fills() {
+        for (theme, palette) in [("dark", Palette::DARK), ("light", Palette::LIGHT)] {
+            let fill = |color| format!("fill=\"#{color:06x}\"");
+            let logo = IconAssets
+                .load(&format!("kadr/branding/{theme}/logo.svg"))
+                .unwrap()
+                .unwrap();
+            let logo = std::str::from_utf8(&logo).unwrap();
+            assert!(logo.contains(&fill(palette.text)));
+            assert!(logo.contains(&fill(palette.sidebar)));
+            assert!(logo.contains(&fill(palette.accent)));
+            assert!(!logo.contains("<text"));
+
+            let mark = IconAssets
+                .load(&format!("kadr/branding/{theme}/mark.svg"))
+                .unwrap()
+                .unwrap();
+            let mark = std::str::from_utf8(&mark).unwrap();
+            assert!(mark.contains(&fill(palette.text)));
+            assert!(!mark.contains(&fill(palette.sidebar)));
+        }
+    }
 }

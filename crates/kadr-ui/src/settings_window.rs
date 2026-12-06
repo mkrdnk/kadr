@@ -14,7 +14,7 @@ use gpui::{
     Subscription, Window, point, px,
 };
 
-use crate::{RateLimit, input::TextInput};
+use crate::{Palette, RateLimit, input::TextInput};
 use fields::{Draft, EditField, Setting};
 
 pub const SETTINGS_WINDOW_TITLE: &str = "Настройки — kadr";
@@ -53,12 +53,15 @@ struct Controls {
     rows: HashMap<Setting, FocusHandle>,
     editors: HashMap<EditField, Editor>,
     _search_listener: Subscription,
+    _appearance_listener: Subscription,
 }
 
 /// Reusable native-window content. File, engine, clipboard and system actions
 /// are requested through [SettingsIntent].
 pub struct SettingsWindow {
     model: SettingsModel,
+    palette: Palette,
+    keyboard_focus: bool,
     section: SettingsSection,
     controls: Option<Controls>,
     query: String,
@@ -79,6 +82,8 @@ impl SettingsWindow {
     pub fn new(model: SettingsModel) -> Self {
         Self {
             model,
+            palette: Palette::default(),
+            keyboard_focus: false,
             section: SettingsSection::default(),
             controls: None,
             query: String::new(),
@@ -287,6 +292,8 @@ impl SettingsWindow {
             rows,
             editors,
             _search_listener: search_listener,
+            _appearance_listener: cx
+                .observe_window_appearance(window, |_, window, _| window.refresh()),
         });
     }
 

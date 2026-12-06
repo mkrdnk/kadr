@@ -13,8 +13,8 @@ use gpui::{
 };
 
 use super::{
-    CATALOG_UNAVAILABLE, Command, KadrView, MUTED, MediaCard, MediaKind, Section, SettingsSection,
-    TEXT, UiEvent,
+    CATALOG_UNAVAILABLE, Command, KadrView, MediaCard, MediaKind, Section, SettingsSection,
+    UiEvent,
     cinema::{Layout, page},
     page_title, scroll_list_item, tonal_panel,
 };
@@ -388,6 +388,7 @@ impl KadrView {
         width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
+        let palette = self.palette;
         let kind = if section == Section::Shows {
             MediaKind::Series
         } else {
@@ -467,14 +468,20 @@ impl KadrView {
                                     .skip(start)
                                     .take(layout.columns)
                                     .map(|(index, media)| {
-                                        this.cinema_card(media, index, layout.card_width(), false, cx)
+                                        this.cinema_card(
+                                            media,
+                                            index,
+                                            layout.card_width(),
+                                            false,
+                                            cx,
+                                        )
                                     }),
                             )
                     } else {
                         this.catalog_feedback(kind, enabled, cx).pb(px(48.))
                     };
                     scroll_list_item(
-                        page(layout).pt_0().pb_0().child(row),
+                        page(palette, layout).pt_0().pb_0().child(row),
                         index,
                         &scroll_for_row,
                         cx,
@@ -566,6 +573,7 @@ impl KadrView {
     }
 
     fn catalog_filters(&self, kind: MediaKind, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let listing = self.catalogs.listing(kind);
         let Some(menu) = listing.menu else {
             return div();
@@ -623,7 +631,7 @@ impl KadrView {
                 ));
             }
         }
-        let mut panel = tonal_panel().items_start().mt_3().child(options);
+        let mut panel = tonal_panel(palette).items_start().mt_3().child(options);
         if menu == FilterMenu::Genres {
             let message = match &listing.genres_status {
                 GenresStatus::Loading => Some("Загружаем жанры…"),
@@ -638,7 +646,7 @@ impl KadrView {
                 panel = panel.child(
                     div()
                         .text_size(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(palette.muted))
                         .child(message.to_owned()),
                 );
                 if !matches!(listing.genres_status, GenresStatus::Loading) {
@@ -656,7 +664,7 @@ impl KadrView {
             panel = panel.child(
                 div()
                     .text_size(px(12.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(palette.muted))
                     .child("Список годов пока недоступен."),
             );
         }
@@ -671,6 +679,7 @@ impl KadrView {
     }
 
     fn catalog_feedback(&self, kind: MediaKind, enabled: bool, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let listing = self.catalogs.listing(kind);
         let panel = div()
             .mt_5()
@@ -678,7 +687,7 @@ impl KadrView {
             .flex_col()
             .gap_3()
             .text_size(px(12.))
-            .text_color(rgb(MUTED));
+            .text_color(rgb(palette.muted));
         if self.settings.is_none() {
             return panel.child("Загружаем настройки…");
         }
@@ -710,7 +719,7 @@ impl KadrView {
             return panel
                 .child(
                     div()
-                        .text_color(rgb(TEXT))
+                        .text_color(rgb(palette.text))
                         .child(if listing.items.is_empty() {
                             "Не удалось загрузить каталог"
                         } else {

@@ -7,11 +7,11 @@ use gpui::{
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
     SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
-    point, prelude::*, px, relative, rgb, rgba, size,
+    point, prelude::*, px, relative, rgb, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{ACCENT, BACKGROUND, BORDER, MUTED, TEXT};
+use super::Palette;
 
 actions!(
     kadr_input,
@@ -482,6 +482,7 @@ impl EntityInputHandler for TextInput {
 
 struct TextElement {
     input: Entity<TextInput>,
+    palette: Palette,
 }
 struct Prepaint {
     line: ShapedLine,
@@ -537,7 +538,7 @@ impl Element for TextElement {
             len: text.len(),
             font: style.font(),
             color: if input.content.is_empty() {
-                rgb(MUTED).into()
+                rgb(self.palette.muted).into()
             } else {
                 style.color
             },
@@ -588,7 +589,7 @@ impl Element for TextElement {
                     point(bounds.left() + x - scroll, bounds.top()),
                     size(px(2.), bounds.size.height),
                 ),
-                rgb(ACCENT),
+                rgb(self.palette.focus),
             )
         });
         let selection = (!input.selected.is_empty()).then(|| {
@@ -613,7 +614,7 @@ impl Element for TextElement {
                         bounds.bottom(),
                     ),
                 ),
-                rgba((ACCENT << 8) | 0x40),
+                rgb(self.palette.selection),
             )
         });
         Prepaint {
@@ -667,7 +668,8 @@ impl Focusable for TextInput {
     }
 }
 impl Render for TextInput {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::for_window(window, cx);
         div()
             .id("text-input")
             .key_context("KadrInput")
@@ -675,15 +677,15 @@ impl Render for TextInput {
             .cursor(CursorStyle::IBeam)
             .w_full()
             .min_w_0()
-            .bg(rgb(BACKGROUND))
+            .bg(rgb(palette.input))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(palette.border))
             .rounded(px(5.))
-            .focus(|style| style.border_color(rgb(ACCENT)))
+            .focus(move |style| style.border_color(rgb(palette.control_border)))
             .px(px(11.))
             .py(px(7.))
             .text_size(px(14.))
-            .text_color(rgb(TEXT))
+            .text_color(rgb(palette.text))
             .line_height(px(20.))
             .overflow_hidden()
             .on_action(cx.listener(Self::backspace))
@@ -711,7 +713,10 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
-            .child(TextElement { input: cx.entity() })
+            .child(TextElement {
+                input: cx.entity(),
+                palette,
+            })
     }
 }
 

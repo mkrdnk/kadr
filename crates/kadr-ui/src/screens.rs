@@ -94,6 +94,7 @@ impl KadrView {
     }
 
     pub(super) fn torrent_files(&self, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         if self.model.files.is_empty() {
             return column();
         }
@@ -103,6 +104,7 @@ impl KadrView {
             .mt_4()
             .child(section_heading("Видеофайлы торрента"))
             .child(body(
+                palette,
                 "Выберите файл. Неоднозначную нумерацию можно исправить ниже.",
             ))
             .children(self.model.files.iter().enumerate().map(|(index, file)| {
@@ -114,15 +116,15 @@ impl KadrView {
                     .py_2()
                     .rounded_md()
                     .when(self.model.selected_file == Some(file.index), |row| {
-                        row.bg(rgb(SELECTED))
+                        row.bg(rgb(palette.selected))
                     })
                     .child(icon(
                         "film",
                         18.,
                         if self.model.selected_file == Some(file.index) {
-                            ACCENT
+                            palette.accent
                         } else {
-                            MUTED
+                            palette.muted
                         },
                     ))
                     .child(
@@ -134,7 +136,11 @@ impl KadrView {
                             .child(
                                 div()
                                     .text_size(px(11.))
-                                    .text_color(rgb(if file.ambiguous { WARNING } else { MUTED }))
+                                    .text_color(rgb(if file.ambiguous {
+                                        palette.warning
+                                    } else {
+                                        palette.muted
+                                    }))
                                     .child(match (file.season, file.episode) {
                                         (Some(s), Some(e)) => format!(
                                             "S{s:02}E{e:02}{}",
@@ -153,7 +159,7 @@ impl KadrView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(palette.muted))
                             .child(bytes(file.size)),
                     )
                     .child(self.button(
@@ -180,12 +186,16 @@ impl KadrView {
                                 .flex_wrap()
                                 .gap_4()
                                 .child(
-                                    field("Сезон (0 — спецвыпуски)", inputs.season.clone())
-                                        .flex_1()
-                                        .min_w(px(180.)),
+                                    field(
+                                        palette,
+                                        "Сезон (0 — спецвыпуски)",
+                                        inputs.season.clone(),
+                                    )
+                                    .flex_1()
+                                    .min_w(px(180.)),
                                 )
                                 .child(
-                                    field("Номер эпизода", inputs.episode.clone())
+                                    field(palette, "Номер эпизода", inputs.episode.clone())
                                         .flex_1()
                                         .min_w(px(180.)),
                                 ),
@@ -268,7 +278,12 @@ impl KadrView {
         )
     }
 
-    fn library_header(&self, section: Section, filter: LibraryFilter, cx: &mut Context<Self>) -> Div {
+    fn library_header(
+        &self,
+        section: Section,
+        filter: LibraryFilter,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let history = section == Section::History;
         column().gap_5().when(!history, |content| {
             content.child(
@@ -302,6 +317,7 @@ impl KadrView {
         filter: LibraryFilter,
         cx: &mut Context<Self>,
     ) -> Div {
+        let palette = self.palette;
         let history = section == Section::History;
         let mut content = self.library_header(section, filter, cx);
         let empty = filter != LibraryFilter::Resume || self.model.resume.is_empty();
@@ -336,7 +352,11 @@ impl KadrView {
                     .justify_center()
                     .py(px(80.))
                     .gap_3()
-                    .child(icon(if history { "clock" } else { "bookmark" }, 28., MUTED))
+                    .child(icon(
+                        if history { "clock" } else { "bookmark" },
+                        28.,
+                        palette.muted,
+                    ))
                     .child(
                         div()
                             .text_lg()
@@ -348,7 +368,7 @@ impl KadrView {
                         div()
                             .max_w(px(370.))
                             .text_size(px(12.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(palette.muted))
                             .text_center()
                             .child(message),
                     )
@@ -379,20 +399,22 @@ impl KadrView {
     }
 
     fn library_footer(&self, section: Section, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         column()
             .pb(px(48.))
             .when(
                 !matches!(self.model.states[section.index()], SectionState::Empty(_)),
                 |content| content.child(self.state_card(section, cx)),
             )
-            .child(div().text_size(px(10.)).text_color(rgb(MUTED)).child(
+            .child(div().text_size(px(10.)).text_color(rgb(palette.muted)).child(
                 "Точная позиция доступна при телеметрии mpv. Открытие в браузере не подтверждает просмотр.",
             ))
     }
 
     fn library_row(&self, index: usize, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let row = &self.model.library[index];
-        tonal_panel()
+        tonal_panel(palette)
             .gap_2()
             .child(
                 self.poster_action(
@@ -419,30 +441,30 @@ impl KadrView {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(palette.muted))
                                 .child(row.details.clone()),
                         )
-                        .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(
-                            if row.completed {
-                                "Просмотр завершён".into()
-                            } else {
-                                match (row.position, row.duration) {
-                                    (Some(p), Some(d)) => {
-                                        format!("Позиция {} / {}", time(p), time(d))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(palette.muted))
+                                .child(if row.completed {
+                                    "Просмотр завершён".into()
+                                } else {
+                                    match (row.position, row.duration) {
+                                        (Some(p), Some(d)) => {
+                                            format!("Позиция {} / {}", time(p), time(d))
+                                        }
+                                        (Some(p), None) => {
+                                            format!("Позиция {} · длительность неизвестна", time(p))
+                                        }
+                                        _ => "Позиция просмотра неизвестна".into(),
                                     }
-                                    (Some(p), None) => {
-                                        format!(
-                                            "Позиция {} · длительность неизвестна",
-                                            time(p)
-                                        )
-                                    }
-                                    _ => "Позиция просмотра неизвестна".into(),
-                                }
-                            },
-                        ))
+                                }),
+                        )
                         .when_some(
                             measured_fraction(row.position, row.duration),
-                            |card, fraction| card.child(progress_track(fraction)),
+                            |card, fraction| card.child(progress_track(palette, fraction)),
                         ),
                 ),
             )
@@ -484,6 +506,7 @@ impl KadrView {
     }
 
     pub(super) fn transfers(&self, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let mut content = column();
         if let Some(transfer) = &self.model.transfer {
             let progress = match (transfer.done, transfer.total) {
@@ -497,20 +520,20 @@ impl KadrView {
                 _ => "Объём загрузки неизвестен".into(),
             };
             content = content.child(
-                panel()
+                panel(palette)
                     .gap_5()
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_3()
-                            .child(icon("download", 22., ACCENT))
+                            .child(icon("download", 22., palette.accent))
                             .child(
                                 column()
                                     .gap_1()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(eyebrow("АКТИВНАЯ СЕССИЯ"))
+                                    .child(eyebrow(palette, "АКТИВНАЯ СЕССИЯ"))
                                     .child(
                                         div()
                                             .text_lg()
@@ -525,10 +548,15 @@ impl KadrView {
                             .child(
                                 column()
                                     .gap_2()
-                                    .child(body(format!("{progress} · Осталось: {remaining}")))
+                                    .child(body(
+                                        palette,
+                                        format!("{progress} · Осталось: {remaining}"),
+                                    ))
                                     .when_some(
                                         measured_fraction(transfer.done, transfer.total),
-                                        |content, fraction| content.child(progress_track(fraction)),
+                                        |content, fraction| {
+                                            content.child(progress_track(palette, fraction))
+                                        },
                                     ),
                             )
                             .child(
@@ -537,25 +565,29 @@ impl KadrView {
                                     .flex_wrap()
                                     .gap_5()
                                     .child(source_metric(
+                                        palette,
                                         "Сиды по индексу",
                                         &metric(torrent.indexed_seeds),
                                     ))
                                     .child(source_metric(
+                                        palette,
                                         "Подключённые пиры",
                                         &metric(torrent.peers),
                                     ))
                                     .child(source_metric(
+                                        palette,
                                         "Загрузка",
                                         &rate_metric(torrent.download_bps),
                                     ))
                                     .child(source_metric(
+                                        palette,
                                         "Отдача",
                                         &rate_metric(torrent.upload_bps),
                                     )),
                             )
                     })
                     .when(!transfer.saving.is_empty(), |panel| {
-                        panel.child(body(transfer.saving.clone()))
+                        panel.child(body(palette, transfer.saving.clone()))
                     }),
             );
         }
@@ -563,7 +595,7 @@ impl KadrView {
             content = content.child(self.state_card(Section::Transfers, cx));
         }
         content.child(
-            panel()
+            panel(palette)
                 .child(
                     div()
                         .flex()
@@ -586,7 +618,7 @@ impl KadrView {
                             cx,
                         )),
                 )
-                .child(eyebrow("ОТКРЫТЬ В"))
+                .child(eyebrow(palette, "ОТКРЫТЬ В"))
                 .child(
                     div().flex().flex_wrap().gap_2().children(
                         PlayerChoice::ALL
@@ -611,10 +643,15 @@ impl KadrView {
     }
 }
 
-fn field(label: &'static str, input: Entity<TextInput>) -> Div {
+fn field(palette: Palette, label: &'static str, input: Entity<TextInput>) -> Div {
     column()
         .gap_2()
-        .child(div().text_size(px(12.)).text_color(rgb(TEXT)).child(label))
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(rgb(palette.text))
+                .child(label),
+        )
         .child(input)
 }
 
@@ -626,13 +663,17 @@ pub(super) fn rate_metric(bps: Option<u64>) -> String {
     bps.map_or_else(|| "—".into(), |bps| format!("{}/с", bytes(bps)))
 }
 
-fn source_metric(label: &'static str, value: &str) -> Div {
-    column().gap_1().min_w(px(100.)).child(body(label)).child(
-        div()
-            .text_size(px(16.))
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .child(value.to_owned()),
-    )
+fn source_metric(palette: Palette, label: &'static str, value: &str) -> Div {
+    column()
+        .gap_1()
+        .min_w(px(100.))
+        .child(body(palette, label))
+        .child(
+            div()
+                .text_size(px(16.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(value.to_owned()),
+        )
 }
 
 fn measured_fraction(done: Option<u64>, total: Option<u64>) -> Option<f32> {
@@ -644,14 +685,19 @@ fn measured_fraction(done: Option<u64>, total: Option<u64>) -> Option<f32> {
     }
 }
 
-fn progress_track(fraction: f32) -> Div {
+fn progress_track(palette: Palette, fraction: f32) -> Div {
     div()
         .w_full()
         .h(px(3.))
         .rounded_full()
         .overflow_hidden()
-        .bg(rgb(BORDER))
-        .child(div().h_full().w(gpui::relative(fraction)).bg(rgb(ACCENT)))
+        .bg(rgb(palette.control_border))
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(fraction))
+                .bg(rgb(palette.accent)),
+        )
 }
 
 pub(super) fn bytes(value: u64) -> String {

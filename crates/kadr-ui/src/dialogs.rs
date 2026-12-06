@@ -88,6 +88,7 @@ impl KadrView {
     }
 
     fn search_dialog(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let inputs = self
             .inputs
             .as_ref()
@@ -109,15 +110,15 @@ impl KadrView {
             .gap(px(11.))
             .h(px(56.))
             .px(px(16.))
-            .child(icon("search", 20., MUTED))
+            .child(icon("search", 20., palette.muted))
             .child(div().flex_1().min_w_0().child(inputs.search.clone()))
             .child(
                 self.action("close-search", Command::CloseOverlay, true, cx)
-                    .child(keycap("Esc")),
+                    .child(keycap(palette, "Esc")),
             )
             .child(
                 self.action("submit-search", Command::Search, true, cx)
-                    .child(keycap("Найти")),
+                    .child(keycap(palette, "Найти")),
             );
         let content = div()
             .id("search-results")
@@ -130,14 +131,19 @@ impl KadrView {
                     .px(px(9.))
                     .py(px(12.))
                     .text_size(px(10.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(palette.muted))
                     .child(message),
             )
             .when(
                 self.show_state(Section::Search, !results.is_empty()),
                 |content| {
                     if matches!(state, SectionState::Empty(_)) {
-                        content.child(div().px(px(9.)).pb(px(14.)).child(body(state.message())))
+                        content.child(
+                            div()
+                                .px(px(9.))
+                                .pb(px(14.))
+                                .child(body(palette, state.message())),
+                        )
                     } else {
                         content.child(
                             div()
@@ -160,11 +166,15 @@ impl KadrView {
                     .px(px(9.))
                     .rounded(px(5.))
                     .when(enabled, |row| {
-                        row.hover(|style| {
-                            style.bg(rgb(if selected { SELECTED_HOVER } else { HOVER }))
+                        row.hover(move |style| {
+                            style.bg(rgb(if selected {
+                                palette.selected_hover
+                            } else {
+                                palette.hover
+                            }))
                         })
                     })
-                    .when(selected, |row| row.bg(rgb(SELECTED)))
+                    .when(selected, |row| row.bg(rgb(palette.selected)))
                     .child(self.poster_image(media.poster_url.as_deref(), media.kind, 31.))
                     .child(
                         div()
@@ -178,22 +188,25 @@ impl KadrView {
                                     .child(media.title.clone()),
                             )
                             .child(
-                                div().text_size(px(10.)).text_color(rgb(MUTED)).child(
-                                    media
-                                        .year
-                                        .map(|year| format!("{year} · "))
-                                        .unwrap_or_default()
-                                        + match media.kind {
-                                            MediaKind::Movie => "Фильм",
-                                            MediaKind::Series => "Сериал",
-                                        },
-                                ),
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(palette.muted))
+                                    .child(
+                                        media
+                                            .year
+                                            .map(|year| format!("{year} · "))
+                                            .unwrap_or_default()
+                                            + match media.kind {
+                                                MediaKind::Movie => "Фильм",
+                                                MediaKind::Series => "Сериал",
+                                            },
+                                    ),
                             ),
                     )
                     .when(selected, |row| {
                         row.child(
                             div()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(palette.muted))
                                 .text_size(px(10.))
                                 .child("↵ Открыть"),
                         )
@@ -207,11 +220,19 @@ impl KadrView {
             .min_h(px(35.))
             .px(px(14.))
             .py(px(7.))
-            .bg(rgb(PANEL))
-            .child(hint("↑ ↓", "Выбрать"))
-            .child(hint("↵", "Найти / открыть"))
-            .child(hint("Esc", "Закрыть"));
-        modal::surface(width, height, 640., 480., header, content, footer)
+            .bg(rgb(palette.panel))
+            .child(hint(palette, "↑ ↓", "Выбрать"))
+            .child(hint(palette, "↵", "Найти / открыть"))
+            .child(hint(palette, "Esc", "Закрыть"));
+        modal::surface(
+            palette,
+            width,
+            height,
+            (640., 480.),
+            header,
+            content,
+            footer,
+        )
     }
 
     pub(super) fn playback_panel(
@@ -221,6 +242,7 @@ impl KadrView {
         next_episode: Option<&NextEpisode>,
         cx: &mut Context<Self>,
     ) -> Div {
+        let palette = self.palette;
         div()
             .flex()
             .flex_col()
@@ -229,7 +251,7 @@ impl KadrView {
             .bottom(px(10.))
             .w(px((width - 24.).clamp(0., 500.)))
             .rounded(px(7.))
-            .bg(rgb(ELEVATED))
+            .bg(rgb(palette.elevated))
             .shadow_md()
             .occlude()
             .when(session_visible, |panel| panel.child(self.session_bar(cx)))
@@ -239,6 +261,7 @@ impl KadrView {
     }
 
     fn session_bar(&self, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let transfer = self.model.transfer.as_ref();
         let stage = if self.model.session_stopping {
             "Останавливаем сеанс…"
@@ -279,7 +302,7 @@ impl KadrView {
                                 .grid_cols(2)
                                 .gap_x(px(12.))
                                 .text_size(px(11.))
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(palette.muted))
                                 .children(metrics.into_iter().map(|text| div().child(text))),
                         )
                     }),
@@ -294,7 +317,7 @@ impl KadrView {
                     cx,
                 )
                 .flex_shrink_0()
-                .bg(rgb(PANEL))
+                .bg(rgb(palette.panel))
                 .h(px(32.)),
             )
     }
@@ -305,6 +328,7 @@ impl KadrView {
         session_visible: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        let palette = self.palette;
         div()
             .h(px(NEXT_EPISODE_HEIGHT))
             .px(px(12.))
@@ -312,7 +336,7 @@ impl KadrView {
             .items_center()
             .gap(px(10.))
             .when(session_visible, |row| {
-                row.border_t_1().border_color(rgb(BORDER))
+                row.border_t_1().border_color(rgb(palette.border))
             })
             .child(
                 div()
@@ -361,27 +385,27 @@ fn session_metrics(transfer: &TransferView) -> Option<[String; 4]> {
     ])
 }
 
-fn keycap(label: &'static str) -> Div {
+fn keycap(palette: Palette, label: &'static str) -> Div {
     div()
         .rounded(px(3.))
-        .bg(rgb(ELEVATED))
+        .bg(rgb(palette.elevated))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(palette.border))
         .px(px(5.))
         .py(px(2.))
         .text_size(px(10.))
-        .text_color(rgb(MUTED))
+        .text_color(rgb(palette.muted))
         .child(label)
 }
 
-fn hint(key: &'static str, label: &'static str) -> Div {
+fn hint(palette: Palette, key: &'static str, label: &'static str) -> Div {
     div()
         .flex()
         .items_center()
         .gap(px(4.))
         .text_size(px(10.))
-        .text_color(rgb(DIM))
-        .child(keycap(key))
+        .text_color(rgb(palette.muted))
+        .child(keycap(palette, key))
         .child(label)
 }
 
