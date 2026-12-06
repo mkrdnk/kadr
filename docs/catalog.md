@@ -144,10 +144,14 @@ distribution rights, working peers or independently verified seed counts.
 
 Popcorn supplies magnet links; YTS supplies hashes, not trusted download URLs.
 The client does not open the upstream topic or follow the `source` URL.
-Raw results and full magnet URIs stay in memory. The desktop can store a
-selected Popcorn torrent's hash, approved public trackers and exact file for
-the film or episode. The torrent engine asks peers for metadata and validates
-it on selection. A seasonal pack with ambiguous file matches opens the normal
+The app cache keeps normalized Popcorn release metadata per film or episode.
+Cached releases contain the hash and approved public trackers.
+Raw responses and upstream magnet URIs stay in memory. Opening the source picker
+can display cached offers while Popcorn refreshes them. Automatic release
+selection waits for current Popcorn results. Explicit refresh goes straight
+to the provider. The desktop can also store a selected torrent and its exact file
+for future playback. The torrent engine asks peers for metadata and validates it
+on selection. A seasonal pack with ambiguous file matches opens the normal
 file chooser. A metadata timeout and an API search failure have separate
 statuses. The catalog proxy applies to the API request. BitTorrent uses its
 own transport.

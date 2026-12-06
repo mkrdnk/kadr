@@ -2,6 +2,118 @@
 //! Only a user-initiated source search may send the card's IMDb ID.
 use super::*;
 use kadr_catalog::popcorn as api;
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, Serialize)]
+struct CachedRelease {
+    source: MediaSource,
+    file_hint: Option<String>,
+    possible_match: bool,
+}
+
+fn cache_key(query: &MediaQuery) -> String {
+    format!(
+        "popcorn:{}:{}",
+        query_key(query),
+        query.external.imdb_id.as_deref().unwrap_or_default()
+    )
+}
+
+fn cache_magnet(source: &MediaSource) -> Option<String> {
+    let Locator::Magnet(uri) = &source.locator else {
+        return None;
+    };
+    api::resume_magnet(uri, source.info_hash.as_deref()?)
+}
+
+pub(super) fn save_releases(cache: &metadata::Cache, query: &MediaQuery, releases: &[MediaSource]) {
+    let records = releases
+        .iter()
+        .take(100)
+        .map(|release| {
+            let mut source = release.clone();
+            source.locator = Locator::Magnet(cache_magnet(release)?);
+            source = source.normalize().ok()?;
+            Some(CachedRelease {
+                file_hint: source.episode_file_hint.take(),
+                possible_match: source.possible_match,
+                source,
+            })
+        })
+        .collect::<Option<Vec<_>>>();
+    if let Some(records) = records {
+        cache.put(&cache_key(query), &records);
+    }
+}
+
+pub(super) fn cached_releases(
+    cache: &metadata::Cache,
+    query: &MediaQuery,
+) -> Option<Vec<MediaSource>> {
+    let records = cache.get::<Vec<CachedRelease>>(&cache_key(query))?;
+    let empty = records.is_empty();
+    let releases = records
+        .into_iter()
+        .take(100)
+        .filter_map(|record| {
+            let mut source = record.source;
+            source.episode_file_hint = record.file_hint;
+            source.possible_match = record.possible_match;
+            (source.external.imdb_id == query.external.imdb_id
+                && source.episode == query.episode
+                && cache_magnet(&source).is_some_and(|uri| source.locator == Locator::Magnet(uri))
+                && api::accepts(&source))
+            .then_some(source)
+        })
+        .collect();
+    let rows = matched(query, api::ID, releases);
+    (empty || !rows.is_empty()).then_some(rows)
+}
+
+#[cfg(test)]
+#[test]
+fn cached_release_discards_provider_magnet_parameters_and_is_scoped_to_imdb() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_roots(root.path(), root.path(), root.path()).unwrap();
+    let query = MediaQuery {
+        media_id: "trakt:movie:1".into(),
+        kind: MediaKind::Movie,
+        title: "Big Buck Bunny".into(),
+        original_title: None,
+        year: Some(2008),
+        external: kadr_core::catalog::ExternalMetadata {
+            imdb_id: Some("tt1254207".into()),
+            ..Default::default()
+        },
+        episode: None,
+    };
+    let hash = "0123456789012345678901234567890123456789";
+    let uri = format!("magnet:?xt=urn:btih:{hash}&dn=test-release");
+    let mut source = MediaSource::new(
+        api::ID,
+        Locator::Magnet(uri),
+        query.title.clone(),
+        query.kind,
+    )
+    .unwrap();
+    source.release_title = Some("Big Buck Bunny [2008, 1080p]".into());
+    source.year = query.year;
+    source.external = query.external.clone();
+    source.seeds = Some(12);
+    let source = match_source(&query, source).unwrap();
+    assert!(api::accepts(&source));
+    save_releases(&metadata::Cache::new(&paths), &query, &[source]);
+    let cache = metadata::Cache::new(&paths);
+    let cached = cached_releases(&cache, &query).unwrap();
+    assert_eq!(cached[0].seeds, Some(12));
+    assert_eq!(
+        cached[0].locator,
+        Locator::Magnet(format!("magnet:?xt=urn:btih:{hash}"))
+    );
+    let mut different_title = query;
+    different_title.external.imdb_id = Some("tt0000001".into());
+    assert!(cached_releases(&cache, &different_title).is_none());
+}
 
 pub(super) struct Provider {
     pub index: api::Index,

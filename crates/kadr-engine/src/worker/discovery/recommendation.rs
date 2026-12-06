@@ -54,6 +54,9 @@ impl Discovery {
             .enumerate()
             .filter_map(|(position, (handle, source))| {
                 let source = recommendation_source(state, source)?;
+                if state.cached_popcorn && source.provider == kadr_catalog::popcorn::ID {
+                    return None;
+                }
                 allowed(source).then_some((position, *handle, source))
             })
             .min_by_key(|(position, handle, source)| {
