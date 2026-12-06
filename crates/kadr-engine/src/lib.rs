@@ -125,6 +125,11 @@ pub enum NextEpisodeState {
     Ready,
 }
 
+pub struct OpenedMedia {
+    pub media: Box<Media>,
+    pub favorite: bool,
+}
+
 pub enum Event {
     Ready {
         settings: Settings,
@@ -163,6 +168,10 @@ pub enum Event {
         result: Result<Vec<catalog::Genre>, String>,
     },
     SearchState(AsyncState<Vec<Media>>),
+    MediaDetails {
+        request: u64,
+        result: Result<OpenedMedia, String>,
+    },
     MediaSelected {
         media: Option<Box<Media>>,
         favorite: bool,
@@ -233,6 +242,8 @@ pub enum Command {
     #[cfg(test)]
     OpenFixtureMovie(Box<kadr_core::catalog::Media>),
     OpenMedia(String),
+    /// Fetch details for a desktop navigation request.
+    OpenMediaDetails { id: String, request: u64 },
     /// Warm only RuTracker on an explicitly opened movie. Never starts playback.
     PrefetchMovieSources(String),
     CancelMoviePrefetch,
@@ -497,7 +508,10 @@ impl Engine {
                 self.source_stop.cancel();
                 self.shutdown.child_token()
             }
-            Command::Search(_) | Command::OpenMedia(_) | Command::RetrySources => {
+            Command::Search(_)
+            | Command::OpenMedia(_)
+            | Command::OpenMediaDetails { .. }
+            | Command::RetrySources => {
                 if !matches!(&command, Command::Search(_)) {
                     self.source_stop.cancel();
                 }

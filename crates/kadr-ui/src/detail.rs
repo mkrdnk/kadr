@@ -3,7 +3,7 @@
 use gpui::{Context, Div, FontWeight, Stateful, div, prelude::*, px, relative, rgb};
 
 use super::{
-    ACCENT, BORDER, Command, EpisodeRow, HOVER, KadrView, MUTED, MediaCard, MediaKind, PANEL,
+    ACCENT, BORDER, Command, ERROR, EpisodeRow, HOVER, KadrView, MUTED, MediaCard, MediaKind, PANEL,
     PlayerChoice, SELECTED, SELECTED_HOVER, SourceRow, TEXT, UiEvent, icon, section_heading,
     tonal_panel,
 };
@@ -73,6 +73,12 @@ pub(super) struct DetailState {
     pub subtitles_off: Option<bool>,
 }
 
+pub(super) struct DetailPreview {
+    pub id: String,
+    pub title: String,
+    pub error: Option<String>,
+}
+
 impl KadrView {
     pub(super) fn detail_page(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let width = if width.is_finite() {
@@ -114,6 +120,45 @@ impl KadrView {
             true,
             cx,
         );
+        if let Some(preview) = &self.detail_preview {
+            return page
+                .child(div().relative().flex().items_start().child(back))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_3()
+                        .py_8()
+                        .child(
+                            div()
+                                .text_size(px(if narrow { 30. } else { 42. }))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(preview.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(if preview.error.is_some() { ERROR } else { MUTED }))
+                                .child(
+                                    preview
+                                        .error
+                                        .as_deref()
+                                        .unwrap_or("Загружаем карточку…")
+                                        .to_owned(),
+                                ),
+                        )
+                        .when(preview.error.is_some(), |content| {
+                            content.child(self.button(
+                                "detail-retry",
+                                "Повторить",
+                                Command::RetryDetail,
+                                false,
+                                !self.model.playback_active && !self.model.preparing,
+                                cx,
+                            ))
+                        }),
+                );
+        }
         let Some(media) = &self.model.media else {
             return page.child(back).child(
                 div()

@@ -19,7 +19,7 @@ mod models;
 mod settings;
 #[path = "desktop_sources.rs"]
 mod sources;
-use sources::{CardOpenRequest, MovieChoice, SourcePresentation, SourceRequests};
+use sources::{MovieChoice, SourcePresentation, SourceRequests};
 
 pub struct Desktop {
     backend: Engine,
@@ -37,7 +37,6 @@ pub struct Desktop {
     suggested_filename: String,
     last_search: String,
     media_id: Option<String>,
-    requested_media: Option<CardOpenRequest>,
     library_intent: Option<u64>,
     episode: Option<(u16, u16)>,
     sources: SourcePresentation,
@@ -77,6 +76,14 @@ impl NextEpisodeTransition {
 }
 
 impl Desktop {
+    fn set_media_target(&mut self, media_id: Option<String>, episode: Option<(u16, u16)>) {
+        if self.media_id != media_id {
+            self.source_requests.begin();
+            self.media_id = media_id;
+        }
+        self.episode = episode;
+    }
+
     fn playback_available(&self) -> bool {
         self.ready && !self.closed && self.playable
     }
@@ -319,7 +326,6 @@ impl Desktop {
         }
         if accepted {
             self.invalidate_source(view, cx);
-            self.requested_media = None;
             self.watch_resume = false;
             self.sources.prepare();
             view.begin_session_preparation("Переходим к следующей серии…", None, cx);
@@ -423,7 +429,6 @@ pub fn attach(
         suggested_filename: String::new(),
         last_search: String::new(),
         media_id: None,
-        requested_media: None,
         library_intent: None,
         episode: None,
         sources: SourcePresentation::default(),
@@ -460,7 +465,6 @@ pub fn attach(
             let mut state = state.borrow_mut();
             match event {
                 UiEvent::Search(query) => {
-                    state.requested_media = None;
                     state.last_search = query.clone();
                     state.dispatch(Command::Search(query.clone()), view, cx);
                 }
@@ -503,8 +507,27 @@ pub fn attach(
                         }
                     }
                 }
-                UiEvent::OpenMedia(id)
-                | UiEvent::OpenLibrary(id)
+                UiEvent::OpenMedia(id) => {
+                    if state.active {
+                        view.set_detail_error("Сначала остановите текущую сессию.", cx);
+                        return;
+                    }
+                    state.invalidate_source(view, cx);
+                    let request = view.navigation_revision();
+                    if state.dispatch(
+                        Command::OpenMediaDetails {
+                            id: id.clone(),
+                            request,
+                        },
+                        view,
+                        cx,
+                    ) {
+                        state.episode = None;
+                    } else {
+                        view.set_detail_error("Не удалось начать загрузку карточки.", cx);
+                    }
+                }
+                UiEvent::OpenLibrary(id)
                 | UiEvent::ResumeLibrary(id)
                 | UiEvent::OpenNextEpisode(id) => {
                     if state.active {
@@ -512,40 +535,28 @@ pub fn attach(
                     }
                     state.invalidate_source(view, cx);
                     let command = match event {
-                        UiEvent::OpenMedia(_) => Command::OpenMedia(id.clone()),
                         UiEvent::ResumeLibrary(_) => Command::PrepareLibraryPlayback(id.clone()),
                         UiEvent::OpenNextEpisode(_) => Command::OpenNextEpisode(id.clone()),
                         _ => Command::OpenDesktopLibrary(id.clone()),
                     };
                     if state.dispatch(command, view, cx) {
-                        let opening_library = !matches!(event, UiEvent::OpenMedia(_));
-                        // Library row IDs are opaque and need not equal a card ID.
-                        state.requested_media = if opening_library {
-                            None
-                        } else {
-                            Some(CardOpenRequest {
-                                media_id: id.clone(),
-                                navigation: view.navigation_revision(),
-                            })
-                        };
                         state.episode = None;
-                        if opening_library {
-                            state.watch_resume = !matches!(event, UiEvent::OpenNextEpisode(_));
-                            state.sources.prepare();
-                            state.library_intent = Some(view.navigation_revision());
-                            state.resuming_library = matches!(
-                                event,
-                                UiEvent::ResumeLibrary(_) | UiEvent::OpenNextEpisode(_)
-                            );
-                            if state.resuming_library {
-                                let message = if state.watch_resume {
-                                    "Открываем сохранённый источник…"
-                                } else {
-                                    "Подготавливаем следующий эпизод…"
-                                };
-                                view.begin_session_preparation(message, None, cx);
-                                view.set_status(UiStatus::info(message), cx);
-                            }
+                        state.watch_resume = !matches!(event, UiEvent::OpenNextEpisode(_));
+                        state.sources.prepare();
+                        // Library row IDs are opaque and need not equal a card ID.
+                        state.library_intent = Some(view.navigation_revision());
+                        state.resuming_library = matches!(
+                            event,
+                            UiEvent::ResumeLibrary(_) | UiEvent::OpenNextEpisode(_)
+                        );
+                        if state.resuming_library {
+                            let message = if state.watch_resume {
+                                "Открываем сохранённый источник…"
+                            } else {
+                                "Подготавливаем следующий эпизод…"
+                            };
+                            view.begin_session_preparation(message, None, cx);
+                            view.set_status(UiStatus::info(message), cx);
                         }
                     }
                 }
@@ -729,7 +740,6 @@ pub fn attach(
                 }
                 UiEvent::Cancel(section) => {
                     if *section == Section::Search {
-                        state.requested_media = None;
                         state.dispatch(Command::CancelSearch, view, cx);
                         return;
                     }
@@ -737,7 +747,6 @@ pub fn attach(
                         return;
                     }
                     state.source_requests.begin();
-                    state.requested_media = None;
                     state.library_intent = None;
                     if !state.active && *section == Section::Sources {
                         // Engine cancellation drops idle selections as well as searches.
@@ -794,7 +803,6 @@ pub fn attach(
                         view.set_source_discovery(None, cx);
                         view.set_sources(Vec::new(), cx);
                         state.media_id = None;
-                        state.requested_media = None;
                         state.episode = None;
                         view.set_media_detail(None, cx);
                     }
@@ -898,6 +906,7 @@ pub fn attach(
         state.source_requests.begin();
         let _ = view.update(cx, |view, cx| {
             state.preferences.disconnect(cx);
+            view.set_detail_error("Медиаядро завершило работу. Перезапустите приложение.", cx);
             view.set_source_discovery(None, cx);
             view.set_movie_watch_pending(false, cx);
             view.set_preparing(false, cx);
@@ -992,14 +1001,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 view.show_source_overlay(cx);
             }
         }
-        // The engine also uses SearchState to report a detail lookup. Those
-        // notifications must not replace the results underneath the card.
-        Event::SearchState(result) if state.requested_media.is_some() => {
-            if let AsyncState::Error(message) = result {
-                state.requested_media = None;
-                view.set_status(UiStatus::error(message), cx);
-            }
-        }
+        Event::SearchState(_) if view.has_detail_preview() => {}
         Event::SearchState(result) => match result {
             AsyncState::Loading => {
                 view.set_search_results(Vec::new(), cx);
@@ -1078,50 +1080,44 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 );
             }
         }
+        Event::MediaDetails { request, result } => {
+            let Some(id) = view.loading_detail(request) else {
+                return;
+            };
+            match result {
+                Ok(opened) if opened.media.id == id => {
+                    let is_series = opened.media.kind == kadr_engine::catalog::MediaKind::Series;
+                    let card = models::media_card(*opened.media);
+                    state.set_media_target(Some(card.id.clone()), None);
+                    view.finish_detail(card, cx);
+                    view.set_media_favorite(opened.favorite, cx);
+                    if is_series
+                        && let Some((season, number)) = view.preferred_episode()
+                        && state.dispatch(Command::SelectEpisode(season, number), view, cx)
+                    {
+                        state.episode = Some((season, number));
+                        view.set_catalog_episode(state.episode, cx);
+                    }
+                }
+                Ok(_) => view.set_detail_error("Каталог вернул другую карточку.", cx),
+                Err(message) => view.set_detail_error(message, cx),
+            }
+        }
         Event::MediaSelected {
             media,
             favorite,
             episode,
         } => {
-            let media_id = media.as_ref().map(|media| media.id.clone());
-            // Details/favorite replies never get to replace a newer requested card.
-            if let Some(requested) = &state.requested_media {
-                if media_id.as_deref() != Some(requested.media_id.as_str()) {
-                    return;
-                }
-                if requested.navigation != view.navigation_revision() {
-                    state.requested_media = None;
-                    return;
-                }
+            if view.has_detail_preview() {
+                return;
             }
-            let is_movie = media
-                .as_ref()
-                .is_some_and(|media| media.kind == kadr_engine::catalog::MediaKind::Movie);
-            let opened_card = state.requested_media.take().filter(|request| {
-                request.should_prefetch(media_id.as_deref(), true, view.navigation_revision())
-            });
-            if state.media_id != media_id {
-                state.source_requests.begin();
-                state.media_id = media_id;
-            }
-            state.episode = episode;
+            state.set_media_target(media.as_ref().map(|media| media.id.clone()), episode);
             view.set_media_detail(media.map(|media| models::media_card(*media)), cx);
             view.set_catalog_episode(episode, cx);
             if matches!(state.next_episode, NextEpisodeTransition::Switching { .. }) {
                 view.remember_selected_episode();
             }
             view.set_media_favorite(favorite, cx);
-            if opened_card.is_some()
-                && view.detail_visible()
-                && state.ready
-                && !state.closed
-                && !is_movie
-                && let Some((season, number)) = view.preferred_episode()
-                && state.dispatch(Command::SelectEpisode(season, number), view, cx)
-            {
-                state.episode = Some((season, number));
-                view.set_catalog_episode(state.episode, cx);
-            }
         }
         Event::SourceDiscovery {
             media_id,
@@ -1387,7 +1383,6 @@ fn select_source(
         match result {
             Ok(source) => {
                 if state.dispatch(Command::ImportSource { source, attach }, view, cx) {
-                    state.requested_media = None;
                     state.watch_resume = true;
                     state.movie_choice = MovieChoice::Explicit;
                     state.sources.prepare();

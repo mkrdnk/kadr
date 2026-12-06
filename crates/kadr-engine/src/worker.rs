@@ -35,7 +35,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::playback::{Stream, engine_options};
 use super::{
-    AsyncState, BrowseCatalog, Command, Event, FileChoice, Level, PlaybackOverrides,
+    AsyncState, BrowseCatalog, Command, Event, FileChoice, Level, OpenedMedia, PlaybackOverrides,
     PlaybackPreferences, Request, TorrentTransferStatus, TransferStatus, catalog,
 };
 
@@ -185,7 +185,7 @@ enum CatalogAnswer {
     Page(u64, Result<catalog::CatalogPage, String>),
     Genres(MediaKind, Result<Vec<catalog::Genre>, String>),
     Search(Result<Vec<Media>, String>),
-    Details(Result<Box<Media>, String>),
+    Details(Option<u64>, Result<Box<Media>, String>),
     LibraryDetails(Box<Media>),
     Sources(crate::resolver::ProviderResult),
 }
@@ -479,6 +479,7 @@ impl Worker {
             && matches!(
                 &request.command,
                 Command::OpenMedia(_)
+                    | Command::OpenMediaDetails { .. }
                     | Command::SelectEpisode(..)
                     | Command::AssignEpisode(..)
                     | Command::ImportSource { .. }
@@ -569,36 +570,11 @@ impl Worker {
                 self.catalog_answer(CatalogResult {
                     revision: self.catalog_revision,
                     cancel,
-                    answer: CatalogAnswer::Details(Ok(media)),
+                    answer: CatalogAnswer::Details(None, Ok(media)),
                 });
             }
-            Command::OpenMedia(id) => {
-                if !self.idle() {
-                    return;
-                }
-                self.reset_tracker_prompt();
-                self.discovery.clear();
-                self.media = None;
-                self.episode = None;
-                self.episode_explicit = false;
-                self.selection = None;
-                self.send(Event::SearchState(AsyncState::Loading));
-                let revision = self.catalog_revision;
-                let client = self.catalog.clone();
-                let output = self.catalog_results.clone();
-                self.catalog_jobs.spawn(async move {
-                    let result = client
-                        .details(&id, &cancel)
-                        .await
-                        .map(Box::new)
-                        .map_err(settings::catalog_error);
-                    let _ = output.send(CatalogResult {
-                        revision,
-                        cancel,
-                        answer: CatalogAnswer::Details(result),
-                    });
-                });
-            }
+            Command::OpenMedia(id) => self.open_media(id, None, cancel),
+            Command::OpenMediaDetails { id, request } => self.open_media(id, Some(request), cancel),
             Command::PrefetchMovieSources(id) => self.prefetch_movie(&id, cancel),
             Command::CancelMoviePrefetch => self.discovery.cancel_movie_prefetch(),
             Command::FindPopcornSources { refresh } => {
@@ -1021,6 +997,42 @@ impl Worker {
         }
     }
 
+    fn open_media(&mut self, id: String, request: Option<u64>, cancel: CancellationToken) {
+        if !self.idle() {
+            if let Some(request) = request {
+                self.send(Event::MediaDetails {
+                    request,
+                    result: Err("Сначала остановите текущую сессию.".into()),
+                });
+            }
+            return;
+        }
+        self.reset_tracker_prompt();
+        self.discovery.clear();
+        self.media = None;
+        self.episode = None;
+        self.episode_explicit = false;
+        self.selection = None;
+        if request.is_none() {
+            self.send(Event::SearchState(AsyncState::Loading));
+        }
+        let revision = self.catalog_revision;
+        let client = self.catalog.clone();
+        let output = self.catalog_results.clone();
+        self.catalog_jobs.spawn(async move {
+            let result = client
+                .details(&id, &cancel)
+                .await
+                .map(Box::new)
+                .map_err(settings::catalog_error);
+            let _ = output.send(CatalogResult {
+                revision,
+                cancel,
+                answer: CatalogAnswer::Details(request, result),
+            });
+        });
+    }
+
     fn catalog_answer(&mut self, result: CatalogResult) {
         if result.revision != self.catalog_revision || result.cancel.is_cancelled() {
             return;
@@ -1060,15 +1072,20 @@ impl Worker {
                 Ok(media) => AsyncState::Ready(media),
                 Err(message) => AsyncState::Error(message),
             })),
-            CatalogAnswer::Details(result) => match result {
+            CatalogAnswer::Details(request, result) => match result {
                 Ok(media) => {
                     let media = *media;
                     if self.active.is_some() {
-                        self.status(
-                            Level::Warning,
-                            "Остановите просмотр перед выбором другого произведения.",
-                        );
-                        self.send(Event::SearchState(AsyncState::Ready(Vec::new())));
+                        let message = "Остановите просмотр перед выбором другого произведения.";
+                        if let Some(request) = request {
+                            self.send(Event::MediaDetails {
+                                request,
+                                result: Err(message.into()),
+                            });
+                        } else {
+                            self.status(Level::Warning, message);
+                            self.send(Event::SearchState(AsyncState::Ready(Vec::new())));
+                        }
                         return;
                     }
                     let record = media_record(&media);
@@ -1090,15 +1107,34 @@ impl Worker {
                         playable: false,
                         suggested_filename: String::new(),
                     });
-                    self.send(Event::SearchState(AsyncState::Ready(Vec::new())));
-                    self.send(Event::MediaSelected {
-                        media: Some(Box::new(media)),
-                        favorite,
-                        episode: None,
-                    });
+                    if let Some(request) = request {
+                        self.send(Event::MediaDetails {
+                            request,
+                            result: Ok(OpenedMedia {
+                                media: Box::new(media),
+                                favorite,
+                            }),
+                        });
+                    } else {
+                        self.send(Event::SearchState(AsyncState::Ready(Vec::new())));
+                        self.send(Event::MediaSelected {
+                            media: Some(Box::new(media)),
+                            favorite,
+                            episode: None,
+                        });
+                    }
                     self.send(Event::SourcesState(AsyncState::Ready(Vec::new())));
                 }
-                Err(message) => self.send(Event::SearchState(AsyncState::Error(message))),
+                Err(message) => {
+                    if let Some(request) = request {
+                        self.send(Event::MediaDetails {
+                            request,
+                            result: Err(message),
+                        });
+                    } else {
+                        self.send(Event::SearchState(AsyncState::Error(message)));
+                    }
+                }
             },
             CatalogAnswer::Sources(result) => self.provider_answer(result),
         }

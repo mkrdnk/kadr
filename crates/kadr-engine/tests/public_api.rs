@@ -219,6 +219,21 @@ fn browse_is_explicit_and_uses_its_own_gated_event_stream() {
     assert!(
         matches!(result, Event::BrowseState(AsyncState::Error(message)) if !message.is_empty())
     );
+    assert!(engine.dispatch(Command::OpenMediaDetails {
+        id: "trakt:movie:123".into(),
+        request: 17,
+    }));
+    let response = wait(&mut events, |event| {
+        assert!(!matches!(
+            event,
+            Event::SearchState(_) | Event::MediaSelected { .. }
+        ));
+        matches!(event, Event::MediaDetails { .. })
+    });
+    assert!(matches!(
+        response,
+        Event::MediaDetails { request: 17, result: Err(message) } if !message.is_empty()
+    ));
     assert!(engine.dispatch(Command::Cancel));
     wait(&mut events, |event| {
         assert!(!matches!(event, Event::BrowseState(_)));

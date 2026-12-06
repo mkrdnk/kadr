@@ -190,6 +190,14 @@ impl CatalogState {
         self.movies.ids.contains(id) || self.shows.ids.contains(id)
     }
 
+    pub fn media(&self, id: &str) -> Option<&MediaCard> {
+        self.movies
+            .items
+            .iter()
+            .chain(&self.shows.items)
+            .find(|media| media.id == id)
+    }
+
     /// Opt-out invalidates pending work without reusing request identities.
     pub fn reset(&mut self) {
         self.movies = CatalogListing::new(MediaKind::Movie);
