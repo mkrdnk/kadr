@@ -10,6 +10,7 @@ mod catalog_page;
 mod cinema;
 mod detail;
 mod dialogs;
+mod downloads;
 mod icons;
 mod input;
 mod modal;
@@ -23,6 +24,10 @@ mod window_chrome;
 
 pub use catalog_page::{CatalogGenre, CatalogPage, CatalogRequest, CatalogSort};
 pub use detail::{DetailRating, EpisodeProgress, PlaybackProgress};
+pub use downloads::{
+    DownloadAction, DownloadId, DownloadItem, DownloadState, DownloadTarget, DownloadTitle,
+    DownloadsView,
+};
 pub use icons::IconAssets;
 pub use model::*;
 pub use palette::set_theme;
@@ -87,6 +92,9 @@ pub struct KadrView {
     source_quality: SourceQuality,
     source_order_seeds: bool,
     navigation_revision: u64,
+    collapsed_download_seasons: std::collections::HashSet<(String, u16)>,
+    download_removal: Option<downloads::DownloadRemoval>,
+    session_details: bool,
 }
 
 impl EventEmitter<UiEvent> for KadrView {}
@@ -118,6 +126,10 @@ enum Command {
     ScrollResume(i8),
     BackToResults,
     RetryDetail,
+    ToggleDownloadSeason((String, u16)),
+    AskRemoveDownload(DownloadTarget),
+    ConfirmRemoveDownload,
+    ToggleSessionDetails,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -322,6 +334,9 @@ impl KadrView {
         if !active {
             self.model.session_stopping = false;
         }
+        if !self.model.session_visible() {
+            self.session_details = false;
+        }
         cx.notify();
     }
 
@@ -430,6 +445,7 @@ impl KadrView {
     }
 
     pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.download_removal = None;
         if section == Section::Search {
             self.run_command(&Command::OpenSearch, cx);
             return;
@@ -449,6 +465,9 @@ impl KadrView {
         self.modal_from = None;
         self.change_section(section, cx);
         self.detail_open = false;
+        if section == Section::Transfers {
+            cx.emit(UiEvent::Download(DownloadAction::Refresh));
+        }
     }
 
     fn change_section(&mut self, section: Section, cx: &mut Context<Self>) {
@@ -511,6 +530,7 @@ impl KadrView {
     }
 
     fn show_overlay(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.download_removal = None;
         if self.opens_overlay(section) {
             self.modal_from = Some(self.page());
             if self.model.section == section {
@@ -818,6 +838,9 @@ impl KadrView {
 
     pub fn set_transfer(&mut self, transfer: Option<TransferView>, cx: &mut Context<Self>) {
         self.model.transfer = transfer;
+        if !self.model.session_visible() {
+            self.session_details = false;
+        }
         cx.notify();
     }
 
@@ -923,8 +946,42 @@ impl KadrView {
                 cx.emit(UiEvent::SetSidebarCollapsed(!self.sidebar_collapsed))
             }
             Command::CloseOverlay => {
-                self.record_navigation();
-                self.dismiss_overlay(cx);
+                if self.download_removal.take().is_some() {
+                    cx.notify();
+                } else {
+                    self.record_navigation();
+                    self.dismiss_overlay(cx);
+                }
+            }
+            Command::ToggleDownloadSeason(key) => {
+                if !self.collapsed_download_seasons.remove(key) {
+                    self.collapsed_download_seasons.insert(key.clone());
+                }
+                cx.notify();
+            }
+            Command::AskRemoveDownload(target) => {
+                self.download_removal = self
+                    .model
+                    .downloads
+                    .as_ref()
+                    .and_then(|view| downloads::DownloadRemoval::new(view, target.clone()));
+                cx.notify();
+            }
+            Command::ConfirmRemoveDownload => {
+                if self.download_removal.as_ref().is_some_and(|removal| {
+                    self.model
+                        .downloads
+                        .as_ref()
+                        .is_some_and(|view| removal.matches(view))
+                }) && let Some(removal) = self.download_removal.take()
+                {
+                    cx.emit(UiEvent::Download(DownloadAction::Remove(removal.target)));
+                    cx.notify();
+                }
+            }
+            Command::ToggleSessionDetails => {
+                self.session_details = self.model.session_visible() && !self.session_details;
+                cx.notify();
             }
             Command::Catalog(kind, action) => {
                 if self.catalog_enabled()
@@ -1008,26 +1065,31 @@ impl KadrView {
                         cx.notify();
                     }
                     UiEvent::OpenMedia(_)
+                    | UiEvent::OpenDownloadedMedia(_)
                     | UiEvent::OpenLibrary(_)
                     | UiEvent::ResumeLibrary(_)
                     | UiEvent::OpenNextEpisode(_) => {
-                        let preview = if let UiEvent::OpenMedia(id) = event {
-                            self.model
+                        let media = match event {
+                            UiEvent::OpenMedia(id) => self
+                                .model
                                 .results
                                 .iter()
                                 .chain(&self.model.movies)
                                 .chain(&self.model.shows)
                                 .chain(&self.model.media)
                                 .find(|media| media.id == *id)
-                                .or_else(|| self.catalogs.media(id))
-                                .map(|media| detail::DetailPreview {
-                                    id: id.clone(),
-                                    title: media.title.clone(),
-                                    error: None,
-                                })
-                        } else {
-                            None
+                                .or_else(|| self.catalogs.media(id)),
+                            UiEvent::OpenDownloadedMedia(id) => {
+                                self.download_title(id).map(|title| &title.media)
+                            }
+                            _ => None,
                         };
+                        let preview = media.map(|media| detail::DetailPreview {
+                            id: media.id.clone(),
+                            title: media.title.clone(),
+                            error: None,
+                            downloaded: matches!(event, UiEvent::OpenDownloadedMedia(_)),
+                        });
                         // Opening another card can keep the same section.
                         if self.model.section != Section::Sources || self.detail_open {
                             self.cancel_detail_sources(cx);
@@ -1040,6 +1102,10 @@ impl KadrView {
                         self.model.media = None;
                         self.change_section(self.detail_from, cx);
                         self.detail_preview = preview;
+                    }
+                    UiEvent::Retry(Section::Transfers) => {
+                        cx.emit(UiEvent::Download(DownloadAction::Refresh));
+                        return;
                     }
                     UiEvent::SelectEpisode { season, number } => {
                         self.model.movie_watch_pending = false;
@@ -1097,20 +1163,27 @@ impl KadrView {
                 cx.notify();
             }
             Command::RetryDetail => {
-                if !self.model.playback_active
-                    && !self.model.preparing
+                if self
+                    .detail_preview
+                    .as_ref()
+                    .is_some_and(|preview| self.can_retry_detail(preview))
                     && let Some(mut preview) = self
                         .detail_preview
                         .take_if(|preview| preview.error.is_some())
                 {
                     self.record_navigation();
                     preview.error = None;
-                    cx.emit(UiEvent::OpenMedia(preview.id.clone()));
+                    cx.emit(preview.open_event());
                     self.detail_preview = Some(preview);
                     cx.notify();
                 }
             }
         }
+    }
+
+    fn can_retry_detail(&self, preview: &detail::DetailPreview) -> bool {
+        self.model.can_open_resume()
+            && (!preview.downloaded || self.download_title(&preview.id).is_some())
     }
 
     fn button(
@@ -1277,27 +1350,19 @@ impl KadrView {
                     cx,
                 ))
             })
-            .when(matches!(state, SectionState::Loading(_)), |card| {
-                card.child(self.button(
-                    "cancel-section",
-                    "Отменить",
-                    Command::Emit(UiEvent::Cancel(section)),
-                    false,
-                    true,
-                    cx,
-                ))
-            })
-    }
-
-    fn open_source_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.button(
-            "go-to-sources",
-            "Открыть свой источник",
-            Command::OpenSource,
-            true,
-            true,
-            cx,
-        )
+            .when(
+                section != Section::Transfers && matches!(state, SectionState::Loading(_)),
+                |card| {
+                    card.child(self.button(
+                        "cancel-section",
+                        "Отменить",
+                        Command::Emit(UiEvent::Cancel(section)),
+                        false,
+                        true,
+                        cx,
+                    ))
+                },
+            )
     }
 
     fn visible_sources(&self) -> Vec<&SourceRow> {
@@ -1348,7 +1413,7 @@ impl Render for KadrView {
             self.focus = Some(focus);
         }
         self.sync_source_dialog();
-        let modal_active = self.modal_from.is_some();
+        let modal_active = self.modal_from.is_some() || self.download_removal.is_some();
         self.modal_focus.update(modal_active, window, cx);
         if self.search_focus && self.model.section == Section::Search {
             if let Some(inputs) = &self.inputs {
@@ -1405,7 +1470,7 @@ impl Render for KadrView {
                     self.render_catalog_page(section, content_width, cx)
                 }
                 Section::Library | Section::History => self.library(section, cx),
-                Section::Transfers => utility_page(section, self.transfers(cx)),
+                Section::Transfers => self.downloads_page(cx),
             }
         };
         let status_color = match self.model.status.level {
@@ -1415,12 +1480,17 @@ impl Render for KadrView {
         };
 
         let session_visible = self.model.session_visible();
+        let session_details = session_visible && self.session_details && !modal_active;
         let next_episode = self.model.next_episode.as_ref().filter(|episode| {
             !self.model.playback_active || episode.state != NextEpisodeState::Available
         });
         let clearance = if session_visible || next_episode.is_some() {
             16. + if session_visible {
                 dialogs::SESSION_HEIGHT
+            } else {
+                0.
+            } + if session_details {
+                dialogs::SESSION_DETAILS_HEIGHT
             } else {
                 0.
             } + if next_episode.is_some() {
@@ -1445,9 +1515,14 @@ impl Render for KadrView {
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
-                if key == "tab" && this.modal_from.is_some() {
+                let modal_active = this.modal_from.is_some() || this.download_removal.is_some();
+                if key == "tab" && modal_active {
                     this.modal_focus
                         .cycle(event.keystroke.modifiers.shift, window, cx);
+                } else if key == "escape" && modal_active {
+                    this.run_command(&Command::CloseOverlay, cx);
+                } else if this.download_removal.is_some() {
+                    return;
                 } else if !this.model.preparing
                     && key == "o"
                     && event.keystroke.modifiers.secondary()
@@ -1456,8 +1531,6 @@ impl Render for KadrView {
                     this.run_command(&Command::OpenSource, cx);
                 } else if key == "k" && event.keystroke.modifiers.secondary() {
                     this.run_command(&Command::OpenSearch, cx);
-                } else if key == "escape" && this.modal_from.is_some() {
-                    this.run_command(&Command::CloseOverlay, cx);
                 } else if key == "escape" && this.model.preparing {
                     this.run_command(&Command::Emit(UiEvent::Stop), cx);
                 } else if this.model.section == Section::Search {
@@ -1533,12 +1606,18 @@ impl Render for KadrView {
                             ),
                     ),
             )
-            .when(session_visible, |root| {
+            .when(self.model.preparing, |root| {
                 root.child(div().absolute().inset_0().bg(gpui::rgba(0x08080a18)))
             })
             .when_some(overlay, |root, layer| root.child(layer))
             .when(clearance > 0., |root| {
-                root.child(self.playback_panel(width, session_visible, next_episode, cx))
+                root.child(self.playback_panel(
+                    width,
+                    session_visible,
+                    session_details,
+                    next_episode,
+                    cx,
+                ))
             });
         window_chrome::frame(
             window,

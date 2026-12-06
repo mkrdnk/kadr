@@ -193,7 +193,10 @@ mod tests {
     fn local_title_artwork_loads_and_updates_without_catalog_networking() {
         use std::{fs, time::Duration};
 
-        use crate::LocalArtwork;
+        use crate::{
+            DownloadAction, DownloadId, DownloadItem, DownloadState, DownloadTitle, DownloadsView,
+            LocalArtwork, MediaCard, Section, UiEvent,
+        };
 
         // A 1×1 RGB PNG in the managed store's usual .image format.
         let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\x90\xd0\x0b\x07\x00\x00\xff\x00\x9e\xfb\x82\x17+\x00\x00\x00\x00IEND\xaeB\x60\x82";
@@ -236,6 +239,37 @@ mod tests {
                 assert_eq!(bitmap.size(0), gpui::size(1.into(), 1.into()));
                 assert_eq!(load(backdrop, cx).size(0), bitmap.size(0));
                 assert!(view.poster_source("trakt:movie:456", poster_url).is_none());
+
+                let id = DownloadId::new(1);
+                view.set_downloads(
+                    DownloadsView {
+                        titles: vec![DownloadTitle {
+                            media: MediaCard {
+                                id: media_id.into(),
+                                title: "Скачанный фильм".into(),
+                                poster_url: poster_url.map(str::to_owned),
+                                ..MediaCard::default()
+                            },
+                            items: vec![DownloadItem {
+                                id,
+                                episode: None,
+                                state: DownloadState::Ready,
+                                verified_bytes: 1024,
+                                total_bytes: Some(1024),
+                                quality: None,
+                                language: None,
+                            }],
+                        }],
+                        used_bytes: 1024,
+                        free_bytes: None,
+                    },
+                    cx,
+                );
+                view.run_command(&Command::Navigate(Section::Transfers), cx);
+                assert_eq!(view.page(), Section::Transfers);
+                assert!(!view.catalog_enabled());
+                assert!(view.accepts(&UiEvent::Download(DownloadAction::Play(id))));
+                let _screen = view.downloads_page(cx);
 
                 view.set_local_artwork(
                     media_id.into(),
