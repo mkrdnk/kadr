@@ -4,17 +4,24 @@ use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value, value};
 
 use crate::{
     CacheLimit, Error, PlayerChoice, PlayerPreference, RateLimit, Result, SubtitlePreference,
-    UserSettings,
+    ThemePreference, UserSettings,
     paths::{decode_path, encode_path},
 };
 
 pub(super) fn decode(document: &DocumentMut) -> Result<UserSettings> {
     let mut settings = UserSettings::default();
+    let appearance = Section::from_document(document, "appearance")?;
     let playback = Section::from_document(document, "playback")?;
     let catalog = Section::from_document(document, "catalog")?;
     let network = Section::from_document(document, "network")?;
     let cache = Section::from_document(document, "cache")?;
 
+    settings.theme = appearance.read("theme", settings.theme, |item| match item.as_str()? {
+        "system" => Some(ThemePreference::System),
+        "light" => Some(ThemePreference::Light),
+        "dark" => Some(ThemePreference::Dark),
+        _ => None,
+    })?;
     settings.default_player = playback.read("player", settings.default_player, parse_player)?;
     settings.preferred_resolution = playback.read("resolution", None, |item| {
         if item.as_str() == Some("auto") {
@@ -72,6 +79,17 @@ pub(super) fn decode(document: &DocumentMut) -> Result<UserSettings> {
 
 pub(super) fn encode(settings: &UserSettings) -> DocumentMut {
     let mut document = DocumentMut::new();
+    let mut appearance = Table::new();
+    appearance.insert(
+        "theme",
+        value(match settings.theme {
+            ThemePreference::System => "system",
+            ThemePreference::Light => "light",
+            ThemePreference::Dark => "dark",
+        }),
+    );
+    document.insert("appearance", Item::Table(appearance));
+
     let mut playback = Table::new();
     playback.insert(
         "player",

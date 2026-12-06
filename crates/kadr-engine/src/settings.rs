@@ -2,7 +2,7 @@ use std::{fmt, path::PathBuf};
 
 use crate::{NetworkLimits, PlayerPreference, RateLimit, Settings, SettingsSection};
 
-pub use kadr_storage::{CacheLimit, SubtitlePreference};
+pub use kadr_storage::{CacheLimit, SubtitlePreference, ThemePreference};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PlayerChoice {
@@ -13,6 +13,7 @@ pub enum PlayerChoice {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct UserSettings {
+    pub theme: ThemePreference,
     pub default_player: PlayerChoice,
     pub preferred_resolution: Option<u16>,
     pub preferred_language: Option<String>,
@@ -40,6 +41,7 @@ impl Default for UserSettings {
 impl From<kadr_storage::UserSettings> for UserSettings {
     fn from(value: kadr_storage::UserSettings) -> Self {
         Self {
+            theme: value.theme,
             default_player: match value.default_player {
                 kadr_storage::PlayerChoice::Auto => PlayerChoice::Auto,
                 kadr_storage::PlayerChoice::Explicit(player) => {
@@ -82,6 +84,7 @@ impl UserSettings {
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum SettingsPatch {
+    Theme(ThemePreference),
     DefaultPlayer(PlayerChoice),
     PreferredResolution(Option<u16>),
     PreferredLanguage(Option<String>),
@@ -117,6 +120,7 @@ impl SettingsPatch {
         use kadr_storage::SettingsPatch as Storage;
 
         match self {
+            Self::Theme(value) => Storage::Theme(value),
             Self::DefaultPlayer(choice) => Storage::DefaultPlayer(match choice {
                 PlayerChoice::Auto => kadr_storage::PlayerChoice::Auto,
                 PlayerChoice::Explicit(player) => {

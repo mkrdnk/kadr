@@ -3,7 +3,7 @@ use std::{fs, path::PathBuf, sync::Barrier};
 use kadr_storage::{
     AppPaths, AppState, AppStatePatch, CacheLimit, Error, PlayerChoice, PlayerPreference,
     RateLimit, Settings, SettingsFile, SettingsPatch, SettingsSection, SourcePreferences, Storage,
-    SubtitlePreference, TorznabConfig, UserSettings, WindowBounds,
+    SubtitlePreference, ThemePreference, TorznabConfig, UserSettings, WindowBounds,
 };
 use rusqlite::Connection;
 
@@ -27,6 +27,7 @@ fn fresh_profile_uses_auto_and_private_config_directory() {
     assert!(!file.path().exists());
     let settings = file.load_or_migrate(&mut store).unwrap();
     assert_eq!(settings, UserSettings::default());
+    assert_eq!(settings.theme, ThemePreference::System);
     assert_eq!(settings.default_player, PlayerChoice::Auto);
     assert_eq!(settings.cache_limit, CacheLimit::Auto);
     assert_eq!(settings.preferred_resolution, None);
@@ -99,6 +100,7 @@ fn migrated_profile_keeps_effective_values_and_never_uses_sqlite_again_after_del
 
     let mut store = Storage::open_default(&paths).unwrap();
     let migrated = file.load_or_migrate(&mut store).unwrap();
+    assert_eq!(migrated.theme, ThemePreference::System);
     assert_eq!(
         migrated.default_player,
         PlayerChoice::Explicit(PlayerPreference::Vlc)
@@ -129,10 +131,9 @@ fn migrated_profile_keeps_effective_values_and_never_uses_sqlite_again_after_del
     fs::remove_file(file.path()).unwrap();
     drop(store);
     let mut store = Storage::open_default(&paths).unwrap();
-    assert_eq!(
-        file.load_or_migrate(&mut store).unwrap(),
-        UserSettings::recovery_defaults()
-    );
+    let recovered = file.load_or_migrate(&mut store).unwrap();
+    assert_eq!(recovered, UserSettings::recovery_defaults());
+    assert_eq!(recovered.theme, ThemePreference::System);
     assert!(store.load_app_state().unwrap().sidebar_collapsed);
 }
 
@@ -180,6 +181,7 @@ fn a_preexisting_valid_document_takes_precedence_over_the_legacy_profile() {
         PlayerChoice::Explicit(PlayerPreference::Vlc)
     );
     assert_eq!(settings.cache_limit, CacheLimit::Auto);
+    assert_eq!(settings.theme, ThemePreference::System);
     assert_eq!(fs::read(file.path()).unwrap(), manual);
     #[cfg(unix)]
     {
@@ -194,6 +196,62 @@ fn a_preexisting_valid_document_takes_precedence_over_the_legacy_profile() {
         file.load_or_migrate(&mut store).unwrap(),
         UserSettings::recovery_defaults()
     );
+}
+
+#[test]
+fn theme_round_trips_when_patching_an_old_document() {
+    let (_root, paths, file) = profile();
+    let mut store = Storage::open_default(&paths).unwrap();
+    let original = "[playback]\nplayer = 'vlc' # from editor\n";
+    fs::write(file.path(), original).unwrap();
+
+    for (theme, name) in [
+        (ThemePreference::Light, "light"),
+        (ThemePreference::Dark, "dark"),
+        (ThemePreference::System, "system"),
+    ] {
+        let saved = file.patch(&mut store, SettingsPatch::Theme(theme)).unwrap();
+        assert_eq!(saved.theme, theme);
+        assert_eq!(file.load_or_migrate(&mut store).unwrap(), saved);
+        let contents = fs::read_to_string(file.path()).unwrap();
+        assert!(contents.contains(original));
+        assert!(contents.contains(&format!("[appearance]\ntheme = \"{name}\"")));
+    }
+}
+
+#[test]
+fn appearance_without_theme_uses_system() {
+    let (_root, paths, file) = profile();
+    let mut store = Storage::open_default(&paths).unwrap();
+    let original = "[appearance]\n# Reserved for appearance preferences\n";
+    fs::write(file.path(), original).unwrap();
+    assert_eq!(
+        file.load_or_migrate(&mut store).unwrap().theme,
+        ThemePreference::System
+    );
+    assert_eq!(fs::read_to_string(file.path()).unwrap(), original);
+}
+
+#[test]
+fn invalid_appearance_prevents_theme_patch_and_preserves_the_document() {
+    let (_root, paths, file) = profile();
+    let mut store = Storage::open_default(&paths).unwrap();
+    for (contents, field) in [
+        ("appearance = 'dark'\n", "appearance"),
+        ("[appearance]\ntheme = true\n", "theme"),
+        ("[appearance]\ntheme = 'invalid'\n", "theme"),
+    ] {
+        fs::write(file.path(), contents).unwrap();
+        assert!(matches!(
+            file.load_or_migrate(&mut store),
+            Err(Error::InvalidSettingsFile(key)) if key == field
+        ));
+        assert!(matches!(
+            file.patch(&mut store, SettingsPatch::Theme(ThemePreference::Dark)),
+            Err(Error::InvalidSettingsFile(key)) if key == field
+        ));
+        assert_eq!(fs::read_to_string(file.path()).unwrap(), contents);
+    }
 }
 
 #[cfg(unix)]
@@ -392,7 +450,15 @@ fn bad_update_leaves_valid_settings_intact() {
 fn patch_many_preserves_the_document_on_failure_and_merges_on_success() {
     let (_root, paths, file) = profile();
     let mut store = Storage::open_default(&paths).unwrap();
-    let original = "[playback]\nplayer = 'vlc' # from editor\n[extensions]\nflag = true\n";
+    let original = "\
+[playback]
+player = 'vlc' # from editor
+[appearance]
+theme = 'system' # theme comment
+other = true
+[extensions]
+flag = true
+";
     fs::write(file.path(), original).unwrap();
 
     assert!(matches!(
@@ -400,6 +466,7 @@ fn patch_many_preserves_the_document_on_failure_and_merges_on_success() {
             &mut store,
             &[
                 SettingsPatch::CatalogEnabled(false),
+                SettingsPatch::Theme(ThemePreference::Dark),
                 SettingsPatch::MaxConnections(0)
             ],
         ),
@@ -412,11 +479,13 @@ fn patch_many_preserves_the_document_on_failure_and_merges_on_success() {
             &mut store,
             &[
                 SettingsPatch::CatalogEnabled(false),
+                SettingsPatch::Theme(ThemePreference::Dark),
                 SettingsPatch::MaxConnections(12),
             ],
         )
         .unwrap();
     assert!(!saved.catalog_enabled);
+    assert_eq!(saved.theme, ThemePreference::Dark);
     assert_eq!(saved.network.max_connections, 12);
     assert_eq!(
         saved.default_player,
@@ -424,6 +493,7 @@ fn patch_many_preserves_the_document_on_failure_and_merges_on_success() {
     );
     let contents = fs::read_to_string(file.path()).unwrap();
     assert!(contents.contains("player = 'vlc' # from editor"));
+    assert!(contents.contains("theme = \"dark\" # theme comment\nother = true"));
     assert!(contents.contains("flag = true"));
 }
 

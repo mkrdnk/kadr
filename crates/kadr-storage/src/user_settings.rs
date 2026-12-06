@@ -26,10 +26,19 @@ pub enum SubtitlePreference {
     Off,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 /// User settings shared between the settings file and the engine.
 /// A missing resolution or language selects Auto.
 #[derive(Clone, PartialEq, Eq)]
 pub struct UserSettings {
+    pub theme: ThemePreference,
     pub default_player: PlayerChoice,
     /// Preferred pixel height.
     pub preferred_resolution: Option<u16>,
@@ -54,6 +63,7 @@ impl Default for UserSettings {
     fn default() -> Self {
         let legacy = Settings::default();
         Self {
+            theme: ThemePreference::default(),
             default_player: PlayerChoice::Auto,
             preferred_resolution: None,
             preferred_language: None,
@@ -147,6 +157,7 @@ fn valid_language(value: &str) -> bool {
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum SettingsPatch {
+    Theme(ThemePreference),
     DefaultPlayer(PlayerChoice),
     PreferredResolution(Option<u16>),
     PreferredLanguage(Option<String>),
@@ -175,6 +186,7 @@ impl SettingsPatch {
     /// unrelated manual file edits mid-session.
     pub fn apply(&self, settings: &mut UserSettings) {
         match self {
+            Self::Theme(value) => settings.theme = *value,
             Self::DefaultPlayer(value) => settings.default_player = *value,
             Self::PreferredResolution(value) => settings.preferred_resolution = *value,
             Self::PreferredLanguage(value) => settings.preferred_language.clone_from(value),
