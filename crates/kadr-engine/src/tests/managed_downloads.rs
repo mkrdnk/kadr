@@ -317,7 +317,7 @@ fn replacement_and_exact_ready_bulk_removal_keep_other_jobs_exports_and_history(
     });
     app.command(Command::ClearDownloads(stale));
     app.wait("stale confirmation rejected", |event| {
-        matches!(event, Event::DownloadAction(Err(_)))
+        matches!(event, Event::DownloadClearResult(Err(_)))
     });
     assert_eq!(copy(&storage, &film, None).id, replacing.id);
     app.until(WAIT, "only new ready output remains", || {
@@ -340,7 +340,9 @@ fn replacement_and_exact_ready_bulk_removal_keep_other_jobs_exports_and_history(
     let film_copy = copy(&storage, &film, None);
     let episode_copy = copy(&storage, &series, Some((1, 1)));
     app.command(Command::ClearDownloads(confirmed));
-    succeed(&mut app);
+    app.wait("confirmed bulk deletion succeeded", |event| {
+        matches!(event, Event::DownloadClearResult(Ok(())))
+    });
     app.until(WAIT, "ready files only removed", || {
         !film_copy.path.exists() && !episode_copy.path.exists()
     });
