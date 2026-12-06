@@ -662,10 +662,10 @@ fn bind_picker_source(
     storage.link_source(&target, &source_id).unwrap();
 }
 
-fn picker_torrent_app(paths: &AppPaths) -> App {
+fn picker_app(paths: &AppPaths, torrents_enabled: bool) -> App {
     let mut storage = Storage::open_default(paths).unwrap();
     let mut settings = storage.load_settings().unwrap();
-    settings.network.torrents_enabled = true;
+    settings.network.torrents_enabled = torrents_enabled;
     settings.catalog_enabled = false;
     storage.save_settings(&settings).unwrap();
     let (backend, events) = Engine::start_with_network(
@@ -703,8 +703,7 @@ fn source_picker_film_confirms_exact_http_without_opening_playback() {
     let playback = HttpOrigin::new(vec![2; 2 * MIB], HttpBehavior::Stable);
     let download = HttpOrigin::new(vec![9; 8192], HttpBehavior::Stable);
     let movie = media(210, MediaKind::Movie);
-    let mut app = App::start(&paths);
-    app.ready();
+    let mut app = picker_app(&paths, false);
     open_picker_card(&mut app, &movie, &[]);
     app.command(Command::ImportSource {
         source: ManualSource::parse_link(&format!("http://{}/playing.mp4", playback.address))
@@ -725,6 +724,7 @@ fn source_picker_film_confirms_exact_http_without_opening_playback() {
     assert!(options.common.is_empty());
     assert_eq!(options.targets.len(), 1);
     assert_eq!(options.targets[0].episode, None);
+    assert_eq!(options.targets[0].sources[0].title, movie.title);
     assert!(options_stamp.is_current());
     let (_, review) = picker_review(&mut app, 1, vec![options.targets[0].sources[0].index]);
     let AsyncState::Ready(review) = review else {
@@ -754,7 +754,7 @@ fn source_picker_commits_exact_common_season_files_and_skips_pending_targets() {
         "pack.torrent",
         &["Show.S01E02.mkv", "Extras.txt", "Show.S01E01.mp4"],
     );
-    let mut app = picker_torrent_app(&paths);
+    let mut app = picker_app(&paths, true);
     open_picker_card(&mut app, &series, &[(1, 0), (2, 0)]);
     let mut storage = Storage::open_default(&paths).unwrap();
     bind_picker_source(&mut storage, &series, Some(1), &torrent);
@@ -831,7 +831,7 @@ fn source_picker_reports_ambiguous_and_unreleased_episodes_before_partial_confir
             "Show.S01E02-E03.mkv",
         ],
     );
-    let mut app = picker_torrent_app(&paths);
+    let mut app = picker_app(&paths, true);
     open_picker_card(&mut app, &series, &[(1, 0), (2, 0), (3, i64::MAX)]);
     let mut storage = Storage::open_default(&paths).unwrap();
     bind_picker_source(&mut storage, &series, Some(1), &ambiguous_pack);
@@ -903,7 +903,7 @@ fn source_picker_independent_choices_ignore_superseded_handles_and_confirmations
     let series = media(213, MediaKind::Series);
     let first = write_picker_torrent(root.path(), "first.torrent", &["Show.S01E01.mkv"]);
     let second = write_picker_torrent(root.path(), "second.torrent", &["Show.S01E02.mp4"]);
-    let mut app = picker_torrent_app(&paths);
+    let mut app = picker_app(&paths, true);
     open_picker_card(&mut app, &series, &[(1, 0), (2, 0)]);
     let mut storage = Storage::open_default(&paths).unwrap();
     bind_picker_source(&mut storage, &series, Some(1), &first);
@@ -975,8 +975,7 @@ fn source_picker_requires_fresh_confirmation_if_a_copy_appears_during_review() {
     let original = HttpOrigin::new(vec![2; 8192], HttpBehavior::Stable);
     let replacement = HttpOrigin::new(vec![8; 8192], HttpBehavior::StallHead);
     let movie = media(214, MediaKind::Movie);
-    let mut app = App::start(&paths);
-    app.ready();
+    let mut app = picker_app(&paths, false);
     open_picker_card(&mut app, &movie, &[]);
     let mut storage = Storage::open_default(&paths).unwrap();
     bind_picker_source(
