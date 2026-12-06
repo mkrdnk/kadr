@@ -11,7 +11,7 @@ use kadr_engine::{Event, catalog::is_public_catalog_image as allowed};
 use tokio::sync::Notify;
 
 #[path = "poster_cache.rs"]
-mod cache;
+pub(crate) mod cache;
 
 #[derive(Default)]
 struct PolicyState {
@@ -76,7 +76,12 @@ impl PosterPolicy {
 }
 
 pub struct Posters {
-    runtime: Arc<tokio::runtime::Runtime>,
+    runtime: tokio::runtime::Runtime,
+    images: PosterImages,
+}
+
+#[derive(Clone)]
+pub(crate) struct PosterImages {
     policy: PosterPolicy,
     cache: Arc<cache::Cache>,
 }
@@ -89,23 +94,103 @@ impl Posters {
         Self::with_cache_directory(policy, &directory)
     }
 
-    fn with_cache_directory(
+    pub(crate) fn with_cache_directory(
         policy: PosterPolicy,
         directory: &std::path::Path,
     ) -> std::io::Result<Self> {
         let cache = Arc::new(cache::Cache::open(directory)?);
-        let runtime = Arc::new(
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1)
-                .enable_all()
-                .build()?,
-        );
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()?;
         Ok(Self {
             runtime,
-            policy,
-            cache,
+            images: PosterImages { policy, cache },
         })
     }
+
+    pub(crate) fn images(&self) -> PosterImages {
+        self.images.clone()
+    }
+
+    pub(crate) fn spawn<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> tokio::task::JoinHandle<T> {
+        self.runtime.spawn(work)
+    }
+}
+
+impl PosterImages {
+    pub(crate) fn enabled(&self) -> bool {
+        self.policy.0.enabled.load(Ordering::Acquire)
+    }
+
+    /// Validate before touching the cache or making a request. Call on the
+    /// poster runtime so both desktop consumers use the same HTTP transport.
+    pub(crate) async fn image(&self, url: &str) -> gpui::http_client::Result<cache::Image> {
+        let changed = self.policy.0.changed.notified();
+        tokio::pin!(changed);
+        // Register before checking the shared flag: notify_waiters does
+        // not retain a permit for a future that has not been registered.
+        changed.as_mut().enable();
+        if !self.enabled() {
+            return Err(anyhow!("poster requests are disabled"));
+        }
+        let url = Url::parse(url).map_err(|_| anyhow!("invalid poster URL"))?;
+        if !allowed(&url) {
+            return Err(anyhow!("poster origin is not allowed"));
+        }
+        let fetch = cached_image(
+            self.cache.clone(),
+            url.as_str().to_owned(),
+            fetch_image(&self.policy, url),
+        );
+        tokio::select! {
+            biased;
+            () = &mut changed => Err(anyhow!("poster request cancelled")),
+            result = fetch => result,
+        }
+    }
+}
+
+async fn fetch_image(policy: &PosterPolicy, url: Url) -> gpui::http_client::Result<cache::Image> {
+    // Resolve the route when the request starts. A settings change drops the
+    // old client and cancels registered requests.
+    let reply = policy
+        .client()?
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| anyhow!("poster unavailable"))?;
+    if !reply.status().is_success() {
+        return Err(anyhow!("poster unavailable"));
+    }
+    let mime = reply
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(
+        mime.as_str(),
+        "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+    ) {
+        return Err(anyhow!("unsupported poster format"));
+    }
+    let mut chunks = reply.bytes_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(|_| anyhow!("poster read failed"))?;
+        if chunk.len() > cache::MAX_IMAGE_BYTES - bytes.len() {
+            return Err(anyhow!("poster too large"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    cache::Image::new(&mime, bytes).map_err(|_| anyhow!("invalid poster image"))
 }
 
 fn poster_client(proxy: Option<&str>) -> Result<reqwest::Client, reqwest::Error> {
@@ -144,70 +229,14 @@ impl HttpClient for Posters {
         &self,
         request: Request<AsyncBody>,
     ) -> BoxFuture<'static, gpui::http_client::Result<Response<AsyncBody>>> {
-        let policy = self.policy.clone();
-        let cache = self.cache.clone();
+        let images = self.images();
         let url = request.uri().to_string();
         let get = request.method() == gpui::http_client::Method::GET;
-        let task = self.runtime.spawn(async move {
-            let changed = policy.0.changed.notified();
-            tokio::pin!(changed);
-            // Register before checking the shared flag: notify_waiters does
-            // not retain a permit for a future that has not been registered.
-            changed.as_mut().enable();
-            if !get || !policy.0.enabled.load(Ordering::Acquire) {
+        let task = self.spawn(async move {
+            if !get {
                 return Err(anyhow!("poster requests are disabled"));
             }
-            let url = Url::parse(&url).map_err(|_| anyhow!("invalid poster URL"))?;
-            if !allowed(&url) {
-                return Err(anyhow!("poster origin is not allowed"));
-            }
-            let fetch = async {
-                let image = cached_image(cache, url.as_str().to_owned(), async {
-                    // Resolve the route when the request starts, not when
-                    // GPUI queues it. A settings change drops the old client.
-                    let reply = policy
-                        .client()?
-                        .get(url)
-                        .send()
-                        .await
-                        .map_err(|_| anyhow!("poster unavailable"))?;
-                    if !reply.status().is_success() {
-                        return Err(anyhow!("poster unavailable"));
-                    }
-                    let mime = reply
-                        .headers()
-                        .get(reqwest::header::CONTENT_TYPE)
-                        .and_then(|value| value.to_str().ok())
-                        .unwrap_or("")
-                        .split(';')
-                        .next()
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    if !matches!(
-                        mime.as_str(),
-                        "image/jpeg" | "image/png" | "image/webp" | "image/gif"
-                    ) {
-                        return Err(anyhow!("unsupported poster format"));
-                    }
-                    let mut chunks = reply.bytes_stream();
-                    let mut bytes = Vec::new();
-                    while let Some(chunk) = chunks.next().await {
-                        let chunk = chunk.map_err(|_| anyhow!("poster read failed"))?;
-                        if bytes.len() + chunk.len() > cache::MAX_IMAGE_BYTES {
-                            return Err(anyhow!("poster too large"));
-                        }
-                        bytes.extend_from_slice(&chunk);
-                    }
-                    cache::Image::new(&mime, bytes).map_err(|_| anyhow!("invalid poster image"))
-                })
-                .await?;
-                image_response(image)
-            };
-            tokio::select! {
-                biased;
-                () = &mut changed => Err(anyhow!("poster request cancelled")),
-                result = fetch => result,
-            }
+            image_response(images.image(&url).await?)
         });
         Box::pin(async move { task.await.map_err(|_| anyhow!("poster request stopped"))? })
     }
@@ -541,6 +570,7 @@ mod tests {
         let old_origin = "https://image.tmdb.org/t/p/w500/item.jpg";
         for key in [url, old_origin] {
             client
+                .images
                 .cache
                 .put(
                     key,
@@ -548,7 +578,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        assert!(client.cache.get(url).unwrap().is_some());
+        assert!(client.images.cache.get(url).unwrap().is_some());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

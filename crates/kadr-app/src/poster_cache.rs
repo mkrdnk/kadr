@@ -12,20 +12,20 @@
 #![forbid(unsafe_code)]
 use std::io;
 
-pub(super) const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_URL_BYTES: usize = 2048;
 const SLOTS: u64 = 64;
 const MAGIC: &[u8] = b"KADR-ARTWORK-1\0";
 const HEADER_BYTES: usize = MAGIC.len() + 2 + 1 + 4 + 8;
 const MAX_RECORD_BYTES: usize = HEADER_BYTES + MAX_URL_BYTES + MAX_IMAGE_BYTES;
 
-pub(super) struct Image {
-    pub(super) mime: &'static str,
-    pub(super) bytes: Vec<u8>,
+pub(crate) struct Image {
+    pub(crate) mime: &'static str,
+    pub(crate) bytes: Vec<u8>,
 }
 
 impl Image {
-    pub(super) fn new(mime: &str, bytes: Vec<u8>) -> io::Result<Self> {
+    pub(crate) fn new(mime: &str, bytes: Vec<u8>) -> io::Result<Self> {
         let mime = Self::validate(mime, &bytes)?;
         Ok(Self { mime, bytes })
     }
@@ -55,7 +55,7 @@ fn invalid() -> io::Error {
 
 // Stable across processes and Rust releases. This is an integrity checksum,
 // not an authentication mechanism: the cache directory must be private.
-fn checksum(parts: &[&[u8]]) -> u64 {
+pub(crate) fn checksum(parts: &[&[u8]]) -> u64 {
     parts
         .iter()
         .flat_map(|part| part.iter())
@@ -240,12 +240,7 @@ mod platform {
         Ok(marker)
     }
 
-    pub(crate) struct Cache {
-        path: PathBuf,
-        dir: File,
-        staging: File,
-        writer: Mutex<()>,
-    }
+    pub(crate) struct Cache(PrivateDirectory);
 
     impl Cache {
         pub(crate) fn migrate_legacy(path: &Path) {
@@ -264,12 +259,54 @@ mod platform {
                 return;
             }
             if let Ok(cache) = Self::open(&legacy)
-                && cache.dir.try_lock().is_ok()
+                && cache.0.dir.try_lock().is_ok()
             {
                 let _ = fs::rename(&legacy, path);
             }
         }
 
+        pub(crate) fn open(path: &Path) -> io::Result<Self> {
+            PrivateDirectory::open(path).map(Self)
+        }
+
+        fn record(&self, slot: &str) -> io::Result<Option<(String, Image)>> {
+            self.0
+                .read(slot, MAX_RECORD_BYTES)?
+                .map_or(Ok(None), |bytes| {
+                    // Validate even a collision before deciding it is ours to replace.
+                    let (url, image) = decode(&bytes)?;
+                    Ok(Some((url.to_owned(), image)))
+                })
+        }
+
+        pub(crate) fn get(&self, url: &str) -> io::Result<Option<Image>> {
+            if url.is_empty() || url.len() > MAX_URL_BYTES {
+                return Err(invalid());
+            }
+            let Some((stored_url, image)) = self.record(&slot(url))? else {
+                return Ok(None);
+            };
+            Ok((stored_url == url).then_some(image))
+        }
+
+        pub(crate) fn put(&self, url: &str, image: &Image) -> io::Result<()> {
+            let record = encode(url, image)?;
+            let target = slot(url);
+            let verify = || self.record(&target).map(|_| ());
+            self.0
+                .write(|directory| directory.publish(&target, &record, verify))
+        }
+    }
+
+    /// Files and staging are private, bounded, and opened without following links.
+    pub(crate) struct PrivateDirectory {
+        path: PathBuf,
+        dir: File,
+        staging: File,
+        writer: Mutex<()>,
+    }
+
+    impl PrivateDirectory {
         pub(crate) fn open(path: &Path) -> io::Result<Self> {
             directory_path(path, true)?;
             let dir = OpenOptions::new()
@@ -378,12 +415,15 @@ mod platform {
             })
         }
 
-        fn record(&self, slot: &str) -> io::Result<Option<(String, Image)>> {
+        fn open_file(&self, name: &str) -> io::Result<Option<File>> {
+            if Path::new(name).file_name() != Some(std::ffi::OsStr::new(name)) {
+                return Err(invalid());
+            }
             self.validate_directory()?;
             let file = match OpenOptions::new()
                 .read(true)
                 .custom_flags(NOFOLLOW | NONBLOCK)
-                .open(self.path.join(slot))
+                .open(self.path.join(name))
             {
                 Ok(file) => file,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -391,48 +431,88 @@ mod platform {
             };
             regular(&file, self.dir.metadata()?.uid())?;
             self.validate_directory()?;
-            if file.metadata()?.len() > MAX_RECORD_BYTES as u64 {
+            Ok(Some(file))
+        }
+
+        pub(crate) fn read(&self, name: &str, max_bytes: usize) -> io::Result<Option<Vec<u8>>> {
+            let Some(file) = self.open_file(name)? else {
+                return Ok(None);
+            };
+            if file.metadata()?.len() > max_bytes as u64 {
                 return Err(invalid());
             }
             let mut bytes = Vec::new();
-            file.take(MAX_RECORD_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)?;
-            // Validate even a collision before deciding it is ours to replace.
-            let (url, image) = decode(&bytes)?;
-            Ok(Some((url.to_owned(), image)))
-        }
-
-        pub(crate) fn get(&self, url: &str) -> io::Result<Option<Image>> {
-            if url.is_empty() || url.len() > MAX_URL_BYTES {
+            file.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
+            if bytes.len() > max_bytes {
                 return Err(invalid());
             }
-            let Some((stored_url, image)) = self.record(&slot(url))? else {
-                return Ok(None);
-            };
-            Ok((stored_url == url).then_some(image))
+            Ok(Some(bytes))
         }
 
-        pub(crate) fn put(&self, url: &str, image: &Image) -> io::Result<()> {
-            let record = encode(url, image)?;
+        pub(crate) fn path(&self, name: &str) -> PathBuf {
+            self.path.join(name)
+        }
+
+        pub(crate) fn write<T>(
+            &self,
+            operation: impl FnOnce(&DirectoryWriter<'_>) -> io::Result<T>,
+        ) -> io::Result<T> {
             let _writer = self.writer.lock().map_err(|_| invalid())?;
             // Separate cache instances/processes serialize on the pinned
             // directory inode. Nonblocking: contention fails closed.
             self.dir.try_lock().map_err(io::Error::other)?;
             let _lock = DirectoryLock(&self.dir);
-            let target = slot(url);
-            self.record(&target)?;
-            self.recover_pending()?;
+            operation(&DirectoryWriter(self))
+        }
+    }
+
+    pub(crate) struct DirectoryWriter<'a>(&'a PrivateDirectory);
+
+    impl DirectoryWriter<'_> {
+        pub(crate) fn check_file(&self, name: &str) -> io::Result<()> {
+            self.0.open_file(name).map(|_| ())
+        }
+
+        pub(crate) fn replace(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+            self.publish(name, bytes, || self.check_file(name))
+        }
+
+        fn publish(
+            &self,
+            name: &str,
+            bytes: &[u8],
+            verify: impl Fn() -> io::Result<()>,
+        ) -> io::Result<()> {
+            if bytes.len() > MAX_RECORD_BYTES {
+                return Err(invalid());
+            }
+            let directory = self.0;
+            verify()?;
+            directory.recover_pending()?;
             // Never truncate an existing file; recovery recognizes only this
             // private namespace's bounded staging file under the same lock.
-            let mut pending = self.pending()?;
-            pending.file.write_all(&record)?;
+            let mut pending = directory.pending()?;
+            pending.file.write_all(bytes)?;
             pending.file.sync_all()?;
-            self.validate_staging()?;
-            self.record(&target)?;
-            fs::rename(&pending.path, self.path.join(target))?;
+            directory.validate_staging()?;
+            verify()?;
+            fs::rename(&pending.path, directory.path(name))?;
             pending.published = true;
-            self.dir.sync_all()?;
-            self.staging.sync_all()
+            directory.dir.sync_all()?;
+            directory.staging.sync_all()
+        }
+
+        pub(crate) fn remove(&self, name: &str) -> io::Result<()> {
+            let directory = self.0;
+            let Some(file) = directory.open_file(name)? else {
+                return Ok(());
+            };
+            let path = directory.path(name);
+            if !same_file(&file.metadata()?, &fs::symlink_metadata(&path)?) {
+                return Err(invalid());
+            }
+            fs::remove_file(path)?;
+            directory.dir.sync_all()
         }
     }
 
@@ -445,7 +525,7 @@ mod platform {
 
     struct Pending<'a> {
         file: File,
-        cache: &'a Cache,
+        cache: &'a PrivateDirectory,
         path: PathBuf,
         published: bool,
     }
@@ -464,7 +544,7 @@ mod platform {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(super) use platform::Cache;
+pub(crate) use platform::{Cache, PrivateDirectory};
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(super) struct Cache;
@@ -486,11 +566,11 @@ impl Cache {
 }
 
 #[cfg(test)]
-pub(super) struct TestDirectory(pub(super) std::path::PathBuf);
+pub(crate) struct TestDirectory(pub(crate) std::path::PathBuf);
 
 #[cfg(test)]
 impl TestDirectory {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         // Resolve only the OS temp root for tests (Darwin's /var alias), never
