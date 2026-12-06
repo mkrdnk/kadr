@@ -587,10 +587,10 @@ pub(super) fn cleanup(cleanup: &DownloadCleanup) -> io::Result<()> {
             match dir_at(&namespace.dir, name) {
                 Ok(work) => {
                     // A missing marker is legitimate only for interrupted initialization or cleanup.
-                    if let Err(error) = verify_work(&namespace, &work, false, stem) {
-                        if error.kind() != io::ErrorKind::NotFound || !empty(&work, false)? {
-                            return Err(error);
-                        }
+                    if let Err(error) = verify_work(&namespace, &work, false, stem)
+                        && (error.kind() != io::ErrorKind::NotFound || !empty(&work, false)?)
+                    {
+                        return Err(error);
                     }
                     remove_contents(&work, fs::fstat(&namespace.dir)?.st_dev, true)?;
                     fs::unlinkat(&namespace.dir, name, AtFlags::REMOVEDIR)?;
