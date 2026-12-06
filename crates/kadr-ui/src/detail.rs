@@ -3,8 +3,8 @@
 use gpui::{Context, Div, FontWeight, Stateful, div, prelude::*, px, relative, rgb};
 
 use super::{
-    Command, EpisodeRow, KadrView, MediaCard, MediaKind, Palette, PlayerChoice, SourceRow, UiEvent,
-    icon, section_heading, tonal_panel,
+    Command, DownloadAction, DownloadId, EpisodeRow, KadrView, MediaCard, MediaKind, Palette,
+    PlayerChoice, SourceRow, UiEvent, icon, section_heading, tonal_panel,
 };
 
 /// A provider-labelled, already formatted rating. Missing ratings are omitted.
@@ -338,17 +338,37 @@ impl KadrView {
         }
     }
 
+    fn ready_detail_download(&self, media: &MediaCard) -> Option<DownloadId> {
+        let episode = match media.kind {
+            MediaKind::Movie => None,
+            MediaKind::Series => Some(self.model.selected_episode?),
+        };
+        self.ready_download(&media.id, episode)
+    }
+
+    pub(super) fn detail_watch_event(&self, media: &MediaCard, resume: bool) -> UiEvent {
+        if let Some(id) = self.ready_detail_download(media) {
+            return UiEvent::Download(if resume {
+                DownloadAction::Play(id)
+            } else {
+                DownloadAction::PlayFromStart(id)
+            });
+        }
+        UiEvent::WatchDetail {
+            resume,
+            preferences: self.playback_options(),
+        }
+    }
+
     fn detail_watch_actions(&self, media: &MediaCard, cx: &mut Context<Self>) -> Div {
         let selected = self.model.selected_episode;
         let needs_episode = media.kind == MediaKind::Series && selected.is_none();
-        let watch_event = UiEvent::WatchDetail {
-            resume: true,
-            preferences: self.playback_options(),
-        };
+        let ready = self.ready_detail_download(media).is_some();
+        let watch_event = self.detail_watch_event(media, true);
         let resumable = self
             .detail_current_progress(media)
             .is_some_and(PlaybackProgress::is_resumable);
-        let label = if self.model.movie_watch_pending {
+        let label = if self.model.movie_watch_pending && !ready {
             "Подбираем источник…".into()
         } else if needs_episode {
             "Выберите эпизод".into()
@@ -388,6 +408,28 @@ impl KadrView {
                         !needs_episode && self.model.accepts(&watch_event),
                         cx,
                     ))
+                })
+                .child(self.button(
+                    "detail-download",
+                    "Скачать",
+                    Command::DownloadDialog(
+                        super::download_source_dialog::DownloadDialogCommand::Open,
+                    ),
+                    false,
+                    self.can_open_download_dialog(media),
+                    cx,
+                ))
+                .when(media.kind == MediaKind::Movie && ready, |actions| {
+                    actions.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .text_color(rgb(self.palette.accent))
+                            .child(icon("check", 14., self.palette.accent))
+                            .child("Скачано"),
+                    )
                 })
                 .child(self.button(
                     "detail-favorite",
@@ -526,14 +568,17 @@ impl KadrView {
             })
     }
 
-    fn detail_episodes(&self, media: &MediaCard, narrow: bool, cx: &mut Context<Self>) -> Div {
-        let palette = self.palette;
-        let seasons = seasons(&media.episodes);
-        let selected_season = selected_season(
-            &seasons,
+    pub(super) fn current_detail_season(&self, media: &MediaCard) -> Option<u16> {
+        selected_season(
+            &seasons(&media.episodes),
             self.detail.selected_season,
             self.model.selected_episode,
-        );
+        )
+    }
+
+    fn detail_episodes(&self, media: &MediaCard, narrow: bool, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
+        let selected_season = self.current_detail_season(media);
         let episodes = season_episodes(&media.episodes, selected_season);
         div()
             .relative()
@@ -569,7 +614,7 @@ impl KadrView {
             .when(self.detail.season_menu, |section| section.child(
                 div().id("detail-season-options").max_h(px(168.)).overflow_y_scroll()
                 .flex().flex_wrap().gap_2().children(
-                    seasons.into_iter().map(|season| {
+                    seasons(&media.episodes).into_iter().map(|season| {
                         self.choice(
                             ("detail-season", usize::from(season)),
                             season_label(season),
@@ -604,13 +649,14 @@ impl KadrView {
                         list.max_h(px(300.)).overflow_y_scroll()
                     })
                     .children(episodes.into_iter().map(|episode| {
-                        self.detail_episode_row(episode, narrow, cx)
+                        self.detail_episode_row(media, episode, narrow, cx)
                     })),
             )
     }
 
     fn detail_episode_row(
         &self,
+        media: &MediaCard,
         episode: &EpisodeRow,
         narrow: bool,
         cx: &mut Context<Self>,
@@ -622,6 +668,9 @@ impl KadrView {
             number: episode.number,
         };
         let enabled = !self.model.playback_active && self.model.accepts(&event);
+        let downloaded = self
+            .ready_download(&media.id, Some((episode.season, episode.number)))
+            .is_some();
         let progress = self
             .detail
             .episode_progress
@@ -731,6 +780,9 @@ impl KadrView {
                         )
                         .when_some(progress.and_then(PlaybackProgress::label), |meta, label| {
                             meta.child(label)
+                        })
+                        .when(downloaded, |meta| {
+                            meta.child(div().text_color(rgb(palette.accent)).child("Скачано"))
                         }),
                 )
                 .when_some(
@@ -945,7 +997,7 @@ fn selected_season(
         .or_else(|| seasons.first().copied())
 }
 
-fn season_episodes(episodes: &[EpisodeRow], season: Option<u16>) -> Vec<&EpisodeRow> {
+pub(super) fn season_episodes(episodes: &[EpisodeRow], season: Option<u16>) -> Vec<&EpisodeRow> {
     let mut rows: Vec<_> = episodes
         .iter()
         .filter(|episode| Some(episode.season) == season)

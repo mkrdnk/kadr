@@ -296,7 +296,7 @@ impl KadrView {
             )
     }
 
-    fn source_header(
+    pub(super) fn source_header(
         &self,
         label: &'static str,
         title: &str,
@@ -345,7 +345,7 @@ impl KadrView {
             )
     }
 
-    fn source_footer(&self) -> Div {
+    pub(super) fn source_footer(&self) -> Div {
         let palette = self.palette;
         div()
             .flex()
@@ -547,15 +547,7 @@ impl KadrView {
                             row.hover(move |style| style.bg(rgb(if selected { palette.selected_hover } else { palette.hover })))
                         })
                         .child(icon(if selected { "check" } else { "play" }, 15., if selected { palette.accent } else { palette.muted }))
-                        .child(metric(row.quality.as_deref().unwrap_or("Качество —"), palette.text))
-                        .when_some(row.video_codec.as_deref(), |line, codec| line.child(metric(codec, palette.muted)))
-                        .child(metric(row.language.as_deref().unwrap_or("Язык —"), palette.muted))
-                        .child(metric(&row.size.map(format_size).unwrap_or_else(|| "Размер —".into()), palette.muted))
-                        .child(metric(
-                            &row.seeds.map_or_else(|| "Сиды —".into(), |n| format!("Сиды {n}")),
-                            if row.seeds.is_some_and(|n| n > 0) { palette.accent } else { palette.muted },
-                        ))
-                        .child(metric(&row.origin, palette.muted))
+                        .children(source_metrics(row, palette))
                         .when(row.recommended, |row| row.child(metric("Рекомендуемый", palette.accent))),
                     )
                     .child(
@@ -706,7 +698,37 @@ fn metric(value: &str, color: u32) -> Div {
         .child(public_label(value))
 }
 
-fn public_label(value: &str) -> String {
+pub(super) fn source_metrics(row: &SourceRow, palette: Palette) -> Vec<Div> {
+    let mut metrics = vec![metric(
+        row.quality.as_deref().unwrap_or("Качество —"),
+        palette.text,
+    )];
+    if let Some(codec) = row.video_codec.as_deref() {
+        metrics.push(metric(codec, palette.muted));
+    }
+    metrics.extend([
+        metric(row.language.as_deref().unwrap_or("Язык —"), palette.muted),
+        metric(
+            &row.size
+                .map(format_size)
+                .unwrap_or_else(|| "Размер —".into()),
+            palette.muted,
+        ),
+        metric(
+            &row.seeds
+                .map_or_else(|| "Сиды —".into(), |n| format!("Сиды {n}")),
+            if row.seeds.is_some_and(|n| n > 0) {
+                palette.accent
+            } else {
+                palette.muted
+            },
+        ),
+        metric(&row.origin, palette.muted),
+    ]);
+    metrics
+}
+
+pub(super) fn public_label(value: &str) -> String {
     let normalized = value.to_ascii_lowercase();
     if ["http:", "https:", "magnet:", "file:", "://"]
         .iter()

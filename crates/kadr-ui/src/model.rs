@@ -202,8 +202,25 @@ pub enum UiEvent {
     /// Open the download-owned metadata snapshot by its Trakt media ID.
     /// Complete through the normal detail setters without requesting Trakt.
     OpenDownloadedMedia(String),
-    /// Manage a pending job or a completed copy in the Downloads screen.
+    /// Manage a pending job or interact with a verified local copy.
     Download(crate::DownloadAction),
+    /// Explicit discovery for a card and the exact targets requested by the user.
+    FindDownloadSources {
+        request: u64,
+        media_id: String,
+        selection: DownloadSelection,
+    },
+    CancelDownloadSources {
+        request: u64,
+    },
+    PrepareDownload {
+        request: u64,
+        choices: Vec<usize>,
+    },
+    ConfirmDownload {
+        request: u64,
+        confirmation: u64,
+    },
     /// Watch the current movie. The controller plays a ready explicit/saved
     /// choice normally, or resolves a recommendation for automatic playback.
     /// Unlike `FindSources`, this is a playback intent, not just discovery.
@@ -266,6 +283,56 @@ pub struct EpisodeRow {
     pub title: String,
     pub runtime_minutes: Option<u32>,
     pub screenshot_url: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DownloadEpisode {
+    pub season: u16,
+    pub number: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DownloadSelection {
+    Film,
+    Season { season: u16 },
+    Episodes(Vec<DownloadEpisode>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DownloadSourceState<T> {
+    Loading,
+    Ready(T),
+    Error(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadSourceOptions {
+    pub targets: Vec<DownloadSourceTarget>,
+    pub common: Vec<SourceRow>,
+    pub issues: Vec<DownloadSourceIssue>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadSourceTarget {
+    /// Films use `None`.
+    pub episode: Option<DownloadEpisode>,
+    pub sources: Vec<SourceRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadSourceIssue {
+    pub episode: Option<DownloadEpisode>,
+    /// Controller-sanitized display message.
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadSourceReview {
+    pub confirmation: u64,
+    /// Only these targets can be enqueued.
+    pub ready: Vec<Option<DownloadEpisode>>,
+    pub replacements: Vec<Option<DownloadEpisode>>,
+    pub issues: Vec<DownloadSourceIssue>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
