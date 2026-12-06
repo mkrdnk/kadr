@@ -1444,6 +1444,7 @@ impl Render for KadrView {
                             .flex_col()
                             .flex_1()
                             .min_w_0()
+                            .pb(px(clearance))
                             .child(
                                 div()
                                     .id((
@@ -1481,8 +1482,7 @@ impl Render for KadrView {
                                     )
                                 },
                             ),
-                    )
-                    .pb(px(clearance)),
+                    ),
             )
             .when(session_visible, |root| {
                 root.child(div().absolute().inset_0().bg(gpui::rgba(0x08080a18)))
