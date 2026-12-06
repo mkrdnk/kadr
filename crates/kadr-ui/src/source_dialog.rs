@@ -130,7 +130,8 @@ impl KadrView {
         let busy = self.source_loading();
         let has_rows = !self.model.sources.is_empty();
         let subtitle = self.source_target_label();
-        let header = self.source_header("POPCORN", "Выберите раздачу", subtitle.as_deref(), cx);
+        let header =
+            self.source_header(Some("POPCORN"), "Выберите раздачу", subtitle.as_deref(), cx);
         let content = div()
             .id("source-picker-body")
             .overflow_y_scroll()
@@ -298,7 +299,7 @@ impl KadrView {
 
     pub(super) fn source_header(
         &self,
-        label: &'static str,
+        label: Option<&'static str>,
         title: &str,
         subtitle: Option<&str>,
         cx: &mut Context<Self>,
@@ -314,7 +315,7 @@ impl KadrView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(eyebrow(palette, label))
+                    .when_some(label, |header, label| header.child(eyebrow(palette, label)))
                     .child(
                         div()
                             .truncate()
@@ -684,7 +685,7 @@ impl KadrView {
             width,
             height,
             (640., 520.),
-            self.source_header("СВОЙ ИСТОЧНИК", "Добавить источник", None, cx),
+            self.source_header(Some("СВОЙ ИСТОЧНИК"), "Добавить источник", None, cx),
             content,
             footer,
         )
