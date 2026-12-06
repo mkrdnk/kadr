@@ -506,7 +506,7 @@ pub(crate) mod tests {
             .enable_all()
             .build()
             .unwrap()
-            .block_on(work.run(posters))
+            .block_on(work.run(posters.clone()))
     }
 
     #[test]
