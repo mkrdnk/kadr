@@ -1,12 +1,15 @@
-//! Sequential HTTP downloads over real loopback sockets, never external services.
+//! Full and resumable HTTP downloads over real loopback sockets.
 use std::{
     io,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 use futures_util::StreamExt;
-use kadr_media::HttpDownload;
+use kadr_media::{ByteSource, HttpDownload, ResumableHttp};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -837,4 +840,246 @@ async fn dropping_a_next_chunk_future_preserves_the_cursor_for_retry() {
     assert_eq!(output, b"abcdef");
     assert!(next(&mut download, 1).await.unwrap().is_empty());
     assert_eq!(mock.requests.lock().unwrap().len(), 1);
+}
+
+fn partial(request: &str, data: &[u8], metadata: &str) -> Reply {
+    let (start, end) = header(request, "range")
+        .unwrap()
+        .strip_prefix("bytes=")
+        .unwrap()
+        .split_once('-')
+        .unwrap();
+    let start: usize = start.parse().unwrap();
+    let end: usize = end.parse().unwrap();
+    reply(
+        "206 Partial Content",
+        &format!(
+            "Content-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\n{metadata}",
+            data.len(),
+            end - start + 1,
+        ),
+        &data[start..=end],
+    )
+}
+
+const STRONG: &str = "ETag: \"upstream-private-v1\"\r\n";
+
+async fn resumable(mock: &Mock, cancel: CancellationToken) -> Option<ResumableHttp> {
+    timeout(WAIT, ResumableHttp::open(&mock.url, cancel))
+        .await
+        .expect("probing a loopback download stalled")
+        .unwrap()
+}
+
+#[tokio::test]
+async fn resumable_reads_use_a_one_mib_bound_for_sequential_saving() {
+    let data: Vec<u8> = (0..ResumableHttp::MAX_READ_SIZE + 17)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    let expected = data.clone();
+    let mock = Mock::new(move |request| partial(request, &data, STRONG)).await;
+    let source = resumable(&mock, CancellationToken::new()).await.unwrap();
+
+    let first = source.read_at(0, usize::MAX).await.unwrap();
+    assert_eq!(first.len(), 1024 * 1024);
+    assert_eq!(&first[..], &expected[..first.len()]);
+    let tail = source
+        .read_at(first.len() as u64, usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&tail[..], &expected[first.len()..]);
+    let requests = mock.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(header(&requests[1], "range"), Some("bytes=0-1048575"));
+    assert_eq!(header(&requests[2], "range"), Some("bytes=1048576-1048592"));
+}
+
+#[tokio::test]
+async fn retry_a_truncated_range_from_the_same_verified_offset() {
+    let interrupted = AtomicBool::new(false);
+    let mock = Mock::new(move |request| {
+        let range = header(request, "range").unwrap();
+        assert_eq!(header(request, "accept-encoding"), Some("identity"));
+        assert_eq!(header(request, "if-unmodified-since"), None);
+        assert_eq!(
+            header(request, "if-match"),
+            (range != "bytes=0-0").then_some("\"upstream-private-v1\"")
+        );
+        let mut response = partial(request, DATA, STRONG);
+        if range.starts_with("bytes=8-") && !interrupted.swap(true, Ordering::SeqCst) {
+            response.wire.pop();
+        }
+        response
+    })
+    .await;
+    let source = resumable(&mock, CancellationToken::new()).await.unwrap();
+    assert_eq!(source.len(), DATA.len() as u64);
+    let key = source.resume_key().to_string();
+    assert_redacted(&key, &source);
+    let mut output = source.read_at(0, 8).await.unwrap().to_vec();
+    assert!(source.read_at(8, usize::MAX).await.is_err());
+    drop(source);
+
+    let retry = resumable(&mock, CancellationToken::new()).await.unwrap();
+    assert_eq!(retry.resume_key(), key);
+    let tail = retry
+        .read_at(output.len() as u64, usize::MAX)
+        .await
+        .unwrap();
+    output.extend_from_slice(&tail);
+    assert_eq!(output, DATA);
+    assert!(retry.read_at(retry.len(), 1).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn equal_lengths_do_not_let_changed_etags_continue_a_partial_file() {
+    let changed = Arc::new(AtomicBool::new(false));
+    let version = changed.clone();
+    let mock = Mock::new(move |request| {
+        // Model a server which sends an updated body despite the If-Match.
+        let (data, tag) = if version.load(Ordering::SeqCst) {
+            (DATA.to_ascii_uppercase(), "ETag: \"v2\"\r\n")
+        } else {
+            (DATA.to_vec(), STRONG)
+        };
+        partial(request, &data, tag)
+    })
+    .await;
+    let source = resumable(&mock, CancellationToken::new()).await.unwrap();
+    let prefix = source.read_at(0, 12).await.unwrap();
+    assert_eq!(&prefix[..], &DATA[..12]);
+    changed.store(true, Ordering::SeqCst);
+    assert_eq!(
+        source.read_at(12, 12).await.unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    let retry = resumable(&mock, CancellationToken::new()).await.unwrap();
+    assert_eq!(source.len(), retry.len());
+    assert_ne!(source.resume_key(), retry.resume_key());
+    assert_eq!(
+        retry.read_at(0, usize::MAX).await.unwrap().as_ref(),
+        DATA.to_ascii_uppercase()
+    );
+}
+
+#[tokio::test]
+async fn same_etag_at_a_different_redirect_target_has_a_different_key() {
+    let changed = Arc::new(AtomicBool::new(false));
+    let redirect = changed.clone();
+    let mock = Mock::new(move |request| {
+        if request.starts_with("GET /private-movie?") {
+            let target = if redirect.load(Ordering::SeqCst) {
+                "/new"
+            } else {
+                "/old"
+            };
+            return reply("302 Found", &format!("Location: {target}\r\n"), b"");
+        }
+        if request.starts_with("GET /new ") {
+            partial(request, &DATA.to_ascii_uppercase(), STRONG)
+        } else {
+            partial(request, DATA, STRONG)
+        }
+    })
+    .await;
+    let old = resumable(&mock, CancellationToken::new()).await.unwrap();
+    changed.store(true, Ordering::SeqCst);
+    let new = resumable(&mock, CancellationToken::new()).await.unwrap();
+    assert_eq!(old.len(), new.len());
+    assert_ne!(old.resume_key(), new.resume_key());
+    assert_eq!(old.read_at(10, 1).await.unwrap(), b"a".as_slice());
+    assert_eq!(new.read_at(10, 1).await.unwrap(), b"A".as_slice());
+}
+
+#[tokio::test]
+async fn ignored_ranges_and_weak_validators_require_a_full_get_from_zero() {
+    for metadata in [
+        None,
+        Some("Last-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\n"),
+        Some("ETag: W/\"weak\"\r\n"),
+    ] {
+        let mock = Mock::new(move |request| match (header(request, "range"), metadata) {
+            (Some(_), Some(metadata)) => partial(request, DATA, metadata),
+            (Some(_), None) => {
+                let headers = format!("Content-Length: {}\r\n", DATA.len());
+                let mut probe = reply("200 OK", &headers, b"");
+                probe.hold_open = true;
+                probe
+            }
+            (None, _) => full(DATA),
+        })
+        .await;
+        assert!(resumable(&mock, CancellationToken::new()).await.is_none());
+        if metadata.is_none() {
+            mock.wait_for_close().await;
+        }
+        let mut download = mock.open().await;
+        let mut output = Vec::new();
+        loop {
+            let chunk = next(&mut download, usize::MAX).await.unwrap();
+            if chunk.is_empty() {
+                break;
+            }
+            output.extend_from_slice(&chunk);
+        }
+        assert_eq!(output, DATA);
+        let requests = mock.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(header(&requests[0], "range"), Some("bytes=0-0"));
+        assert_full_get(&requests[1]);
+    }
+}
+
+#[tokio::test]
+async fn later_full_responses_cannot_be_appended_to_verified_ranges() {
+    let mock = Mock::new(|request| {
+        if header(request, "if-match").is_none() {
+            return partial(request, DATA, STRONG);
+        }
+        let headers = format!("Content-Length: {}\r\n", DATA.len());
+        let mut response = reply("200 OK", &headers, b"");
+        response.hold_open = true;
+        response
+    })
+    .await;
+    let source = resumable(&mock, CancellationToken::new()).await.unwrap();
+    let result = timeout(WAIT, source.read_at(3, 5)).await.unwrap();
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Unsupported);
+    mock.wait_for_close().await;
+}
+
+#[tokio::test]
+async fn dropping_or_cancelling_a_positional_read_closes_its_body() {
+    for cancel_read in [false, true] {
+        let request_arrived = Arc::new(Notify::new());
+        let requested = request_arrived.clone();
+        let mock = Mock::new(move |request| {
+            let mut response = partial(request, DATA, STRONG);
+            if header(request, "if-match").is_some() {
+                response.wire.pop();
+                response.hold_open = true;
+                requested.notify_one();
+            }
+            response
+        })
+        .await;
+        let token = CancellationToken::new();
+        let source = resumable(&mock, token.clone()).await.unwrap();
+        let mut read = source.read_at(4, 8);
+        timeout(WAIT, async {
+            tokio::select! {
+                _ = request_arrived.notified() => {}
+                result = &mut read => panic!("expected a pending read, got {result:?}"),
+            }
+        })
+        .await
+        .unwrap();
+        if cancel_read {
+            token.cancel();
+            let result = timeout(WAIT, read.as_mut()).await.unwrap();
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        }
+        drop(read);
+        mock.wait_for_close().await;
+    }
 }

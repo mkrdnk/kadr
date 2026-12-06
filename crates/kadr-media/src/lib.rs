@@ -14,6 +14,6 @@ mod source;
 pub mod players;
 
 pub use download::HttpDownload;
-pub use remote::RemoteSource;
+pub use remote::{RemoteSource, ResumableHttp};
 pub use server::{Server, ServerOptions};
 pub use source::{ByteSource, LocalFile, ReadFuture};
