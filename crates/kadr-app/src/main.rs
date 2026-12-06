@@ -1,4 +1,10 @@
 mod desktop;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[allow(
+    dead_code,
+    reason = "The desktop controller will use this in the integration task"
+)]
+mod offline_artwork;
 mod posters;
 
 use std::{
