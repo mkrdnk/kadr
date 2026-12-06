@@ -293,10 +293,7 @@ impl KadrView {
                     .gap_y(px(4.))
                     .child(body(
                         palette,
-                        format!(
-                            "Проверенные данные загрузок · {}",
-                            bytes(downloads.used_bytes)
-                        ),
+                        format!("Скачано · {}", bytes(downloads.used_bytes)),
                     ))
                     .child(body(palette, format!("Свободно на диске · {free}"))),
             );

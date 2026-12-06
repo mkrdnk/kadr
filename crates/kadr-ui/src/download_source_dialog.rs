@@ -459,7 +459,7 @@ impl KadrView {
             width,
             height,
             (740., 650.),
-            self.source_header("ЗАГРУЗКИ", heading, Some(&dialog.title), cx),
+            self.source_header(None, heading, Some(&dialog.title), cx),
             content,
             footer,
         )
