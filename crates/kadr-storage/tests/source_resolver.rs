@@ -1,3 +1,5 @@
+mod common;
+
 use kadr_storage::{
     Error, MediaId, SCHEMA_VERSION, Settings, SourcePreferences, Storage, TorznabConfig,
 };
@@ -32,6 +34,7 @@ fn preferences() -> SourcePreferences {
 }
 
 fn downgrade_to_v6(raw: &Connection) {
+    common::drop_download_schema(raw);
     raw.execute_batch(
         "DROP TABLE app_state;
          DROP TABLE source_cache;
@@ -63,6 +66,7 @@ fn downgrade_to_v8(raw: &Connection) {
 }
 
 fn downgrade_to_v9(raw: &Connection) {
+    common::drop_download_schema(raw);
     // v10 changes consent data only; v9 has the same schema.
     raw.execute_batch(
         "DROP TABLE app_state;

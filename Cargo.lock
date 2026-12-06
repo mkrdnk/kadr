@@ -3762,8 +3762,10 @@ dependencies = [
  "kadr-core",
  "rusqlite",
  "security-framework",
+ "serde_json",
  "tempfile",
  "toml_edit 0.22.27",
+ "url",
  "zbus",
 ]
 

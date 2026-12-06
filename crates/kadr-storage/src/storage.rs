@@ -10,7 +10,7 @@ use crate::{
     snapshots::link_source_row,
 };
 
-pub const SCHEMA_VERSION: i64 = 15;
+pub const SCHEMA_VERSION: i64 = 16;
 
 /// Synchronous connection, intended to be owned by one background worker.
 /// No raw connection is exposed, so writes always pass validation.
@@ -782,6 +782,10 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     if version < 15 {
         crate::app_state::migrate(&transaction, version > 0)?;
         transaction.pragma_update(None, "user_version", 15)?;
+    }
+    if version < 16 {
+        crate::downloads::migrate(&transaction)?;
+        transaction.pragma_update(None, "user_version", 16)?;
     }
     if version < 1 {
         write_settings(&transaction, &Settings::default())?;

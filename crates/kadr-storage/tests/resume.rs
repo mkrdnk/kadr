@@ -1,9 +1,10 @@
+mod common;
+
 use std::{fs, path::PathBuf};
 
 use kadr_storage::{
     EpisodeKey, Error, MediaId, MediaKind, MediaRecord, PlaybackProgress, PlaybackTarget,
-    ProgressOrigin, ResumeAction, SCHEMA_VERSION, SavedFile, Settings, SourceId, Storage,
-    StoredSource,
+    ProgressOrigin, ResumeAction, SavedFile, Settings, SourceId, Storage, StoredSource,
 };
 use rusqlite::Connection;
 
@@ -68,16 +69,17 @@ fn v13_resume_migration_and_dismissal_preserve_library_data_through_restart() {
     store.save_progress_for_source(&measured, &source).unwrap();
     drop(store);
 
-    Connection::open(&path)
-        .unwrap()
-        .execute_batch(
-            "DROP TABLE app_state;
+    let raw = Connection::open(&path).unwrap();
+    common::drop_download_schema(&raw);
+    raw.execute_batch(
+        "DROP TABLE app_state;
          DROP TABLE resume_hidden;
          DROP TABLE resume_eof;
          DROP TABLE series_episodes;
          PRAGMA user_version = 13;",
-        )
-        .unwrap();
+    )
+    .unwrap();
+    drop(raw);
 
     let mut store = Storage::open(&path).unwrap();
     let resume = store.resume_item(media_id).unwrap().unwrap();
@@ -731,5 +733,4 @@ fn v3_late_migration_failure_rolls_back_the_entire_new_database_chain() {
             .unwrap(),
         "preserve"
     );
-    assert_eq!(SCHEMA_VERSION, 15);
 }

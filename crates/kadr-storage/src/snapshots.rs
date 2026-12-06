@@ -35,24 +35,7 @@ impl Storage {
         if source.source_id()? != *id {
             return Err(Error::InvalidInput("source identity mismatch"));
         }
-        let (kind, link, path, file_id) = match source {
-            StoredSource::Link(link) => ("link", Some(link.as_str()), None, None),
-            StoredSource::TorrentLink { uri, file_id } => (
-                "magnet",
-                Some(uri.as_str()),
-                None,
-                file_id.map(|id| id as i64),
-            ),
-            StoredSource::TorrentFile { path, file_id } => (
-                "torrent",
-                None,
-                Some(encode_path(path)),
-                file_id.map(|id| id as i64),
-            ),
-            StoredSource::RuTracker { file_id, .. } => {
-                ("rutracker", None, None, file_id.map(|id| id as i64))
-            }
-        };
+        let (kind, link, path, file_id) = encode_source(source);
         self.connection.execute(
             "INSERT INTO sources(source_id, kind, link, path, file_id)
              VALUES (?1, ?2, ?3, ?4, ?5)
@@ -83,36 +66,7 @@ impl Storage {
         let Some((kind, link, path, file_id)) = value else {
             return Ok(None);
         };
-        let source = match (kind.as_str(), link, path, file_id) {
-            ("link", Some(link), None, None) => StoredSource::Link(link),
-            ("magnet", Some(uri), None, file_id) => StoredSource::TorrentLink {
-                uri,
-                file_id: decode_file_id(file_id)?,
-            },
-            ("torrent", None, Some(path), file_id) => StoredSource::TorrentFile {
-                path: decode_path(path)?,
-                file_id: decode_file_id(file_id)?,
-            },
-            ("rutracker", None, None, file_id) => {
-                let (topic, hash) = id
-                    .as_str()
-                    .strip_prefix(StoredSource::RUTRACKER_PREFIX)
-                    .and_then(|rest| rest.split_once(':'))
-                    .ok_or(Error::CorruptData("RuTracker source"))?;
-                StoredSource::RuTracker {
-                    topic_id: topic
-                        .parse()
-                        .map_err(|_| Error::CorruptData("RuTracker topic"))?,
-                    info_hash: hash.to_owned(),
-                    file_id: decode_file_id(file_id)?,
-                }
-            }
-            _ => return Err(Error::CorruptData("source descriptor")),
-        };
-        if source.source_id().ok().as_ref() != Some(id) {
-            return Err(Error::CorruptData("source identity"));
-        }
-        Ok(Some(source))
+        decode_source(id, &kind, link, path, file_id).map(Some)
     }
 
     /// Explicitly associate a saved descriptor with one item/episode. Snapshot
@@ -593,6 +547,59 @@ pub(crate) fn link_source_row(
         ],
     )?;
     Ok(())
+}
+
+pub(crate) fn encode_source(
+    source: &StoredSource,
+) -> (&'static str, Option<&str>, Option<Vec<u8>>, Option<i64>) {
+    let file_id = source.file_id().map(|id| id as i64);
+    match source {
+        StoredSource::Link(link) => ("link", Some(link.as_str()), None, None),
+        StoredSource::TorrentLink { uri, .. } => ("magnet", Some(uri.as_str()), None, file_id),
+        StoredSource::TorrentFile { path, .. } => {
+            ("torrent", None, Some(encode_path(path)), file_id)
+        }
+        StoredSource::RuTracker { .. } => ("rutracker", None, None, file_id),
+    }
+}
+
+pub(crate) fn decode_source(
+    id: &SourceId,
+    kind: &str,
+    link: Option<String>,
+    path: Option<Vec<u8>>,
+    file_id: Option<i64>,
+) -> Result<StoredSource> {
+    let source = match (kind, link, path, file_id) {
+        ("link", Some(link), None, None) => StoredSource::Link(link),
+        ("magnet", Some(uri), None, file_id) => StoredSource::TorrentLink {
+            uri,
+            file_id: decode_file_id(file_id)?,
+        },
+        ("torrent", None, Some(path), file_id) => StoredSource::TorrentFile {
+            path: decode_path(path)?,
+            file_id: decode_file_id(file_id)?,
+        },
+        ("rutracker", None, None, file_id) => {
+            let (topic, hash) = id
+                .as_str()
+                .strip_prefix(StoredSource::RUTRACKER_PREFIX)
+                .and_then(|rest| rest.split_once(':'))
+                .ok_or(Error::CorruptData("RuTracker source"))?;
+            StoredSource::RuTracker {
+                topic_id: topic
+                    .parse()
+                    .map_err(|_| Error::CorruptData("RuTracker topic"))?,
+                info_hash: hash.to_owned(),
+                file_id: decode_file_id(file_id)?,
+            }
+        }
+        _ => return Err(Error::CorruptData("source descriptor")),
+    };
+    if source.source_id().ok().as_ref() != Some(id) {
+        return Err(Error::CorruptData("source identity"));
+    }
+    Ok(source)
 }
 
 fn decode_file_id(id: Option<i64>) -> Result<Option<usize>> {

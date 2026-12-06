@@ -49,6 +49,8 @@ pub struct UserSettings {
     pub cache_limit: CacheLimit,
     /// None uses AppPaths::cache_dir().
     pub cache_directory: Option<PathBuf>,
+    /// None uses AppPaths::downloads_dir(). Existing jobs retain their roots.
+    pub downloads_directory: Option<PathBuf>,
     pub catalog_enabled: bool,
     pub catalog_proxy: Option<String>,
 }
@@ -72,6 +74,7 @@ impl Default for UserSettings {
             network: legacy.network,
             cache_limit: CacheLimit::Auto,
             cache_directory: None,
+            downloads_directory: None,
             catalog_enabled: legacy.catalog_enabled,
             catalog_proxy: None,
         }
@@ -107,6 +110,9 @@ impl UserSettings {
         }
         if let Some(path) = &self.cache_directory {
             validate_private_path(path)?;
+        }
+        if let Some(path) = &self.downloads_directory {
+            validate_private_path(path).map_err(|_| Error::InvalidInput("downloads directory"))?;
         }
         crate::settings::validate_proxy(self.catalog_proxy.as_deref())?;
         Ok(())
@@ -171,6 +177,7 @@ pub enum SettingsPatch {
     MaxConnections(u16),
     CacheLimit(CacheLimit),
     CacheDirectory(Option<PathBuf>),
+    DownloadsDirectory(Option<PathBuf>),
     ResetSection(SettingsSection),
 }
 
@@ -200,6 +207,7 @@ impl SettingsPatch {
             Self::MaxConnections(value) => settings.network.max_connections = *value,
             Self::CacheLimit(value) => settings.cache_limit = *value,
             Self::CacheDirectory(value) => settings.cache_directory.clone_from(value),
+            Self::DownloadsDirectory(value) => settings.downloads_directory.clone_from(value),
             Self::ResetSection(section) => {
                 let defaults = UserSettings::default();
                 match section {
@@ -220,6 +228,7 @@ impl SettingsPatch {
                     SettingsSection::Cache => {
                         settings.cache_limit = defaults.cache_limit;
                         settings.cache_directory = defaults.cache_directory;
+                        settings.downloads_directory = defaults.downloads_directory;
                     }
                     SettingsSection::About => {}
                 }
