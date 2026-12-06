@@ -1,9 +1,18 @@
 //! Sidebar presentation. The parent owns collapse state and source dialogs.
 
-use gpui::{Context, Div, Render, SharedString, Stateful, Window, div, prelude::*, px, rgb};
+use std::time::Duration;
+
+use gpui::{
+    Animation, AnimationExt, Context, Div, Render, SharedString, Stateful, Window, bounce, div,
+    linear, prelude::*, px, relative, rgb,
+};
 
 use super::{Command, KadrView, Palette, Section, UiEvent, icon};
-use crate::icons::sidebar_brand;
+use crate::{
+    downloads::ActiveDownloadProgress,
+    icons::sidebar_brand,
+    screens::{progress_track, progress_track_background},
+};
 
 impl KadrView {
     pub(super) fn navigation(&self, width: f32, collapsed: bool, cx: &mut Context<Self>) -> Div {
@@ -61,9 +70,29 @@ impl KadrView {
                     }),
             )
             .children(
-                [Section::Library, Section::History, Section::Transfers]
+                [Section::Library, Section::History]
                     .into_iter()
                     .map(|section| self.navigation_item(section, page == section, collapsed, cx)),
+            )
+            .child(self.navigation_item(
+                Section::Transfers,
+                page == Section::Transfers,
+                collapsed,
+                cx,
+            ))
+            .when_some(
+                self.model
+                    .downloads
+                    .as_ref()
+                    .and_then(crate::DownloadsView::active_progress),
+                |sidebar, progress| {
+                    sidebar.child(
+                        div()
+                            .px(px(if collapsed { 5. } else { 8. }))
+                            .pt(px(3.))
+                            .child(download_progress(palette, progress)),
+                    )
+                },
             )
             .child(div().flex_1().min_h(px(20.)))
             .child(with_tooltip(
@@ -210,6 +239,28 @@ impl KadrView {
             .when(!collapsed, |item| {
                 item.child(div().flex_1().min_w_0().truncate().child(label))
             })
+    }
+}
+
+fn download_progress(palette: Palette, progress: ActiveDownloadProgress) -> Div {
+    match progress {
+        ActiveDownloadProgress::Determinate(fraction) => progress_track(palette, fraction),
+        ActiveDownloadProgress::Indeterminate => {
+            progress_track_background(palette).relative().child(
+                div()
+                    .absolute()
+                    .h_full()
+                    .w(relative(0.25))
+                    .bg(rgb(palette.accent))
+                    .with_animation(
+                        "sidebar-download-activity",
+                        Animation::new(Duration::from_secs(2))
+                            .with_easing(bounce(linear))
+                            .repeat(),
+                        |bar, phase| bar.left(relative(phase * 0.75)),
+                    ),
+            )
+        }
     }
 }
 

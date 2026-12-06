@@ -36,6 +36,12 @@ pub struct DownloadsView {
     pub free_bytes: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ActiveDownloadProgress {
+    Determinate(f32),
+    Indeterminate,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DownloadTitle {
     pub media: MediaCard,
@@ -170,6 +176,30 @@ impl DownloadItem {
 impl DownloadsView {
     pub(super) fn title(&self, media_id: &str) -> Option<&DownloadTitle> {
         self.titles.iter().find(|title| title.media.id == media_id)
+    }
+
+    pub(super) fn active_progress(&self) -> Option<ActiveDownloadProgress> {
+        let mut active = self
+            .titles
+            .iter()
+            .flat_map(|title| &title.items)
+            .filter(|item| item.state == DownloadState::Downloading)
+            .peekable();
+        active.peek()?;
+        Some(
+            match active.try_fold((0u128, 0u128), |(done, total), item| {
+                let size = item.total_bytes.filter(|&size| size > 0)?;
+                Some((
+                    done + u128::from(item.verified_bytes.min(size)),
+                    total + u128::from(size),
+                ))
+            }) {
+                Some((done, total)) => {
+                    ActiveDownloadProgress::Determinate((done as f64 / total as f64) as f32)
+                }
+                None => ActiveDownloadProgress::Indeterminate,
+            },
+        )
     }
 
     fn ordered_titles(&self) -> Vec<&DownloadTitle> {
@@ -785,6 +815,36 @@ mod tests {
             used_bytes: 32_768,
             free_bytes: None,
         }
+    }
+
+    #[test]
+    fn sidebar_progress_counts_only_active_downloads_and_weights_them_by_size() {
+        let mut view = snapshot();
+        assert_eq!(
+            view.active_progress(),
+            Some(ActiveDownloadProgress::Determinate(0.5))
+        );
+
+        let next = &mut view.titles[1].items[0];
+        next.state = DownloadState::Downloading;
+        next.verified_bytes = 8192;
+        next.total_bytes = Some(24_576);
+        assert_eq!(
+            view.active_progress(),
+            Some(ActiveDownloadProgress::Determinate(0.375))
+        );
+
+        for size in [None, Some(0)] {
+            view.titles[1].items[0].total_bytes = size;
+            assert_eq!(
+                view.active_progress(),
+                Some(ActiveDownloadProgress::Indeterminate)
+            );
+        }
+
+        view.titles[1].items[0].state = DownloadState::Queued;
+        view.titles[2].items[1].state = DownloadState::Paused;
+        assert_eq!(view.active_progress(), None);
     }
 
     #[test]
