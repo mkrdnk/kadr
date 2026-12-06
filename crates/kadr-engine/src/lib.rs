@@ -27,7 +27,7 @@ pub use kadr_storage::{
 };
 pub use settings::{
     CacheLimit, PlaybackOverrides, PlayerChoice, SettingsPatch, SettingsResult, SettingsState,
-    SubtitlePreference, UserSettings,
+    SubtitlePreference, ThemePreference, UserSettings,
 };
 
 /// Provider-neutral metadata, without actionable source descriptors.

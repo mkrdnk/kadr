@@ -85,5 +85,5 @@ pub use settings_file::SettingsFile;
 pub use source_resolver::{SourcePreferences, TorznabConfig};
 pub use storage::{SCHEMA_VERSION, Storage};
 pub use user_settings::{
-    CacheLimit, PlayerChoice, SettingsPatch, SubtitlePreference, UserSettings,
+    CacheLimit, PlayerChoice, SettingsPatch, SubtitlePreference, ThemePreference, UserSettings,
 };

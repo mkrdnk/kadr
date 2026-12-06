@@ -8,7 +8,7 @@ use std::{
 use kadr_engine::{
     AsyncState, Command, Engine, EngineDirectories, Event, PlayerChoice, PlayerPreference,
     Settings, SettingsPatch, SettingsResult, SettingsSection, SettingsState, SourcePreferences,
-    UserSettings,
+    ThemePreference, UserSettings,
 };
 
 fn directories(root: &std::path::Path) -> EngineDirectories {
@@ -449,6 +449,48 @@ fn field_patch_merges_disk_without_activating_an_unrelated_manual_edit() {
     assert_eq!(reset.result, Ok(()));
     assert_eq!(reset.state.settings, UserSettings::default());
     assert!(fs::read_to_string(file).unwrap().contains("flag = true"));
+    assert!(engine.join());
+}
+
+#[test]
+fn theme_patch_is_acknowledged_persisted_and_preserved_on_error() {
+    use std::fs;
+
+    let root = tempfile::tempdir().unwrap();
+    let (mut engine, mut events) =
+        Engine::start_with_directories(directories(root.path())).unwrap();
+    assert_eq!(state(&mut events).settings.theme, ThemePreference::System);
+
+    let saved = patch(
+        &mut engine,
+        &mut events,
+        1,
+        SettingsPatch::Theme(ThemePreference::Dark),
+    );
+    assert_eq!(saved.result, Ok(()));
+    assert_eq!(saved.state.settings.theme, ThemePreference::Dark);
+    assert_eq!(saved.state.effective.theme, ThemePreference::Dark);
+    assert!(engine.join());
+
+    let (mut engine, mut events) =
+        Engine::start_with_directories(directories(root.path())).unwrap();
+    let restarted = state(&mut events);
+    assert_eq!(restarted.settings.theme, ThemePreference::Dark);
+    assert_eq!(restarted.effective.theme, ThemePreference::Dark);
+
+    let invalid = "[appearance]\ntheme = 'invalid'\n";
+    fs::write(&restarted.file_path, invalid).unwrap();
+    let rejected = patch(
+        &mut engine,
+        &mut events,
+        2,
+        SettingsPatch::Theme(ThemePreference::Light),
+    );
+    assert!(rejected.result.is_err());
+    assert!(rejected.state.file_error.is_some());
+    assert_eq!(rejected.state.settings, restarted.settings);
+    assert_eq!(rejected.state.effective, restarted.effective);
+    assert_eq!(fs::read_to_string(restarted.file_path).unwrap(), invalid);
     assert!(engine.join());
 }
 

@@ -118,6 +118,7 @@ Unrelated manual edits take effect on restart, when the valid file is read in fu
 
 | TOML key | New profile | Accepted values |
 |---|---|---|
+| `appearance.theme` | `"system"` | `"system"`, `"light"`, `"dark"` |
 | `playback.player` | `"auto"` | `"auto"`, `"mpv"`, `"vlc"`, `"browser"` |
 | `playback.resolution` | `"auto"` | `"auto"` or a positive pixel height up to 16,384 |
 | `playback.language` | `"auto"` | `"auto"` or a language tag accepted by the application |
@@ -142,11 +143,13 @@ permissions. Opening storage performs no network operations.
 For a legacy profile with no TOML, migration copies the existing player as an
 explicit choice and the cache limit as a fixed size. It also brings over the
 cache path, catalog and network preferences, consent, proxy and valid playback
-preferences. A new profile gets Auto for player and cache. SQLite marks TOML
-authoritative after a valid file exists. A malformed file or a file missing after
-migration leaves the local library available with safe settings and network
-access disabled. The user can fix the file and restart, or explicitly reset
-the file from the Settings window. Reset writes the normal defaults.
+preferences. A new profile gets Auto for player and cache. Appearance defaults
+to System on migration and recovery, and in files without `appearance.theme`.
+SQLite marks TOML authoritative after a valid file exists. A malformed file
+or a file missing after migration leaves the local library available with safe
+settings and network access disabled. The user can fix the file and restart,
+or explicitly reset the file from the Settings window. Reset writes the normal
+defaults.
 
 ## Schema, migrations and failure behavior
 
