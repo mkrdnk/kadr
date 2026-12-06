@@ -233,6 +233,17 @@ impl KadrView {
         }
     }
 
+    pub fn preview_catalog_page(
+        &mut self,
+        request: &CatalogRequest,
+        page: CatalogPage,
+        cx: &mut Context<Self>,
+    ) {
+        if self.catalogs.preview_page(request, page) {
+            cx.notify();
+        }
+    }
+
     pub fn set_catalog_genres_loading(&mut self, kind: MediaKind, cx: &mut Context<Self>) {
         self.catalogs.set_genres_loading(kind);
         cx.notify();

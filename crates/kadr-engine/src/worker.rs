@@ -41,6 +41,7 @@ use super::{
 
 mod discovery;
 mod episode;
+mod metadata;
 mod settings;
 mod tracker;
 
@@ -182,6 +183,7 @@ struct Active {
 
 enum CatalogAnswer {
     Browse(Result<BrowseCatalog, String>),
+    CachedPage(u64, catalog::CatalogPage),
     Page(u64, Result<catalog::CatalogPage, String>),
     Genres(MediaKind, Result<Vec<catalog::Genre>, String>),
     Search(Result<Vec<Media>, String>),
@@ -224,6 +226,9 @@ struct Worker {
     cache_directory: Option<PathBuf>,
     pending_cache: Option<settings::PendingCache>,
     catalog: Arc<Client>,
+    metadata: metadata::Cache,
+    shutdown: CancellationToken,
+    detail_refresh: CancellationToken,
     catalog_revision: u64,
     trakt_id: Option<&'static str>,
     events: UnboundedSender<Event>,
@@ -318,6 +323,9 @@ pub(super) async fn run(
     let (catalog_results, mut answers) = mpsc::unbounded_channel();
     // Keep database ownership on this worker for the entire application lifetime.
     let mut worker = Worker {
+        metadata: metadata::Cache::new(&paths),
+        shutdown: shutdown.clone(),
+        detail_refresh: shutdown.child_token(),
         storage,
         paths,
         cache_limit: settings.cache_limit,
@@ -498,69 +506,62 @@ impl Worker {
         match request.command {
             Command::Browse => {
                 self.send(Event::BrowseState(AsyncState::Loading));
-                let revision = self.catalog_revision;
-                let client = self.catalog.clone();
-                let output = self.catalog_results.clone();
-                self.catalog_jobs.spawn(async move {
-                    let result = client
-                        .browse(&cancel)
-                        .await
-                        .map_err(settings::catalog_error);
-                    let _ = output.send(CatalogResult {
-                        revision,
-                        cancel,
-                        answer: CatalogAnswer::Browse(result),
-                    });
-                });
+                self.refresh_catalog(
+                    metadata::HOME.into(),
+                    cancel,
+                    |client, cancel, previous: Option<BrowseCatalog>| async move {
+                        client
+                            .refresh_browse(previous.unwrap_or_default(), &cancel)
+                            .await
+                    },
+                    |update| update.result().map(CatalogAnswer::Browse),
+                );
             }
             Command::CatalogPage { request, query } => {
-                let revision = self.catalog_revision;
-                let client = self.catalog.clone();
-                let output = self.catalog_results.clone();
-                self.catalog_jobs.spawn(async move {
-                    let result = client
-                        .catalog(&query, &cancel)
-                        .await
-                        .map_err(settings::catalog_error);
-                    let _ = output.send(CatalogResult {
-                        revision,
-                        cancel,
-                        answer: CatalogAnswer::Page(request, result),
-                    });
-                });
+                let key = format!("trakt:page:{}", serde_json::json!(&query));
+                self.refresh_catalog(
+                    key,
+                    cancel,
+                    move |client, cancel, _| async move { client.catalog(&query, &cancel).await },
+                    move |update| {
+                        Some(match update {
+                            metadata::Update::Cached(page) => {
+                                CatalogAnswer::CachedPage(request, page)
+                            }
+                            metadata::Update::Finished(result) => {
+                                CatalogAnswer::Page(request, result)
+                            }
+                            metadata::Update::Unchanged(page) => {
+                                CatalogAnswer::Page(request, Ok(page))
+                            }
+                        })
+                    },
+                );
             }
             Command::CatalogGenres(kind) => {
-                let revision = self.catalog_revision;
-                let client = self.catalog.clone();
-                let output = self.catalog_results.clone();
-                self.catalog_jobs.spawn(async move {
-                    let result = client
-                        .genres(kind, &cancel)
-                        .await
-                        .map_err(settings::catalog_error);
-                    let _ = output.send(CatalogResult {
-                        revision,
-                        cancel,
-                        answer: CatalogAnswer::Genres(kind, result),
-                    });
-                });
+                self.refresh_catalog(
+                    format!("trakt:genres:{kind:?}"),
+                    cancel,
+                    move |client, cancel, _| async move { client.genres(kind, &cancel).await },
+                    move |update| {
+                        update
+                            .result()
+                            .map(|result| CatalogAnswer::Genres(kind, result))
+                    },
+                );
             }
             Command::Search(query) => {
                 self.send(Event::SearchState(AsyncState::Loading));
-                let revision = self.catalog_revision;
-                let client = self.catalog.clone();
-                let output = self.catalog_results.clone();
-                self.catalog_jobs.spawn(async move {
-                    let result = client
-                        .search(&query, &cancel)
-                        .await
-                        .map_err(settings::catalog_error);
-                    let _ = output.send(CatalogResult {
-                        revision,
-                        cancel,
-                        answer: CatalogAnswer::Search(result),
-                    });
-                });
+                self.refresh_catalog(
+                    format!("trakt:search:{}", query.trim()),
+                    cancel,
+                    move |client, cancel, previous: Option<Vec<Media>>| async move {
+                        client
+                            .refresh_search(&query, previous.unwrap_or_default(), &cancel)
+                            .await
+                    },
+                    |update| update.result().map(CatalogAnswer::Search),
+                );
             }
             Command::CancelSearch => {
                 self.send(Event::SearchState(AsyncState::Ready(Vec::new())));
@@ -1016,21 +1017,7 @@ impl Worker {
         if request.is_none() {
             self.send(Event::SearchState(AsyncState::Loading));
         }
-        let revision = self.catalog_revision;
-        let client = self.catalog.clone();
-        let output = self.catalog_results.clone();
-        self.catalog_jobs.spawn(async move {
-            let result = client
-                .details(&id, &cancel)
-                .await
-                .map(Box::new)
-                .map_err(settings::catalog_error);
-            let _ = output.send(CatalogResult {
-                revision,
-                cancel,
-                answer: CatalogAnswer::Details(request, result),
-            });
-        });
+        self.refresh_details(id, request, cancel);
     }
 
     fn catalog_answer(&mut self, result: CatalogResult) {
@@ -1042,6 +1029,9 @@ impl Worker {
                 Ok(catalog) => AsyncState::Ready(catalog),
                 Err(message) => AsyncState::Error(message),
             })),
+            CatalogAnswer::CachedPage(request, page) => {
+                self.send(Event::CachedCatalogPage { request, page })
+            }
             CatalogAnswer::Page(request, result) => {
                 self.send(Event::CatalogPage { request, result })
             }
@@ -2292,6 +2282,7 @@ impl Worker {
             self.source_error(Level::Error, "Запись библиотеки не найдена.");
             return;
         };
+        self.detail_refresh.cancel();
         let desktop = mode != LibraryOpen::Restore;
         if desktop && matches!(item.source, Some(StoredSource::RuTracker { .. })) {
             item.source = None;
@@ -2310,7 +2301,12 @@ impl Worker {
         let current_media = self.media.take().filter(|media| {
             mode == LibraryOpen::PlaybackNext && media.id == target.media_id.as_str()
         });
-        self.media = current_media.or_else(|| {
+        let cached = if self.settings.catalog_enabled && self.trakt_id.is_some() {
+            self.cached_details(target.media_id.as_str())
+        } else {
+            None
+        };
+        self.media = current_media.or_else(|| cached.clone()).or_else(|| {
             item.media.map(|record| Media {
                 id: record.id.as_str().to_owned(),
                 external: Default::default(),
@@ -2354,10 +2350,19 @@ impl Worker {
             let client = self.catalog.clone();
             let output = self.catalog_results.clone();
             let cancel = cancel.clone();
-            if desktop && item.source.is_none() && saved.is_none() {
+            let cache = self.metadata.clone();
+            let ratings = media.external_ratings.clone();
+            if desktop
+                && item.source.is_none()
+                && saved.is_none()
+                && media.external.imdb_id.is_none()
+            {
                 // Older local snapshots have no external IDs. Restore the IMDb
                 // identity before the controller offers alternative releases.
-                if let Ok(details) = client.details(&id, &cancel).await {
+                if let Ok(details) = client.refresh_details(&id, ratings, &cancel).await {
+                    if !cancel.is_cancelled() {
+                        cache.store_details(&details).await;
+                    }
                     self.catalog_answer(CatalogResult {
                         revision,
                         cancel: cancel.clone(),
@@ -2369,7 +2374,11 @@ impl Worker {
                 }
             } else {
                 self.catalog_jobs.spawn(async move {
-                    if let Ok(media) = client.details(&id, &cancel).await {
+                    if let Ok(media) = client.refresh_details(&id, ratings, &cancel).await
+                        && !cancel.is_cancelled()
+                        && cached.as_ref() != Some(&media)
+                    {
+                        cache.store_details(&media).await;
                         let _ = output.send(CatalogResult {
                             revision,
                             cancel,

@@ -99,6 +99,7 @@ pub struct CatalogListing {
     ids: HashSet<String>,
     next_page: Option<u32>,
     pending: Option<CatalogRequest>,
+    cached_start: Option<usize>,
     error: Option<String>,
     loaded: bool,
     scroll: ListState,
@@ -122,6 +123,7 @@ impl CatalogListing {
             ids: HashSet::new(),
             next_page: Some(1),
             pending: None,
+            cached_start: None,
             error: None,
             loaded: false,
             scroll: ListState::new(2, ListAlignment::Top, px(320.)),
@@ -142,11 +144,28 @@ impl CatalogListing {
         self.ids.clear();
         self.next_page = Some(1);
         self.pending = None;
+        self.cached_start = None;
         self.error = None;
         self.loaded = false;
         self.scroll.reset(2);
         self.last_scroll = (0, px(0.));
         self.menu = None;
+    }
+
+    fn append(&mut self, items: Vec<MediaCard>) {
+        self.items.extend(
+            items
+                .into_iter()
+                .filter(|item| self.ids.insert(item.id.clone())),
+        );
+    }
+
+    fn clear_cached_page(&mut self) {
+        if let Some(start) = self.cached_start.take() {
+            for item in self.items.drain(start..) {
+                self.ids.remove(&item.id);
+            }
+        }
     }
 }
 
@@ -316,6 +335,17 @@ impl CatalogState {
         self.request(kind)
     }
 
+    pub fn preview_page(&mut self, request: &CatalogRequest, page: CatalogPage) -> bool {
+        let listing = self.listing_mut(request.query.kind);
+        if listing.pending.as_ref() != Some(request) {
+            return false;
+        }
+        listing.clear_cached_page();
+        listing.cached_start = Some(listing.items.len());
+        listing.append(page.items);
+        true
+    }
+
     pub fn apply_page(&mut self, request: &CatalogRequest, page: CatalogPage) -> bool {
         if self.listing(request.query.kind).pending.as_ref() != Some(request) {
             return false;
@@ -329,11 +359,8 @@ impl CatalogState {
         let listing = self.listing_mut(request.query.kind);
         // Popular/trending can shift between requests. Keep the first occurrence
         // of each title while preserving the provider's encounter order.
-        listing.items.extend(
-            page.items
-                .into_iter()
-                .filter(|item| listing.ids.insert(item.id.clone())),
-        );
+        listing.clear_cached_page();
+        listing.append(page.items);
         listing.next_page = page.next_page;
         listing.loaded = true;
         listing.pending = None;
@@ -347,6 +374,7 @@ impl CatalogState {
         if listing.pending.as_ref() != Some(request) {
             return false;
         }
+        listing.clear_cached_page();
         listing.pending = None;
         listing.error = Some(message.into());
         true
@@ -389,11 +417,15 @@ impl KadrView {
             let top = listing.scroll.logical_scroll_top();
             listing.last_scroll = (top.item_ix, top.offset_in_item);
             listing.columns = layout.columns;
-        } else if count > listing.scroll.item_count() {
+        } else {
             let old_count = listing.scroll.item_count();
-            listing
-                .scroll
-                .splice(old_count - 1..old_count - 1, count - old_count);
+            if count > old_count {
+                listing
+                    .scroll
+                    .splice(old_count - 1..old_count - 1, count - old_count);
+            } else if count < old_count {
+                listing.scroll.splice(count - 1..old_count - 1, 0);
+            }
         }
 
         let scroll = listing.scroll.clone();
@@ -666,7 +698,9 @@ impl KadrView {
                 ));
         }
         if listing.pending.is_some() {
-            return panel.child(if listing.items.is_empty() {
+            return panel.child(if listing.cached_start.is_some() {
+                "Обновляем каталог…"
+            } else if listing.items.is_empty() {
                 "Загружаем каталог…"
             } else {
                 "Загружаем следующую страницу…"

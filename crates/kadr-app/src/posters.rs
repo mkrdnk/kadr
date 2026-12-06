@@ -83,7 +83,10 @@ pub struct Posters {
 
 impl Posters {
     pub fn new(policy: PosterPolicy) -> std::io::Result<Self> {
-        Self::with_cache_directory(policy, &kadr_engine::catalog::artwork_cache_directory()?)
+        let directory = kadr_engine::catalog::artwork_cache_directory()?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        cache::Cache::migrate_legacy(&directory);
+        Self::with_cache_directory(policy, &directory)
     }
 
     fn with_cache_directory(

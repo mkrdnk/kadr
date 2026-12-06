@@ -36,6 +36,32 @@ fn loaded(state: &mut CatalogState) -> CatalogRequest {
 }
 
 #[test]
+fn cached_page_is_visible_while_its_refresh_is_pending() {
+    let mut state = CatalogState::default();
+    loaded(&mut state);
+    let request = state.dispatch(MOVIES, CatalogAction::LoadMore).unwrap();
+    assert!(state.preview_page(
+        &request,
+        CatalogPage {
+            items: vec![card("cached", MOVIES)],
+            next_page: Some(3),
+        },
+    ));
+    assert!(state.contains("cached"));
+    assert!(state.dispatch(MOVIES, CatalogAction::LoadMore).is_none());
+    assert!(state.apply_page(
+        &request,
+        CatalogPage {
+            items: vec![card("z-first", MOVIES), card("refreshed", MOVIES)],
+            next_page: None,
+        },
+    ));
+    assert!(state.contains("refreshed"));
+    assert!(!state.contains("cached"));
+    assert_eq!(state.listing(MOVIES).items.len(), 3);
+}
+
+#[test]
 fn entry_and_load_more_are_single_flight_and_server_ordered() {
     let mut state = CatalogState::default();
     loaded(&mut state);

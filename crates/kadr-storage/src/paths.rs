@@ -60,6 +60,10 @@ impl AppPaths {
         &self.cache
     }
 
+    pub fn app_cache_dir(&self) -> PathBuf {
+        self.cache.join("app-cache")
+    }
+
     pub fn database_path(&self) -> PathBuf {
         self.data.join("kadr.sqlite3")
     }

@@ -24,9 +24,13 @@ loaded cards. Genre options come from `/genres/{movies|shows}`. Pagination
 uses the provider's headers when available, not the number of visible cards.
 Metadata retains the original title when Trakt provides it.
 Posters and wide artwork come from approved Trakt image hosts without API
-headers. The desktop stores accepted raster image bytes in a bounded per-user
-`catalog-images-v1` cache before rendering them; no direct browser/CDN hotlink is
-used. This directory is separate from the torrent payload cache and its quota.
+headers. Kadr stores catalog metadata and accepted raster image bytes in
+`app-cache` under the platform cache root (`~/.cache/kadr/app-cache` by default on
+Linux). Previously downloaded artwork is moved into the new directory on
+upgrade. Home shelves, catalog pages, genres, search results and details can be
+shown from disk while their requests run in the background. A failed refresh
+leaves the cached results visible. The torrent payload cache has its own directory
+and quota.
 Detail ratings are labelled by service. A cancellable, optional
 `/{movies|shows}/{id}/ratings?extended=all` request to Trakt supplies external
 scores (including IMDb and TMDB) when available with the embedded Client ID.

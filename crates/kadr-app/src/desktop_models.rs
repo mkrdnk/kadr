@@ -45,6 +45,13 @@ pub(super) fn catalog_request(request: &kadr_ui::CatalogRequest) -> kadr_engine:
     }
 }
 
+pub(super) fn catalog_page(page: kadr_engine::catalog::CatalogPage) -> kadr_ui::CatalogPage {
+    kadr_ui::CatalogPage {
+        items: page.items.into_iter().map(media_card).collect(),
+        next_page: page.next_page,
+    }
+}
+
 pub(super) fn current_year() -> u16 {
     let mut days = std::time::UNIX_EPOCH
         .elapsed()
