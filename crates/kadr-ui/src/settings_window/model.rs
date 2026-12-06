@@ -117,6 +117,10 @@ pub struct SettingsModel {
     pub cache_folder: Option<String>,
     /// The folder to open while a pending change is waiting for playback to stop.
     pub effective_cache_folder: Option<String>,
+    /// The acknowledged destination for new downloads, including the default.
+    pub downloads_folder: Option<String>,
+    /// Whether the controller can accept a request to preview or clear downloads.
+    pub downloads_clear_available: bool,
     pub config_path: Option<String>,
     pub config_error: Option<String>,
     pub catalog_available: bool,
@@ -131,6 +135,8 @@ impl Default for SettingsModel {
             cache_stats: SettingsCacheStats::default(),
             cache_folder: None,
             effective_cache_folder: None,
+            downloads_folder: None,
+            downloads_clear_available: false,
             config_path: None,
             config_error: None,
             catalog_available: false,
@@ -247,6 +253,10 @@ pub enum SettingsAction {
     ClearHistory,
     ChooseCacheFolder,
     OpenCacheFolder,
+    /// Ask the controller to open its native directory picker.
+    ChooseDownloadsFolder,
+    /// Status key for deleting downloads. Use the preview and confirmation intents.
+    ClearDownloads,
     OpenConfig,
     CopyConfigPath,
     OpenGitHub,
@@ -260,6 +270,12 @@ pub enum SettingsIntent {
     Change(SettingsChange),
     Action(SettingsAction),
     CacheFolderChoice(SettingsCacheFolderChoice),
+    /// Request a fresh removal plan and return its display data to the originating window.
+    PreviewClearDownloads(SettingsDownloadClearRequest),
+    /// Apply the exact plan retained for this request.
+    ConfirmClearDownloads(SettingsDownloadClearRequest),
+    /// Release the retained plan. The controller also releases plans when the window closes.
+    CancelClearDownloads(SettingsDownloadClearRequest),
     SectionSelected(SettingsSection),
     Close,
 }
@@ -269,6 +285,18 @@ pub enum SettingsCacheFolderChoice {
     Keep,
     Clear,
     Cancel,
+}
+
+/// Identifies a clear preview within a settings window instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SettingsDownloadClearRequest(pub(super) u64);
+
+/// Display data for an authoritative removal plan retained by the controller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SettingsDownloadClearPreview {
+    pub films: usize,
+    pub episodes: usize,
+    pub bytes: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
