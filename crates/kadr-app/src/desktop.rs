@@ -930,6 +930,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             }
             state.ready = true;
             state.preferences.cache = cache;
+            state.preferences.downloads_available = true;
             view.set_catalog_years((1888..=models::current_year()).rev().collect(), cx);
             view.set_status(
                 UiStatus::info("Готово. Найдите видео или откройте свой источник."),
@@ -1365,6 +1366,14 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             );
         }
         Event::CacheUsage(usage) => state.preferences.cache = Some(usage),
+        Event::Downloads(downloads) => {
+            state.preferences.default_downloads_directory = Some(downloads.default_directory);
+        }
+        Event::DownloadClearPreview(result) => {
+            state.preferences.finish_download_clear_preview(result, cx);
+        }
+        Event::DownloadClearResult(result) => state.preferences.finish_download_clear(result, cx),
+        Event::DownloadAction(_) | Event::DownloadMediaRemoved(_) => {}
     }
 }
 

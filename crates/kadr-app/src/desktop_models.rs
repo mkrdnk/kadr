@@ -556,6 +556,9 @@ mod tests {
         let transfer = transfer_view(TransferStatus {
             stage: "Получение метаданных".into(),
             viewing: true,
+            media_id: String::new(),
+            episode: None,
+            export: None,
             torrent: Some(kadr_engine::TorrentTransferStatus {
                 indexed_seeds: Some(23),
                 download_bps: None,

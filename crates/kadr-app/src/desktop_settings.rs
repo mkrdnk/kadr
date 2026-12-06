@@ -10,17 +10,18 @@ use gpui::{
     WindowOptions, point, px, size,
 };
 use kadr_engine::{
-    AppState, AppStatePatch, CacheLimit, CacheUsage, Command, Engine, PlayerChoice,
-    PlayerPreference, RateLimit, SettingsPatch, SettingsResult, SettingsState, SubtitlePreference,
-    ThemePreference as EngineTheme, UserSettings, WindowBounds,
+    AppState, AppStatePatch, CacheLimit, CacheUsage, Command, DownloadRemoval, Engine,
+    PlayerChoice, PlayerPreference, RateLimit, SettingsPatch, SettingsResult, SettingsState,
+    SubtitlePreference, ThemePreference as EngineTheme, UserSettings, WindowBounds,
 };
 use kadr_ui::{
     KadrView, UiStatus,
     settings_window::{
         SETTINGS_WINDOW_TITLE, SettingsAction, SettingsCacheFolderChoice, SettingsCacheLimit,
-        SettingsCacheStats, SettingsChange, SettingsField, SettingsIntent, SettingsModel,
-        SettingsPlayer, SettingsProvider, SettingsSection, SettingsStatus, SettingsValues,
-        SettingsWindow, ThemePreference,
+        SettingsCacheStats, SettingsChange, SettingsDownloadClearPreview,
+        SettingsDownloadClearRequest, SettingsField, SettingsIntent, SettingsModel, SettingsPlayer,
+        SettingsProvider, SettingsSection, SettingsStatus, SettingsValues, SettingsWindow,
+        ThemePreference,
     },
 };
 
@@ -36,6 +37,8 @@ enum Target {
 }
 
 const CACHE_FOLDER_ACTION: Target = Target::Action(SettingsAction::ChooseCacheFolder);
+const DOWNLOADS_FOLDER_ACTION: Target = Target::Action(SettingsAction::ChooseDownloadsFolder);
+const CLEAR_DOWNLOADS_ACTION: Target = Target::Action(SettingsAction::ClearDownloads);
 
 struct CacheFolderChange {
     effective: PathBuf,
@@ -43,15 +46,26 @@ struct CacheFolderChange {
     selected: PathBuf,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DownloadClearRequest {
+    window: WindowHandle<SettingsWindow>,
+    request: SettingsDownloadClearRequest,
+}
+
 #[derive(Default)]
 pub(super) struct SettingsController {
     pub snapshot: Option<SettingsState>,
     pub cache: Option<CacheUsage>,
+    pub downloads_available: bool,
+    pub default_downloads_directory: Option<PathBuf>,
     app_state: Option<AppState>,
     app_state_writes: VecDeque<AppStatePatch>,
     open_on_ready: Option<Option<SettingsSection>>,
     window: Option<WindowHandle<SettingsWindow>>,
     cache_folder_change: Option<CacheFolderChange>,
+    download_clear_previews: VecDeque<DownloadClearRequest>,
+    download_clear_confirmation: Option<(DownloadClearRequest, DownloadRemoval)>,
+    download_clear_results: VecDeque<WindowHandle<SettingsWindow>>,
     pending: HashMap<u64, Target>,
     next_request: u64,
     deferred: Vec<SettingsField>,
@@ -131,12 +145,23 @@ impl SettingsController {
             cache_folder: Some(saved_cache.to_string_lossy().into_owned()),
             effective_cache_folder: (saved_cache != effective_cache)
                 .then(|| effective_cache.to_string_lossy().into_owned()),
+            downloads_folder: self
+                .downloads_folder(&snapshot.settings)
+                .map(|path| path.to_string_lossy().into_owned()),
+            downloads_clear_available: self.downloads_available,
             config_path: Some(snapshot.file_path.to_string_lossy().into_owned()),
             config_error: snapshot.file_error.clone(),
             catalog_available: snapshot.catalog_available,
             playback_active,
             version: env!("CARGO_PKG_VERSION").into(),
         }
+    }
+
+    fn downloads_folder<'a>(&'a self, settings: &'a UserSettings) -> Option<&'a Path> {
+        settings
+            .downloads_directory
+            .as_deref()
+            .or(self.default_downloads_directory.as_deref())
     }
 
     pub fn refresh(&mut self, playback_active: bool, cx: &mut App) {
@@ -199,8 +224,81 @@ impl SettingsController {
 
     pub fn disconnect(&mut self, cx: &mut App) {
         self.app_state_writes.clear();
+        self.downloads_available = false;
+        self.download_clear_confirmation = None;
+        self.refresh(false, cx);
+        for origin in std::mem::take(&mut self.download_clear_previews) {
+            self.show_download_clear_preview(origin, Err(UNAVAILABLE.into()), cx);
+        }
+        while !self.download_clear_results.is_empty() {
+            self.finish_download_clear(Err(UNAVAILABLE.into()), cx);
+        }
         for (_, target) in std::mem::take(&mut self.pending) {
             self.status(target, SettingsStatus::Error(UNAVAILABLE.into()), cx);
+        }
+    }
+
+    pub fn finish_download_clear_preview(
+        &mut self,
+        result: Result<DownloadRemoval, String>,
+        cx: &mut App,
+    ) {
+        // The worker replies in command order. Keep closed windows in this queue
+        // until their replies arrive, since a new window reuses UI request IDs.
+        if let Some(origin) = self.download_clear_previews.pop_front() {
+            self.show_download_clear_preview(origin, result, cx);
+        }
+    }
+
+    fn show_download_clear_preview(
+        &mut self,
+        origin: DownloadClearRequest,
+        result: Result<DownloadRemoval, String>,
+        cx: &mut App,
+    ) {
+        if self.window != Some(origin.window) {
+            return;
+        }
+        let display = result
+            .as_ref()
+            .map(|plan| SettingsDownloadClearPreview {
+                films: plan.films,
+                episodes: plan.episodes,
+                bytes: plan.bytes,
+            })
+            .map_err(Clone::clone);
+        let shown = origin.window.update(cx, |view, window, cx| {
+            view.set_download_clear_preview(origin.request, display, window, cx)
+        });
+        if matches!(shown, Ok(true))
+            && let Ok(plan) = result
+        {
+            self.download_clear_confirmation = Some((origin, plan));
+        }
+    }
+
+    fn take_download_clear_confirmation(
+        &mut self,
+        origin: DownloadClearRequest,
+    ) -> Option<DownloadRemoval> {
+        let (confirmed, _) = self.download_clear_confirmation.as_ref()?;
+        if *confirmed != origin {
+            return None;
+        }
+        self.download_clear_confirmation
+            .take()
+            .map(|(_, plan)| plan)
+    }
+
+    pub fn finish_download_clear(&mut self, result: Result<(), String>, cx: &mut App) {
+        if let Some(window) = self.download_clear_results.pop_front()
+            && self.window == Some(window)
+        {
+            let status = match result {
+                Ok(()) => SettingsStatus::Applied,
+                Err(message) => SettingsStatus::Error(message),
+            };
+            self.status(CLEAR_DOWNLOADS_ACTION, status, cx);
         }
     }
 }
@@ -354,6 +452,7 @@ pub(super) fn open(
 fn forget_window(desktop: &mut Desktop) {
     desktop.preferences.window = None;
     desktop.preferences.cache_folder_change = None;
+    desktop.preferences.download_clear_confirmation = None;
     desktop.preferences.model = None;
     desktop.preferences.deferred.clear();
 }
@@ -436,8 +535,11 @@ fn handle_intent(
     if state.borrow().preferences.window != Some(window) {
         return;
     }
-    if *intent == SettingsIntent::Action(SettingsAction::ChooseCacheFolder) {
-        choose_cache_folder(state, window, cx);
+    if let SettingsIntent::Action(
+        action @ (SettingsAction::ChooseCacheFolder | SettingsAction::ChooseDownloadsFolder),
+    ) = *intent
+    {
+        choose_folder(state, window, action, cx);
         return;
     }
     let mut desktop = state.borrow_mut();
@@ -465,6 +567,72 @@ fn handle_intent(
         }
         SettingsIntent::Action(action) => run_action(&mut desktop, *action, cx),
         SettingsIntent::CacheFolderChoice(choice) => finish_cache_folder(&mut desktop, *choice, cx),
+        SettingsIntent::PreviewClearDownloads(request) => {
+            preview_download_clear(
+                &mut desktop,
+                DownloadClearRequest {
+                    window,
+                    request: *request,
+                },
+                cx,
+            );
+        }
+        SettingsIntent::ConfirmClearDownloads(request) => {
+            confirm_download_clear(
+                &mut desktop,
+                DownloadClearRequest {
+                    window,
+                    request: *request,
+                },
+                cx,
+            );
+        }
+        SettingsIntent::CancelClearDownloads(request) => {
+            desktop
+                .preferences
+                .take_download_clear_confirmation(DownloadClearRequest {
+                    window,
+                    request: *request,
+                });
+        }
+    }
+}
+
+fn preview_download_clear(desktop: &mut Desktop, origin: DownloadClearRequest, cx: &mut App) {
+    if desktop.ready
+        && !desktop.closed
+        && !desktop.quitting
+        && desktop.backend.dispatch(Command::PreviewClearDownloads)
+    {
+        desktop
+            .preferences
+            .download_clear_previews
+            .push_back(origin);
+    } else {
+        desktop
+            .preferences
+            .show_download_clear_preview(origin, Err(UNAVAILABLE.into()), cx);
+    }
+}
+
+fn confirm_download_clear(desktop: &mut Desktop, origin: DownloadClearRequest, cx: &mut App) {
+    let plan = desktop.preferences.take_download_clear_confirmation(origin);
+    if desktop.ready
+        && !desktop.closed
+        && !desktop.quitting
+        && let Some(plan) = plan.filter(|plan| !plan.is_empty())
+        && desktop.backend.dispatch(Command::ClearDownloads(plan))
+    {
+        desktop
+            .preferences
+            .download_clear_results
+            .push_back(origin.window);
+    } else {
+        desktop.preferences.status(
+            CLEAR_DOWNLOADS_ACTION,
+            SettingsStatus::Error(UNAVAILABLE.into()),
+            cx,
+        );
     }
 }
 
@@ -509,7 +677,9 @@ fn run_action(desktop: &mut Desktop, action: SettingsAction, cx: &mut App) {
                 cx,
             );
         }
-        SettingsAction::ChooseCacheFolder => return,
+        SettingsAction::ChooseCacheFolder
+        | SettingsAction::ChooseDownloadsFolder
+        | SettingsAction::ClearDownloads => return,
         SettingsAction::OpenCacheFolder => {
             if let Some(snapshot) = &preferences.snapshot {
                 cx.open_with_system(cache_folder(snapshot, &snapshot.effective));
@@ -576,16 +746,23 @@ fn run_action(desktop: &mut Desktop, action: SettingsAction, cx: &mut App) {
     preferences.status(target, status, cx);
 }
 
-fn choose_cache_folder(
+fn choose_folder(
     state: &Rc<RefCell<Desktop>>,
     window: WindowHandle<SettingsWindow>,
+    action: SettingsAction,
     cx: &mut App,
 ) {
+    let prompt = match action {
+        SettingsAction::ChooseCacheFolder => "Каталог временного видеокэша",
+        SettingsAction::ChooseDownloadsFolder => "Папка скачанного",
+        _ => unreachable!("directory picker action"),
+    };
+    let target = Target::Action(action);
     let paths = cx.prompt_for_paths(PathPromptOptions {
         files: false,
         directories: true,
         multiple: false,
-        prompt: Some("Каталог временного видеокэша".into()),
+        prompt: Some(prompt.into()),
     });
     let state = Rc::downgrade(state);
     cx.spawn(async move |cx| {
@@ -598,15 +775,14 @@ fn choose_cache_folder(
             }
             match result {
                 Ok(Ok(selection)) => match selection.and_then(|paths| paths.into_iter().next()) {
-                    Some(path) => confirm_cache_folder(&mut desktop, window, path, cx),
-                    None => {
-                        desktop
-                            .preferences
-                            .status(CACHE_FOLDER_ACTION, SettingsStatus::Idle, cx)
+                    Some(path) if action == SettingsAction::ChooseCacheFolder => {
+                        confirm_cache_folder(&mut desktop, window, path, cx);
                     }
+                    Some(path) => save_downloads_folder(&mut desktop, path, cx),
+                    None => desktop.preferences.status(target, SettingsStatus::Idle, cx),
                 },
                 _ => desktop.preferences.status(
-                    CACHE_FOLDER_ACTION,
+                    target,
                     SettingsStatus::Error("Не удалось открыть диалог выбора каталога.".into()),
                     cx,
                 ),
@@ -614,6 +790,27 @@ fn choose_cache_folder(
         });
     })
     .detach();
+}
+
+fn save_downloads_folder(desktop: &mut Desktop, selected: PathBuf, cx: &mut App) {
+    let preferences = &desktop.preferences;
+    let saved = preferences
+        .snapshot
+        .as_ref()
+        .and_then(|snapshot| preferences.downloads_folder(&snapshot.settings));
+    if saved == Some(selected.as_path()) {
+        preferences.status(DOWNLOADS_FOLDER_ACTION, SettingsStatus::Idle, cx);
+        return;
+    }
+    submit(
+        desktop,
+        DOWNLOADS_FOLDER_ACTION,
+        |request| Command::PatchSettings {
+            request,
+            patch: SettingsPatch::DownloadsDirectory(Some(selected)),
+        },
+        cx,
+    );
 }
 
 fn confirm_cache_folder(
@@ -970,5 +1167,36 @@ mod tests {
             model.effective_cache_folder.as_deref(),
             Some("system-cache")
         );
+    }
+
+    #[test]
+    fn downloads_folder_display_uses_the_acknowledged_setting_or_engine_default() {
+        let mut controller = SettingsController {
+            default_downloads_directory: Some(PathBuf::from("default-downloads")),
+            downloads_available: true,
+            snapshot: Some(SettingsState {
+                settings: UserSettings::default(),
+                effective: UserSettings::default(),
+                catalog_available: false,
+                default_cache_directory: PathBuf::from("cache"),
+                file_path: PathBuf::from("settings.toml"),
+                file_error: None,
+            }),
+            ..SettingsController::default()
+        };
+        let model = controller.model(false);
+        assert_eq!(model.downloads_folder.as_deref(), Some("default-downloads"));
+        assert!(model.downloads_clear_available);
+
+        controller
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .settings
+            .downloads_directory = Some(PathBuf::from("saved-downloads"));
+        controller.downloads_available = false;
+        let model = controller.model(false);
+        assert_eq!(model.downloads_folder.as_deref(), Some("saved-downloads"));
+        assert!(!model.downloads_clear_available);
     }
 }
