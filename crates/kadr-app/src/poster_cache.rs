@@ -303,20 +303,15 @@ mod platform {
         path: PathBuf,
         dir: File,
         staging: File,
+        writable: bool,
         writer: Mutex<()>,
     }
 
     impl PrivateDirectory {
         pub(crate) fn open(path: &Path) -> io::Result<Self> {
             directory_path(path, true)?;
-            let dir = OpenOptions::new()
-                .read(true)
-                .custom_flags(NOFOLLOW | NONBLOCK)
-                .open(path)?;
+            let dir = Self::open_root(path)?;
             let metadata = dir.metadata()?;
-            if !metadata.is_dir() || metadata.mode() & 0o077 != 0 {
-                return Err(invalid());
-            }
             let staging = {
                 dir.try_lock().map_err(io::Error::other)?;
                 let _lock = DirectoryLock(&dir);
@@ -332,6 +327,7 @@ mod platform {
                 path: path.to_owned(),
                 dir,
                 staging,
+                writable: true,
                 writer: Mutex::new(()),
             };
             {
@@ -344,6 +340,36 @@ mod platform {
                 }
             }
             Ok(cache)
+        }
+
+        pub(crate) fn open_existing(path: &Path) -> io::Result<Self> {
+            directory_path(path, false)?;
+            let dir = Self::open_root(path)?;
+            let owner = dir.metadata()?.uid();
+            let staging_path = path.join("staging-v1");
+            let staging = owned_directory(&staging_path, owner)?;
+            validate_marker(&staging_path.join("kadr-artwork-owned-v1"), owner)?;
+            let directory = Self {
+                path: path.to_owned(),
+                dir,
+                staging,
+                writable: false,
+                writer: Mutex::new(()),
+            };
+            directory.validate_directory()?;
+            Ok(directory)
+        }
+
+        fn open_root(path: &Path) -> io::Result<File> {
+            let dir = OpenOptions::new()
+                .read(true)
+                .custom_flags(NOFOLLOW | NONBLOCK)
+                .open(path)?;
+            let metadata = dir.metadata()?;
+            if !metadata.is_dir() || metadata.mode() & 0o077 != 0 {
+                return Err(invalid());
+            }
+            Ok(dir)
         }
 
         fn validate_directory(&self) -> io::Result<()> {
@@ -457,6 +483,9 @@ mod platform {
             &self,
             operation: impl FnOnce(&DirectoryWriter<'_>) -> io::Result<T>,
         ) -> io::Result<T> {
+            if !self.writable {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
             let _writer = self.writer.lock().map_err(|_| invalid())?;
             // Separate cache instances/processes serialize on the pinned
             // directory inode. Nonblocking: contention fails closed.
@@ -469,6 +498,13 @@ mod platform {
     pub(crate) struct DirectoryWriter<'a>(&'a PrivateDirectory);
 
     impl DirectoryWriter<'_> {
+        pub(crate) fn entries(&self) -> io::Result<fs::ReadDir> {
+            self.0.validate_directory()?;
+            let entries = fs::read_dir(&self.0.path)?;
+            self.0.validate_directory()?;
+            Ok(entries)
+        }
+
         pub(crate) fn check_file(&self, name: &str) -> io::Result<()> {
             self.0.open_file(name).map(|_| ())
         }
