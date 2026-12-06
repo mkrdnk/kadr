@@ -1,9 +1,12 @@
 use gpui::{FontWeight, MouseButton, rgba};
 
 use super::*;
-use crate::screens::{bytes, metric, rate_metric};
+use crate::screens::{
+    bytes, measured_fraction, metric, progress_track, rate_metric, transfer_progress,
+};
 
-pub(super) const SESSION_HEIGHT: f32 = 72.;
+pub(super) const SESSION_HEIGHT: f32 = 60.;
+pub(super) const SESSION_DETAILS_HEIGHT: f32 = 190.;
 pub(super) const NEXT_EPISODE_HEIGHT: f32 = 44.;
 
 impl KadrView {
@@ -45,6 +48,13 @@ impl KadrView {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let height = (height - clearance).max(0.);
+        if let Some(removal) = &self.download_removal {
+            return Some(self.modal_layer(
+                clearance,
+                self.download_removal_dialog(removal, width, height, cx),
+                cx,
+            ));
+        }
         self.modal_from?;
         let dialog = match self.model.section {
             Section::Search => self.search_dialog(width, height, cx),
@@ -239,6 +249,7 @@ impl KadrView {
         &self,
         width: f32,
         session_visible: bool,
+        expanded: bool,
         next_episode: Option<&NextEpisode>,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -254,13 +265,16 @@ impl KadrView {
             .bg(rgb(palette.elevated))
             .shadow_md()
             .occlude()
-            .when(session_visible, |panel| panel.child(self.session_bar(cx)))
+            .when(session_visible, |panel| {
+                panel.child(self.session_bar(expanded, cx))
+            })
+            .when(expanded, |panel| panel.child(self.session_details(cx)))
             .when_some(next_episode, |panel, episode| {
                 panel.child(self.next_episode_row(episode, session_visible, cx))
             })
     }
 
-    fn session_bar(&self, cx: &mut Context<Self>) -> Div {
+    fn session_bar(&self, expanded: bool, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let transfer = self.model.transfer.as_ref();
         let stage = if self.model.session_stopping {
@@ -270,7 +284,17 @@ impl KadrView {
                 transfer.stage.as_str()
             })
         };
-        let title = self.model.media.as_ref().map(|media| media.title.as_str());
+        let title = self
+            .model
+            .media
+            .as_ref()
+            .map(|media| media.title.as_str())
+            .or_else(|| {
+                self.model
+                    .source
+                    .as_ref()
+                    .map(|source| source.title.as_str())
+            });
         let label = match (title, self.model.selected_episode) {
             (Some(title), Some((season, number))) => {
                 format!("{stage} · S{season:02}E{number:02} · {title}")
@@ -295,17 +319,26 @@ impl KadrView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(label),
                     )
-                    .when_some(transfer.and_then(session_metrics), |content, metrics| {
-                        content.child(
-                            div()
-                                .grid()
-                                .grid_cols(2)
-                                .gap_x(px(12.))
-                                .text_size(px(11.))
-                                .text_color(rgb(palette.muted))
-                                .children(metrics.into_iter().map(|text| div().child(text))),
-                        )
+                    .when_some(transfer.and_then(export_summary), |content, summary| {
+                        content.child(body(palette, summary).truncate())
                     }),
+            )
+            .child(
+                self.button(
+                    "session-details",
+                    if expanded {
+                        "Свернуть"
+                    } else {
+                        "Детали"
+                    },
+                    Command::ToggleSessionDetails,
+                    false,
+                    true,
+                    cx,
+                )
+                .px(px(10.))
+                .flex_shrink_0()
+                .h(px(32.)),
             )
             .child(
                 self.button(
@@ -319,6 +352,90 @@ impl KadrView {
                 .flex_shrink_0()
                 .bg(rgb(palette.panel))
                 .h(px(32.)),
+            )
+    }
+
+    fn session_details(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let palette = self.palette;
+        let transfer = self.model.transfer.as_ref();
+        div()
+            .id("stream-details")
+            .h(px(SESSION_DETAILS_HEIGHT))
+            .overflow_y_scroll()
+            .border_t_1()
+            .border_color(rgb(palette.border))
+            .child(
+                column()
+                    .gap(px(7.))
+                    .p(px(12.))
+                    .when_some(transfer, |content, transfer| {
+                        content
+                            .when(
+                                transfer.torrent.is_some()
+                                    || transfer.total.is_some()
+                                    || transfer.done.is_some(),
+                                |content| {
+                                    content.child(body(
+                                        palette,
+                                        transfer_progress(transfer.done, transfer.total),
+                                    ))
+                                },
+                            )
+                            .when_some(
+                                measured_fraction(transfer.done, transfer.total),
+                                |content, fraction| {
+                                    content.child(progress_track(palette, fraction))
+                                },
+                            )
+                            .child(
+                                div()
+                                    .grid()
+                                    .grid_cols(2)
+                                    .gap_x(px(12.))
+                                    .gap_y(px(3.))
+                                    .children(
+                                        session_metrics(transfer)
+                                            .into_iter()
+                                            .map(|label| body(palette, label)),
+                                    ),
+                            )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(body(palette, "Открыть в…"))
+                            .children(PlayerChoice::ALL.into_iter().enumerate().map(
+                                |(index, player)| {
+                                    let event = UiEvent::OpenIn(player);
+                                    let enabled = self.model.accepts(&event);
+                                    self.button(
+                                        ("session-player", index),
+                                        player.label(),
+                                        Command::Emit(event),
+                                        false,
+                                        enabled,
+                                        cx,
+                                    )
+                                    .h(px(30.))
+                                    .px(px(8.))
+                                },
+                            ))
+                            .child(
+                                self.button(
+                                    "session-save",
+                                    "Сохранить…",
+                                    Command::Emit(UiEvent::Save),
+                                    false,
+                                    self.model.accepts(&UiEvent::Save),
+                                    cx,
+                                )
+                                .h(px(30.))
+                                .px(px(8.)),
+                            ),
+                    ),
             )
     }
 
@@ -374,15 +491,33 @@ fn next_episode_text(episode: &NextEpisode) -> String {
     label
 }
 
-fn session_metrics(transfer: &TransferView) -> Option<[String; 4]> {
-    let torrent = transfer.torrent.as_ref()?;
-    let remaining = transfer.remaining().map_or_else(|| "—".into(), bytes);
-    Some([
-        format!("Сиды по индексу: {}", metric(torrent.indexed_seeds)),
-        format!("Подключённые пиры: {}", metric(torrent.peers)),
-        format!("Загрузка: {}", rate_metric(torrent.download_bps)),
-        format!("Осталось в файле: {remaining}"),
-    ])
+fn export_summary(transfer: &TransferView) -> Option<String> {
+    if let Some(export) = transfer.export {
+        Some(format!(
+            "Сохранение · {}",
+            transfer_progress(Some(export.written_bytes), export.total_bytes)
+        ))
+    } else {
+        (!transfer.saving.is_empty()).then(|| transfer.saving.clone())
+    }
+}
+
+fn session_metrics(transfer: &TransferView) -> Vec<String> {
+    let volume = |bytes_received: Option<u64>| bytes_received.map_or_else(|| "—".into(), bytes);
+    let mut metrics = Vec::new();
+    if let Some(torrent) = &transfer.torrent {
+        metrics.extend([
+            format!("Сиды по индексу · {}", metric(torrent.indexed_seeds)),
+            format!("Подключённые пиры · {}", metric(torrent.peers)),
+            format!("Загрузка · {}", rate_metric(torrent.download_bps)),
+            format!("Отдача · {}", rate_metric(torrent.upload_bps)),
+            format!("Осталось в файле · {}", volume(transfer.remaining())),
+        ]);
+    }
+    if transfer.torrent.is_some() || transfer.buffered.is_some() {
+        metrics.push(format!("В буфере · {}", volume(transfer.buffered)));
+    }
+    metrics
 }
 
 fn keycap(palette: Palette, label: &'static str) -> Div {
@@ -435,7 +570,7 @@ mod tests {
             total: Some(3_072),
             ..TransferView::default()
         };
-        assert_eq!(session_metrics(&transfer), None);
+        assert!(session_metrics(&transfer).is_empty());
 
         transfer.torrent = Some(TorrentTransferView {
             indexed_seeds: None,
@@ -444,23 +579,119 @@ mod tests {
             ..TorrentTransferView::default()
         });
         assert_eq!(
-            session_metrics(&transfer).unwrap(),
+            session_metrics(&transfer),
             [
-                "Сиды по индексу: —",
-                "Подключённые пиры: 0",
-                "Загрузка: 512 Б/с",
-                "Осталось в файле: 2.0 КиБ",
+                "Сиды по индексу · —",
+                "Подключённые пиры · 0",
+                "Загрузка · 512 Б/с",
+                "Отдача · —",
+                "Осталось в файле · 2.0 КиБ",
+                "В буфере · —",
             ]
         );
         transfer.done = transfer.total;
-        assert_eq!(
-            session_metrics(&transfer).unwrap()[3],
-            "Осталось в файле: 0 Б"
-        );
+        assert_eq!(session_metrics(&transfer)[4], "Осталось в файле · 0 Б");
         transfer.done = None;
+        assert_eq!(session_metrics(&transfer)[4], "Осталось в файле · —");
+    }
+
+    #[test]
+    fn export_progress_uses_written_bytes_independently_of_stream_progress() {
+        let mut transfer = TransferView {
+            done: Some(2048),
+            total: Some(2048),
+            saving: "Сохранение файла".into(),
+            export: Some(ExportProgress {
+                written_bytes: 512,
+                total_bytes: Some(2048),
+            }),
+            ..TransferView::default()
+        };
         assert_eq!(
-            session_metrics(&transfer).unwrap()[3],
-            "Осталось в файле: —"
+            export_summary(&transfer).unwrap(),
+            "Сохранение · 512 Б / 2.0 КиБ · 25.0%"
         );
+        transfer.export = None;
+        assert_eq!(export_summary(&transfer).unwrap(), "Сохранение файла");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn playback_panel_can_open_and_stop_an_export_after_the_player_closes() {
+        use std::{cell::RefCell, rc::Rc};
+
+        gpui::Application::headless()
+            .with_assets(IconAssets)
+            .run(|cx| {
+                let view = cx.new(|_| KadrView::new());
+                let events = Rc::new(RefCell::new(Vec::new()));
+                let _subscription = cx.subscribe(&view, {
+                    let events = events.clone();
+                    move |_, event, _| events.borrow_mut().push(event.clone())
+                });
+                view.update(cx, |view, cx| {
+                    view.set_source_preview(
+                        Some(SourcePreview {
+                            kind: SourceKind::Http,
+                            title: "Видео".into(),
+                        }),
+                        cx,
+                    );
+                    view.set_playback_active(true, cx);
+                    view.set_transfer(
+                        Some(TransferView {
+                            stage: "Воспроизведение".into(),
+                            viewing: true,
+                            ..TransferView::default()
+                        }),
+                        cx,
+                    );
+                    view.run_command(&Command::ToggleSessionDetails, cx);
+                    assert!(view.session_details);
+                    view.run_command(&Command::Emit(UiEvent::Save), cx);
+
+                    view.set_transfer(
+                        Some(TransferView {
+                            stage: "Сохранение файла".into(),
+                            export: Some(ExportProgress {
+                                written_bytes: 4096,
+                                total_bytes: None,
+                            }),
+                            ..TransferView::default()
+                        }),
+                        cx,
+                    );
+                    view.set_playback_active(false, cx);
+                    assert!(view.model.session_visible());
+                    let _panel = view.playback_panel(760., true, view.session_details, None, cx);
+                    view.run_command(&Command::Emit(UiEvent::OpenIn(PlayerChoice::Vlc)), cx);
+                    view.run_command(&Command::Emit(UiEvent::Save), cx);
+                    view.run_command(&Command::Emit(UiEvent::Stop), cx);
+                    view.set_session_stopping(cx);
+                    view.run_command(&Command::Emit(UiEvent::Stop), cx);
+
+                    view.set_transfer(
+                        Some(TransferView {
+                            saving: "Файл сохранён".into(),
+                            ..TransferView::default()
+                        }),
+                        cx,
+                    );
+                    assert!(!view.model.session_visible());
+                    assert!(!view.session_details);
+                    view.set_transfer(None, cx);
+                    view.run_command(&Command::Emit(UiEvent::Stop), cx);
+                });
+                assert_eq!(
+                    events.borrow().as_slice(),
+                    [
+                        UiEvent::Save,
+                        UiEvent::OpenIn(PlayerChoice::Vlc),
+                        UiEvent::Stop
+                    ]
+                );
+                cx.spawn(async |cx| cx.update(|cx| cx.quit()).unwrap())
+                    .detach();
+            });
     }
 }

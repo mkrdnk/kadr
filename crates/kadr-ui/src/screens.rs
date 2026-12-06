@@ -509,143 +509,6 @@ impl KadrView {
                     )),
             )
     }
-
-    pub(super) fn transfers(&self, cx: &mut Context<Self>) -> Div {
-        let palette = self.palette;
-        let mut content = column();
-        if let Some(transfer) = &self.model.transfer {
-            let progress = match (transfer.done, transfer.total) {
-                (Some(done), Some(total)) if total > 0 => format!(
-                    "{} / {} · {:.1}%",
-                    bytes(done),
-                    bytes(total),
-                    (done as f64 / total as f64 * 100.).clamp(0., 100.)
-                ),
-                (Some(done), _) => format!("{} · общий размер неизвестен", bytes(done)),
-                _ => "Объём загрузки неизвестен".into(),
-            };
-            content = content.child(
-                panel(palette)
-                    .gap_5()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(icon("download", 22., palette.accent))
-                            .child(
-                                column()
-                                    .gap_1()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(eyebrow(palette, "АКТИВНАЯ СЕССИЯ"))
-                                    .child(
-                                        div()
-                                            .text_lg()
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .child(transfer.stage.clone()),
-                                    ),
-                            ),
-                    )
-                    .when_some(transfer.torrent.as_ref(), |panel, torrent| {
-                        let remaining = transfer.remaining().map_or_else(|| "—".into(), bytes);
-                        panel
-                            .child(
-                                column()
-                                    .gap_2()
-                                    .child(body(
-                                        palette,
-                                        format!("{progress} · Осталось: {remaining}"),
-                                    ))
-                                    .when_some(
-                                        measured_fraction(transfer.done, transfer.total),
-                                        |content, fraction| {
-                                            content.child(progress_track(palette, fraction))
-                                        },
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_5()
-                                    .child(source_metric(
-                                        palette,
-                                        "Сиды по индексу",
-                                        &metric(torrent.indexed_seeds),
-                                    ))
-                                    .child(source_metric(
-                                        palette,
-                                        "Подключённые пиры",
-                                        &metric(torrent.peers),
-                                    ))
-                                    .child(source_metric(
-                                        palette,
-                                        "Загрузка",
-                                        &rate_metric(torrent.download_bps),
-                                    ))
-                                    .child(source_metric(
-                                        palette,
-                                        "Отдача",
-                                        &rate_metric(torrent.upload_bps),
-                                    )),
-                            )
-                    })
-                    .when(!transfer.saving.is_empty(), |panel| {
-                        panel.child(body(palette, transfer.saving.clone()))
-                    }),
-            );
-        }
-        if self.show_state(Section::Transfers, self.model.transfer.is_some()) {
-            content = content.child(self.state_card(Section::Transfers, cx));
-        }
-        content.child(
-            panel(palette)
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(self.button(
-                            "save-transfer",
-                            "Сохранить…",
-                            Command::Emit(UiEvent::Save),
-                            false,
-                            self.model.accepts(&UiEvent::Save),
-                            cx,
-                        ))
-                        .child(self.button(
-                            "stop-transfer",
-                            "Остановить",
-                            Command::Emit(UiEvent::Stop),
-                            false,
-                            self.model.accepts(&UiEvent::Stop),
-                            cx,
-                        )),
-                )
-                .child(eyebrow(palette, "ОТКРЫТЬ В"))
-                .child(
-                    div().flex().flex_wrap().gap_2().children(
-                        PlayerChoice::ALL
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, player)| {
-                                self.button(
-                                    ("open-in", index),
-                                    player.label(),
-                                    Command::Emit(UiEvent::OpenIn(player)),
-                                    false,
-                                    self.model.accepts(&UiEvent::OpenIn(player)),
-                                    cx,
-                                )
-                            }),
-                    ),
-                )
-                .when(!self.model.playback_active, |panel| {
-                    panel.child(self.open_source_button(cx))
-                }),
-        )
-    }
 }
 
 fn field(palette: Palette, label: &'static str, input: Entity<TextInput>) -> Div {
@@ -668,20 +531,21 @@ pub(super) fn rate_metric(bps: Option<u64>) -> String {
     bps.map_or_else(|| "—".into(), |bps| format!("{}/с", bytes(bps)))
 }
 
-fn source_metric(palette: Palette, label: &'static str, value: &str) -> Div {
-    column()
-        .gap_1()
-        .min_w(px(100.))
-        .child(body(palette, label))
-        .child(
-            div()
-                .text_size(px(16.))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .child(value.to_owned()),
-        )
+pub(super) fn transfer_progress(done: Option<u64>, total: Option<u64>) -> String {
+    match (done, total) {
+        (Some(done), Some(total)) if total > 0 => format!(
+            "{} / {} · {:.1}%",
+            bytes(done),
+            bytes(total),
+            (done as f64 / total as f64 * 100.).clamp(0., 100.)
+        ),
+        (Some(done), _) => format!("{} · общий размер неизвестен", bytes(done)),
+        (None, Some(total)) => format!("Загружено · нет данных · всего {}", bytes(total)),
+        (None, None) => "Объём загрузки неизвестен".into(),
+    }
 }
 
-fn measured_fraction(done: Option<u64>, total: Option<u64>) -> Option<f32> {
+pub(super) fn measured_fraction(done: Option<u64>, total: Option<u64>) -> Option<f32> {
     match (done, total) {
         (Some(done), Some(total)) if total > 0 => {
             Some((done as f64 / total as f64).clamp(0., 1.) as f32)
@@ -690,7 +554,7 @@ fn measured_fraction(done: Option<u64>, total: Option<u64>) -> Option<f32> {
     }
 }
 
-fn progress_track(palette: Palette, fraction: f32) -> Div {
+pub(super) fn progress_track(palette: Palette, fraction: f32) -> Div {
     div()
         .w_full()
         .h(px(3.))

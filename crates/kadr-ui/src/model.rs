@@ -199,6 +199,11 @@ pub enum UiEvent {
     CatalogPage(crate::CatalogRequest),
     CatalogGenres(MediaKind),
     OpenMedia(String),
+    /// Open the download-owned metadata snapshot by its Trakt media ID.
+    /// Complete through the normal detail setters without requesting Trakt.
+    OpenDownloadedMedia(String),
+    /// Manage a pending job or a completed copy in the Downloads screen.
+    Download(crate::DownloadAction),
     /// Watch the current movie. The controller plays a ready explicit/saved
     /// choice normally, or resolves a recommendation for automatic playback.
     /// Unlike `FindSources`, this is a playback intent, not just discovery.
@@ -444,7 +449,10 @@ pub struct TransferView {
     pub done: Option<u64>,
     pub total: Option<u64>,
     pub buffered: Option<u64>,
+    /// Display-safe export status, including completion or failure feedback.
     pub saving: String,
+    /// Present while a save is in progress, including after the player closes.
+    pub export: Option<ExportProgress>,
 }
 
 impl TransferView {
@@ -454,6 +462,12 @@ impl TransferView {
             .zip(self.done)
             .map(|(total, done)| total.saturating_sub(done))
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExportProgress {
+    pub written_bytes: u64,
+    pub total_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -496,6 +510,7 @@ pub(crate) struct ShellModel {
     pub resume: Vec<ResumeRow>,
     pub resume_undo: Option<(String, String)>,
     pub transfer: Option<TransferView>,
+    pub downloads: Option<crate::DownloadsView>,
     pub selected_episode: Option<(u16, u16)>,
     pub selected_file: Option<usize>,
     pub media_favorite: bool,
@@ -514,7 +529,9 @@ impl Default for ShellModel {
                         Section::Sources => {
                             "Вставьте HTTP(S)- или magnet-ссылку либо откройте файл .torrent."
                         }
-                        Section::Transfers => "Нет активной сессии.",
+                        Section::Transfers => {
+                            "Загружайте фильмы и эпизоды из карточек, чтобы смотреть без сети."
+                        }
                         _ => "Каталог ещё не загружен.",
                     }
                     .into(),
@@ -542,6 +559,7 @@ impl Default for ShellModel {
             resume: Vec::new(),
             resume_undo: None,
             transfer: None,
+            downloads: None,
             selected_episode: None,
             selected_file: None,
             media_favorite: false,
@@ -573,6 +591,7 @@ impl ShellModel {
 
     pub(super) fn session_visible(&self) -> bool {
         self.preparing
+            || self.export_active()
             || (self.playback_active
                 && self
                     .transfer
@@ -580,10 +599,17 @@ impl ShellModel {
                     .is_none_or(|transfer| transfer.viewing))
     }
 
+    fn export_active(&self) -> bool {
+        self.transfer
+            .as_ref()
+            .is_some_and(|transfer| transfer.export.is_some())
+    }
+
     pub(super) fn can_play_next_episode(&self, id: &str) -> bool {
         !self.playback_active
             && !self.preparing
             && !self.session_stopping
+            && !self.export_active()
             && self
                 .next_episode
                 .as_ref()
@@ -608,7 +634,7 @@ impl ShellModel {
         match event {
             UiEvent::Play | UiEvent::PlayFromStart => self.can_play(),
             UiEvent::PlayNextEpisode(id) => self.can_play_next_episode(id),
-            UiEvent::Stop => (self.playback_active || self.preparing) && !self.session_stopping,
+            UiEvent::Stop => self.session_visible() && !self.session_stopping,
             UiEvent::PasteSource | UiEvent::OpenTorrent | UiEvent::ImportSource { .. } => {
                 !self.playback_active
                     && !self.preparing
@@ -669,6 +695,20 @@ impl ShellModel {
                     })
             }
             UiEvent::OpenMedia(id) => self.can_open_media(id, || false),
+            UiEvent::OpenDownloadedMedia(id) => {
+                self.can_open_resume()
+                    && self
+                        .downloads
+                        .as_ref()
+                        .and_then(|view| view.title(id))
+                        .is_some()
+            }
+            UiEvent::Download(action) => {
+                matches!(action, crate::DownloadAction::Refresh)
+                    || self.downloads.as_ref().is_some_and(|view| {
+                        view.accepts(action, self.can_open_resume() && !self.export_active())
+                    })
+            }
             UiEvent::Browse => !matches!(self.browse_state, SectionState::Loading(_)),
             UiEvent::OpenLibrary(id) => {
                 self.can_open_resume() && self.library.iter().any(|row| row.id == *id)
@@ -696,11 +736,14 @@ impl ShellModel {
                     && !self.preparing
                     && !self.movie_watch_pending
             }
-            UiEvent::Save | UiEvent::OpenIn(_) => {
+            UiEvent::OpenIn(_) => {
                 self.source.is_some()
-                    && self.playback_active
+                    && self.session_visible()
                     && !self.preparing
                     && !self.session_stopping
+            }
+            UiEvent::Save => {
+                self.accepts(&UiEvent::OpenIn(self.default_player)) && !self.export_active()
             }
             UiEvent::Search(query) => !query.trim().is_empty(),
             _ => true,

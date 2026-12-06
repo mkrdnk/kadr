@@ -76,6 +76,17 @@ pub(super) struct DetailPreview {
     pub id: String,
     pub title: String,
     pub error: Option<String>,
+    pub downloaded: bool,
+}
+
+impl DetailPreview {
+    pub(super) fn open_event(&self) -> UiEvent {
+        if self.downloaded {
+            UiEvent::OpenDownloadedMedia(self.id.clone())
+        } else {
+            UiEvent::OpenMedia(self.id.clone())
+        }
+    }
 }
 
 impl KadrView {
@@ -157,7 +168,7 @@ impl KadrView {
                                 "Повторить",
                                 Command::RetryDetail,
                                 false,
-                                !self.model.playback_active && !self.model.preparing,
+                                self.can_retry_detail(preview),
                                 cx,
                             ))
                         }),
@@ -943,7 +954,7 @@ fn season_episodes(episodes: &[EpisodeRow], season: Option<u16>) -> Vec<&Episode
     rows
 }
 
-fn season_label(season: u16) -> String {
+pub(super) fn season_label(season: u16) -> String {
     if season == 0 {
         "Спецвыпуски".into()
     } else {
@@ -951,7 +962,7 @@ fn season_label(season: u16) -> String {
     }
 }
 
-fn episode_count(count: usize) -> String {
+pub(super) fn episode_count(count: usize) -> String {
     let suffix = match (count % 100, count % 10) {
         (11..=14, _) => "эпизодов",
         (_, 1) => "эпизод",
