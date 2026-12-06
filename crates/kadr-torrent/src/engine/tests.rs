@@ -293,6 +293,68 @@ async fn selected_download_seek_save_readiness_and_rehash_resume() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_selected_read_can_reopen_and_repair_partial_payload() {
+    timeout(Duration::from_secs(20), async {
+        let fixture = fixture::Fixture::new(true);
+        let prepared = PreparedTorrent::from_bytes(fixture.torrent.clone()).unwrap();
+        let output = tempdir();
+        fixture.write_partial_seed(output.path());
+        std::fs::rename(
+            output.path().join("kadr-fixture"),
+            output.path().join("payload"),
+        )
+        .unwrap();
+        let mut options = local_options();
+        options.upload_limit = RateLimit::Paused;
+        let token = CancellationToken::new();
+        let transfer = prepared
+            .start(1, output.path().into(), options.clone(), token.clone())
+            .await
+            .unwrap();
+        assert_eq!(transfer.selected_file_id(), 1);
+        assert_eq!(
+            transfer.stats().selected_file_bytes,
+            (fixture::SELECTED - 2 * fixture::PIECE) as u64
+        );
+        assert!(!transfer.selected_file_ready());
+        let prefix = transfer.source.read_at(0, 1024).await.unwrap();
+        assert_eq!(&prefix[..], &fixture.selected[..prefix.len()]);
+
+        let mut read = transfer.source.read_at(fixture::MISSING as u64, 1024);
+        assert!(timeout(Duration::from_millis(50), &mut read).await.is_err());
+        token.cancel();
+        let error = timeout(Duration::from_secs(1), read)
+            .await
+            .expect("cancel did not release a pending read")
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+
+        let seed_dir = tempdir();
+        write_seed(&fixture, seed_dir.path());
+        let seed = LocalSession::new(seed_dir.path().into()).await.unwrap();
+        let _seed_file = seed
+            .add_selected(fixture.torrent.clone(), 1, vec![], true)
+            .await
+            .unwrap();
+        options.initial_peers = vec![seed.listen_addr()];
+        drop(transfer);
+        let reopened = prepared
+            .start(1, output.path().into(), options, CancellationToken::new())
+            .await
+            .unwrap();
+        reopened
+            .wait_until_ready(CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(read_all(reopened.source.as_ref()).await, fixture.selected);
+        reopened.stop().await;
+        seed.stop().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn magnet_exchange_is_metadata_only_with_explicit_loopback_seed() {
     timeout(Duration::from_secs(25), async {
         // Nonprivate fixture: librqbit deliberately suppresses BEP 9 metadata

@@ -282,8 +282,16 @@ impl PreparedTorrent {
         Ok(prepared)
     }
 
-    /// Rehashes existing pieces in a dedicated cache directory before use.
-    /// Reserve `selected_file_coverage` before calling this method.
+    /// Downloads pieces for one selected file and exposes its verified bytes
+    /// through [`PlaybackTorrent::source`], independently of any player.
+    /// Reserve `selected_file_coverage` before calling this method. Its coverage
+    /// includes any neighboring bytes needed to verify shared boundary pieces.
+    ///
+    /// To resume, retain this private cache directory and use the same validated
+    /// info hash, file ID and path. Opening rehashes cached pieces before use.
+    /// The token cancels active reads and peer activity. Call `stop().await` or
+    /// drop the handle before reopening or removing the directory. Copy bytes
+    /// from `source`, as raw payload files can contain unverified data.
     pub async fn start(
         &self,
         selected_file: usize,

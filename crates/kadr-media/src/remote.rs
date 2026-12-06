@@ -18,6 +18,7 @@ use reqwest::{
         HeaderMap, HeaderValue, IF_MATCH, IF_UNMODIFIED_SINCE, LAST_MODIFIED, LOCATION, RANGE,
     },
 };
+use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::{ByteSource, ReadFuture};
@@ -26,6 +27,127 @@ pub(super) const MAX_READ: usize = 64 * 1024;
 const MAX_HEADERS: usize = 16 * 1024;
 const MAX_URL: usize = 16 * 1024;
 const DEADLINE: Duration = Duration::from_secs(30);
+
+/// Positional saving of an app-approved HTTP(S) resource with a strong ETag.
+///
+/// Each read validates its range, total size, strong ETag and complete body.
+/// The caller owns the temporary file and must publish it only after writing
+/// the entire length successfully.
+pub struct ResumableHttp {
+    source: RemoteSource,
+    resume_key: String,
+}
+
+impl fmt::Debug for ResumableHttp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResumableHttp")
+            .field("length", &self.source.length)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ResumableHttp {
+    /// Maximum bytes returned by one positional read. Request this size for
+    /// sequential saving to amortize the cost of the HTTP requests.
+    pub const MAX_READ_SIZE: usize = 1024 * 1024;
+
+    /// Probe with a one-byte range GET. `Ok(None)` means a positional download
+    /// is unavailable. Reset the temporary file to offset zero and use
+    /// [`crate::HttpDownload`] for a full response in that case.
+    ///
+    /// Pass a previously authorized URL. The token cancels opening and reads.
+    /// If a later read reports `Unsupported`, using a full GET also requires
+    /// resetting the temporary file to zero. A read error contributes no bytes.
+    pub async fn open(url: impl AsRef<str>, cancel: CancellationToken) -> io::Result<Option<Self>> {
+        let url = validated_url(url.as_ref())?;
+        let Some((endpoint, length, etag)) = bounded(&cancel, async {
+            let endpoint = Endpoint::resolve(url.clone(), false).await?;
+            let mut redirects = 0;
+            let (mut response, endpoint) =
+                request(endpoint, Method::GET, Some("bytes=0-0"), &mut redirects).await?;
+            match response.status() {
+                StatusCode::OK if !response.headers().contains_key(CONTENT_RANGE) => {
+                    return Ok(None);
+                }
+                StatusCode::RANGE_NOT_SATISFIABLE
+                    if single_header(response.headers(), CONTENT_RANGE)? == Some("bytes */0") =>
+                {
+                    return Ok(None);
+                }
+                StatusCode::PARTIAL_CONTENT => {}
+                _ => return Err(invalid("remote range probe failed")),
+            }
+            check_identity(response.headers())?;
+            let (start, end, length) = content_range(response.headers())?;
+            if start != 0 || end != 0 {
+                return Err(invalid("remote probe returned an invalid range"));
+            }
+            let Some(etag) = etag_header(response.headers())?.filter(is_strong_etag) else {
+                return Ok(None);
+            };
+            check_body_length(response.headers(), 1)?;
+            read_body(&mut response, 1).await?;
+            Ok(Some((endpoint, length, etag)))
+        })
+        .await?
+        else {
+            return Ok(None);
+        };
+        // ETags only identify representations of an individual resource.
+        // Persist a versioned digest without placing the URLs or tag on disk.
+        let mut digest = Sha256::new();
+        for field in [
+            url.as_str().as_bytes(),
+            endpoint.url.as_str().as_bytes(),
+            etag.as_bytes(),
+        ] {
+            digest.update(field);
+            digest.update([0]);
+        }
+        digest.update(length.to_be_bytes());
+        let resume_key = format!("http-range:v1:{:x}", digest.finalize());
+        Ok(Some(Self {
+            source: RemoteSource {
+                endpoint,
+                length,
+                validators: Validators {
+                    etag: Some(etag),
+                    modified: None,
+                },
+                content_type: None,
+                cancel,
+                changed: AtomicBool::new(false),
+            },
+            resume_key,
+        }))
+    }
+
+    /// Persist this opaque key with the exact temporary file and its durable
+    /// prefix length. After reopening, append only if the key still matches
+    /// and the prefix covers at most `len()` bytes. This key is an HTTP
+    /// representation validator, so it cannot detect local file modification.
+    pub fn resume_key(&self) -> &str {
+        &self.resume_key
+    }
+}
+
+impl ByteSource for ResumableHttp {
+    fn len(&self) -> u64 {
+        self.source.length
+    }
+
+    fn read_at(&self, offset: u64, max_len: usize) -> ReadFuture<'_> {
+        Box::pin(bounded(
+            &self.source.cancel,
+            self.source.read(offset, max_len, ReadPolicy::Resumable),
+        ))
+    }
+}
+
+enum ReadPolicy {
+    Playback,
+    Resumable,
+}
 
 /// A single approved HTTP(S) resource with a stable length and validators.
 ///
@@ -143,7 +265,7 @@ impl RemoteSource {
         invalid("remote resource changed; reopen the source")
     }
 
-    async fn read(&self, offset: u64, max_len: usize) -> io::Result<Bytes> {
+    async fn read(&self, offset: u64, max_len: usize, policy: ReadPolicy) -> io::Result<Bytes> {
         if self.changed.load(Ordering::Acquire) {
             return Err(self.resource_changed());
         }
@@ -156,7 +278,11 @@ impl RemoteSource {
                 "zero-sized remote read",
             ));
         }
-        let size = (self.length - offset).min(max_len.min(MAX_READ) as u64) as usize;
+        let cap = match policy {
+            ReadPolicy::Playback => MAX_READ,
+            ReadPolicy::Resumable => ResumableHttp::MAX_READ_SIZE,
+        };
+        let size = (self.length - offset).min(max_len.min(cap) as u64) as usize;
         let end = offset + size as u64 - 1;
         let mut request = self
             .endpoint
@@ -182,7 +308,19 @@ impl RemoteSource {
             return Err(invalid("remote read request failed"));
         }
         check_identity(response.headers())?;
-        if !self.validators.matches(response.headers())? {
+        if matches!(policy, ReadPolicy::Resumable) && response.status() == StatusCode::OK {
+            if response.headers().contains_key(CONTENT_RANGE) {
+                return Err(invalid("unexpected remote content range"));
+            }
+            return Err(unsupported(
+                "remote server stopped supporting positional ranges",
+            ));
+        }
+        let matches = match policy {
+            ReadPolicy::Playback => self.validators.matches(response.headers())?,
+            ReadPolicy::Resumable => self.validators.etag == etag_header(response.headers())?,
+        };
+        if !matches {
             return Err(self.resource_changed());
         }
         if response.status() == StatusCode::PARTIAL_CONTENT {
@@ -223,7 +361,10 @@ impl ByteSource for RemoteSource {
     }
 
     fn read_at(&self, offset: u64, max_len: usize) -> ReadFuture<'_> {
-        Box::pin(bounded(&self.cancel, self.read(offset, max_len)))
+        Box::pin(bounded(
+            &self.cancel,
+            self.read(offset, max_len, ReadPolicy::Playback),
+        ))
     }
 }
 
@@ -414,22 +555,7 @@ struct Validators {
 
 impl Validators {
     fn from_headers(headers: &HeaderMap) -> io::Result<Self> {
-        let etag = single_header(headers, ETAG)?
-            .map(|value| {
-                let opaque = value.strip_prefix("W/").unwrap_or(value);
-                if opaque.len() > 1024
-                    || opaque.len() < 2
-                    || !opaque.starts_with('"')
-                    || !opaque.ends_with('"')
-                    || !opaque.as_bytes()[1..opaque.len() - 1]
-                        .iter()
-                        .all(|b| *b == 0x21 || (0x23..=0x7e).contains(b))
-                {
-                    return Err(invalid("invalid remote ETag"));
-                }
-                HeaderValue::from_str(value).map_err(|_| invalid("invalid remote ETag"))
-            })
-            .transpose()?;
+        let etag = etag_header(headers)?;
         let modified = single_header(headers, LAST_MODIFIED)?
             .map(|value| {
                 httpdate::parse_http_date(value)
@@ -442,9 +568,7 @@ impl Validators {
     }
 
     fn strong_etag(&self) -> Option<&HeaderValue> {
-        self.etag
-            .as_ref()
-            .filter(|v| !v.as_bytes().starts_with(b"W/"))
+        self.etag.as_ref().filter(|value| is_strong_etag(value))
     }
 
     fn can_condition(&self) -> bool {
@@ -455,6 +579,29 @@ impl Validators {
         let other = Self::from_headers(headers)?;
         Ok(self.etag == other.etag && self.modified == other.modified)
     }
+}
+
+fn is_strong_etag(value: &HeaderValue) -> bool {
+    !value.as_bytes().starts_with(b"W/")
+}
+
+fn etag_header(headers: &HeaderMap) -> io::Result<Option<HeaderValue>> {
+    single_header(headers, ETAG)?
+        .map(|value| {
+            let opaque = value.strip_prefix("W/").unwrap_or(value);
+            if opaque.len() > 1024
+                || opaque.len() < 2
+                || !opaque.starts_with('"')
+                || !opaque.ends_with('"')
+                || !opaque.as_bytes()[1..opaque.len() - 1]
+                    .iter()
+                    .all(|b| *b == 0x21 || (0x23..=0x7e).contains(b))
+            {
+                return Err(invalid("invalid remote ETag"));
+            }
+            HeaderValue::from_str(value).map_err(|_| invalid("invalid remote ETag"))
+        })
+        .transpose()
 }
 
 fn check_headers(headers: &HeaderMap) -> io::Result<()> {
