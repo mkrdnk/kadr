@@ -35,11 +35,13 @@ use tokio_util::sync::CancellationToken;
 
 use super::playback::{Stream, engine_options};
 use super::{
-    AsyncState, BrowseCatalog, Command, Event, FileChoice, Level, OpenedMedia, PlaybackOverrides,
-    PlaybackPreferences, Request, TorrentTransferStatus, TransferStatus, catalog,
+    AsyncState, BrowseCatalog, Command, Event, ExportProgress, FileChoice, Level, OpenedMedia,
+    PlaybackOverrides, PlaybackPreferences, Request, TorrentTransferStatus, TransferStatus,
+    catalog,
 };
 
 mod discovery;
+mod downloads;
 mod episode;
 mod metadata;
 mod settings;
@@ -74,6 +76,7 @@ enum Origin {
         path: PathBuf,
         source_id: SourceId,
     },
+    Managed(kadr_storage::DownloadCopy),
 }
 
 impl Origin {
@@ -83,7 +86,7 @@ impl Origin {
             Self::RuTracker { prepared, .. } | Self::RemoteTorrent { prepared, .. } => {
                 Some(prepared)
             }
-            Self::Saved { .. } => None,
+            Self::Saved { .. } | Self::Managed(_) => None,
         }
     }
 }
@@ -121,7 +124,7 @@ impl Selection {
                 info_hash: prepared.info_hash.clone(),
                 file_id: self.file_id,
             }),
-            Origin::RemoteTorrent { .. } | Origin::Saved { .. } => None,
+            Origin::RemoteTorrent { .. } | Origin::Saved { .. } | Origin::Managed(_) => None,
         }
     }
 
@@ -144,12 +147,13 @@ impl Selection {
             ))
             .map_err(storage_error),
             Origin::Saved { source_id, .. } => Ok(source_id.clone()),
+            Origin::Managed(copy) => Ok(copy.source_id.clone()),
         }
     }
 
     fn is_playable(&self, network_enabled: bool) -> bool {
         match &self.origin {
-            Origin::Saved { .. } => true,
+            Origin::Saved { .. } | Origin::Managed(_) => true,
             Origin::Manual { source, .. } if source.http_url().is_some() => true,
             _ => {
                 network_enabled
@@ -245,10 +249,12 @@ struct Worker {
     tracker_vault: tracker::Vault,
     active: Option<Active>,
     next_episode: Option<episode::Next>,
+    downloads: downloads::Queue,
     save: Option<JoinHandle<SaveResult>>,
     save_stop: Option<CancellationToken>,
     save_generation: u64,
     saving: String,
+    export: Option<ExportProgress>,
     save_progress: mpsc::UnboundedSender<(u64, SaveProgress)>,
     catalog_results: mpsc::UnboundedSender<CatalogResult>,
     catalog_jobs: JoinSet<()>,
@@ -324,6 +330,7 @@ pub(super) async fn run(
     // Keep database ownership on this worker for the entire application lifetime.
     let mut worker = Worker {
         metadata: metadata::Cache::new(&paths),
+        downloads: downloads::Queue::open(&paths),
         shutdown: shutdown.clone(),
         detail_refresh: shutdown.child_token(),
         storage,
@@ -357,6 +364,7 @@ pub(super) async fn run(
         save_stop: None,
         save_generation: 0,
         saving: String::new(),
+        export: None,
         save_progress,
         catalog_results,
         catalog_jobs: JoinSet::new(),
@@ -374,6 +382,8 @@ pub(super) async fn run(
         worker.status(Level::Warning, message);
     }
     worker.publish_library();
+    worker.schedule_download();
+    worker.publish_downloads();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -395,6 +405,10 @@ pub(super) async fn run(
             Some(answer) = answers.recv() => worker.catalog_answer(answer),
             Some((generation, progress)) = progress.recv() => {
                 if generation == worker.save_generation && worker.save.is_some() {
+                    worker.export = Some(ExportProgress {
+                        written_bytes: progress.written_bytes,
+                        total_bytes: Some(progress.total_bytes),
+                    });
                     worker.saving = format!("Сохранение: {} / {} байт", progress.written_bytes, progress.total_bytes);
                     worker.publish_transfer();
                 }
@@ -415,11 +429,16 @@ pub(super) async fn run(
                 }
             },
             result = episode::wait(&mut worker.next_episode) => worker.episode_prepared(result).await,
+            result = worker.downloads.wait() => worker.download_finished(result),
             Some(_) = worker.catalog_jobs.join_next(), if !worker.catalog_jobs.is_empty() => {},
-            _ = tick.tick(), if worker.active.is_some() => worker.tick().await,
+            _ = tick.tick() => {
+                worker.download_tick().await;
+                worker.tick().await;
+            },
         }
     }
     worker.close_active("").await;
+    worker.stop_downloads().await;
     worker.catalog_jobs.abort_all();
     while worker.catalog_jobs.join_next().await.is_some() {}
 }
@@ -477,6 +496,7 @@ impl Worker {
                         | Command::WatchRecommendedWithOverrides { .. }
                         | Command::WatchSource { .. }
                         | Command::WatchSourceWithOverrides { .. }
+                        | Command::PlayDownload { .. }
                 )
             {
                 self.send(Event::PlaybackActive(false));
@@ -574,9 +594,22 @@ impl Worker {
                     answer: CatalogAnswer::Details(None, Ok(media)),
                 });
             }
+            #[cfg(test)]
+            Command::EnqueueFixtureDownload {
+                media,
+                source,
+                episode,
+            } => {
+                let result = self.enqueue_fixture_download(&media, source, episode).await;
+                self.send(Event::DownloadAction(result));
+            }
             Command::OpenMedia(id) => self.open_media(id, None, cancel),
             Command::OpenMediaDetails { id, request } => self.open_media(id, Some(request), cancel),
-            Command::PrefetchMovieSources(id) => self.prefetch_movie(&id, cancel),
+            Command::PrefetchMovieSources(id) => {
+                if !self.has_managed_movie(&id) {
+                    self.prefetch_movie(&id, cancel);
+                }
+            }
             Command::CancelMoviePrefetch => self.discovery.cancel_movie_prefetch(),
             Command::FindPopcornSources { refresh } => {
                 if self.idle() {
@@ -602,6 +635,10 @@ impl Worker {
                 if self.settings.catalog_enabled
                     && self.source_preferences.auto_discover
                     && self.active.is_none()
+                    && !self
+                        .selection
+                        .as_ref()
+                        .is_some_and(|selection| matches!(selection.origin, Origin::Managed(_)))
                 {
                     self.find_sources(cancel);
                 }
@@ -664,6 +701,7 @@ impl Worker {
                     suggested_filename: String::new(),
                 });
                 self.publish_source_offers();
+                self.select_current_managed_copy();
             }
             Command::ImportSource { source, attach } => {
                 if self.idle() {
@@ -835,6 +873,15 @@ impl Worker {
                 self.send(Event::PlaybackStopped);
             }
             Command::SaveTo(path) => self.save_to(path, cancel).await,
+            Command::RefreshDownloads => self.refresh_downloads().await,
+            Command::PauseDownload(_)
+            | Command::ResumeDownload(_)
+            | Command::RetryDownload(_)
+            | Command::CancelDownload(_)
+            | Command::RemoveDownloads(_)
+            | Command::ClearDownloads(_) => self.download_action(request.command).await,
+            Command::PreviewClearDownloads => self.preview_clear_downloads(),
+            Command::PlayDownload { id, resume } => self.play_download(id, resume, cancel).await,
             Command::SetFavorite { media_id, favorite } => self.favorite(media_id, favorite),
             Command::SetResumeHidden { media_id, hidden } => {
                 self.set_resume_hidden(media_id, hidden)
@@ -1014,6 +1061,14 @@ impl Worker {
         self.episode = None;
         self.episode_explicit = false;
         self.selection = None;
+        if let Some(media) = self.managed_media(&id) {
+            self.catalog_answer(CatalogResult {
+                revision: self.catalog_revision,
+                cancel,
+                answer: CatalogAnswer::Details(request, Ok(Box::new(media))),
+            });
+            return;
+        }
         if request.is_none() {
             self.send(Event::SearchState(AsyncState::Loading));
         }
@@ -1114,6 +1169,7 @@ impl Worker {
                         });
                     }
                     self.send(Event::SourcesState(AsyncState::Ready(Vec::new())));
+                    self.select_current_managed_copy();
                 }
                 Err(message) => {
                     if let Some(request) = request {
@@ -1385,7 +1441,7 @@ impl Worker {
             Origin::Manual { source, .. } => Some(source.kind()),
             Origin::RuTracker { kind, .. } => Some(*kind),
             Origin::RemoteTorrent { kind, .. } => Some(*kind),
-            Origin::Saved { .. } => None,
+            Origin::Saved { .. } | Origin::Managed(_) => None,
         };
         let playable = selection.is_playable(self.settings.network.torrents_enabled);
         self.send(Event::SourceSelected {
@@ -1403,6 +1459,9 @@ impl Worker {
     }
 
     fn target(&self, selection: &Selection) -> io::Result<PlaybackTarget> {
+        if let Origin::Managed(copy) = &selection.origin {
+            return Ok(copy.target.clone());
+        }
         if let Some(target) = &selection.target {
             return Ok(target.clone());
         }
@@ -1519,6 +1578,9 @@ impl Worker {
         prepared_stream: &mut Option<Stream>,
     ) -> io::Result<Active> {
         self.saving.clear();
+        if self.selection.is_none() {
+            self.select_current_managed_copy();
+        }
         let selection = self
             .selection
             .clone()
@@ -1530,7 +1592,9 @@ impl Worker {
             .storage
             .load_progress(&target)
             .map_err(storage_error)?
-            .filter(|progress| progress.source_id == source_id);
+            .filter(|progress| {
+                progress.source_id == source_id || matches!(selection.origin, Origin::Managed(_))
+            });
         if let Some(descriptor) = &descriptor {
             self.storage
                 .save_source(&source_id, descriptor)
@@ -1573,6 +1637,9 @@ impl Worker {
             stream
         } else {
             match &selection.origin {
+                Origin::Managed(copy) => {
+                    Self::open_managed_stream(copy.clone(), cancel.child_token()).await?
+                }
                 Origin::Saved { path, .. } => {
                     Stream::saved(path.clone(), cancel.child_token()).await?
                 }
@@ -1881,6 +1948,7 @@ impl Worker {
         }
         let active = self.active.as_ref().expect("active session");
         self.saving.clear();
+        self.export = None;
         let target = active.target.clone();
         let positional = active.stream.bytes.clone();
         let fallback = active
@@ -1905,6 +1973,7 @@ impl Worker {
             .canonicalize()
             .is_ok_and(|root| parent.starts_with(root))
             || managed_cache_ancestor(&parent)
+            || downloads::inside_download_namespace(&parent)
         {
             self.status(
                 Level::Error,
@@ -1923,10 +1992,15 @@ impl Worker {
                     return;
                 };
                 self.saving = "Получение полного HTTP-файла…".into();
+                self.export = Some(ExportProgress {
+                    written_bytes: 0,
+                    total_bytes: None,
+                });
                 self.publish_transfer();
                 match kadr_media::HttpDownload::open(url, cancel.clone()).await {
                     Ok(download) => SaveInput::FullResponse(download),
                     Err(error) => {
+                        self.export = None;
                         self.saving = format!("Сохранение не начато: {error}");
                         self.status(
                             if cancel.is_cancelled() {
@@ -1946,6 +2020,7 @@ impl Worker {
         if let Some(cache) = &self.cache
             && let Err(error) = cache.check_save_capacity(&parent, source.len())
         {
+            self.export = None;
             self.saving = format!("Сохранение не начато: {error}");
             self.status(
                 Level::Error,
@@ -1955,6 +2030,10 @@ impl Worker {
             return;
         }
         let progress = self.save_progress.clone();
+        self.export = Some(ExportProgress {
+            written_bytes: 0,
+            total_bytes: Some(source.len()),
+        });
         let save_cancel = cancel.clone();
         self.save_generation = self.save_generation.wrapping_add(1);
         let generation = self.save_generation;
@@ -2038,6 +2117,7 @@ impl Worker {
         let progress_failed = active.progress_failed;
         drop(active);
         self.saving.clear();
+        self.export = None;
         self.apply_pending_cache();
         self.send(Event::SettingsState(self.settings_state()));
         self.send(Event::PlaybackActive(false));
@@ -2060,6 +2140,7 @@ impl Worker {
 
     fn save_finished(&mut self, result: Result<SaveResult, tokio::task::JoinError>) {
         self.save_stop = None;
+        self.export = None;
         self.save_generation = self.save_generation.wrapping_add(1);
         match result {
             Ok((target, path, Ok(()))) => {
@@ -2124,6 +2205,8 @@ impl Worker {
             )
         };
         self.send(Event::Transfer(Some(TransferStatus {
+            media_id: active.target.media_id.as_str().to_owned(),
+            episode: active.target.episode.map(Into::into),
             stage: if viewing {
                 stage
             } else {
@@ -2136,6 +2219,7 @@ impl Worker {
             total: active.stream.total,
             buffered: done,
             saving: self.saving.clone(),
+            export: self.export,
         })));
     }
 
@@ -2248,7 +2332,24 @@ impl Worker {
             playable: false,
             suggested_filename: String::new(),
         });
-        let item = parse_library_target(id).and_then(|target| {
+        let target = parse_library_target(id);
+        if let Some(target) = &target
+            && let Some(media) = self.managed_media(target.media_id.as_str())
+            && let Some(selection) = self.managed_selection(target)
+            && (mode != LibraryOpen::Restore
+                || self.storage.saved_file(target).ok().flatten().is_none())
+        {
+            self.detail_refresh.cancel();
+            if let Some(record) = media_record(&media) {
+                self.save_catalog_snapshot(&record, &media.episodes);
+            }
+            self.select_managed_copy(media, selection);
+            self.send(Event::LibraryOpened {
+                source_available: true,
+            });
+            return;
+        }
+        let item = target.and_then(|target| {
             if matches!(mode, LibraryOpen::Restore | LibraryOpen::Desktop) {
                 return self.storage.library_target(&target).ok().flatten();
             }

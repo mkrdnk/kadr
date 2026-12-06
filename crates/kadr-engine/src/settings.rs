@@ -22,6 +22,7 @@ pub struct UserSettings {
     pub network: NetworkLimits,
     pub cache_limit: CacheLimit,
     pub cache_directory: Option<PathBuf>,
+    pub downloads_directory: Option<PathBuf>,
     pub catalog_enabled: bool,
     pub catalog_proxy: Option<String>,
 }
@@ -55,6 +56,7 @@ impl From<kadr_storage::UserSettings> for UserSettings {
             network: NetworkLimits::from_storage(value.network),
             cache_limit: value.cache_limit,
             cache_directory: value.cache_directory,
+            downloads_directory: value.downloads_directory,
             catalog_enabled: value.catalog_enabled,
             catalog_proxy: value.catalog_proxy,
         }
@@ -97,6 +99,7 @@ pub enum SettingsPatch {
     Upload(RateLimit),
     MaxConnections(u16),
     CacheLimit(CacheLimit),
+    DownloadsDirectory(Option<PathBuf>),
     CacheDirectory {
         directory: Option<PathBuf>,
         clear_old: bool,
@@ -138,6 +141,7 @@ impl SettingsPatch {
             Self::Upload(value) => Storage::Upload(value.into_storage()),
             Self::MaxConnections(value) => Storage::MaxConnections(value),
             Self::CacheLimit(value) => Storage::CacheLimit(value),
+            Self::DownloadsDirectory(directory) => Storage::DownloadsDirectory(directory),
             Self::CacheDirectory { directory, .. }
             | Self::CacheDirectoryWithCleanup { directory, .. } => {
                 Storage::CacheDirectory(directory)

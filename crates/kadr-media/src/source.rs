@@ -40,6 +40,16 @@ impl LocalFile {
         options.custom_flags(libc::O_NONBLOCK);
         let file = options.open(path).await?;
         let metadata = file.metadata().await?;
+        Self::from_metadata(file.into_std().await, metadata)
+    }
+
+    /// Serve an already validated capability without resolving its path again.
+    pub fn from_file(file: std::fs::File) -> io::Result<Self> {
+        let metadata = file.metadata()?;
+        Self::from_metadata(file, metadata)
+    }
+
+    fn from_metadata(file: std::fs::File, metadata: std::fs::Metadata) -> io::Result<Self> {
         if !metadata.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -47,7 +57,7 @@ impl LocalFile {
             ));
         }
         Ok(Self {
-            file: Arc::new(file.into_std().await),
+            file: Arc::new(file),
             length: metadata.len(),
         })
     }

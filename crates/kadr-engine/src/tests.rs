@@ -27,6 +27,7 @@ use sha1::{Digest, Sha1};
 
 mod commons;
 mod episodes;
+mod managed_downloads;
 mod popcorn;
 mod rutracker_prefetch;
 mod torznab;
@@ -1450,6 +1451,9 @@ enum HttpBehavior {
     IgnoresRanges,
     NoValidator,
     StallHead,
+    SlowRanges,
+    SlowFullResponse,
+    FailFirstRange,
 }
 
 // macOS can inherit O_NONBLOCK on accepted streams. Keep accept pollable,
@@ -1641,7 +1645,12 @@ fn serve_origin(
         conditional.fetch_add(1, Ordering::Relaxed);
     }
     let range = header("Range")
-        .filter(|_| !matches!(behavior, HttpBehavior::IgnoresRanges))
+        .filter(|_| {
+            !matches!(
+                behavior,
+                HttpBehavior::IgnoresRanges | HttpBehavior::SlowFullResponse
+            )
+        })
         .and_then(|value| value.strip_prefix("bytes="))
         .and_then(|value| value.split_once('-'))
         .and_then(|(start, end)| {
@@ -1652,7 +1661,11 @@ fn serve_origin(
         });
     let (start, end, status) = match range {
         Some((start, end)) if start < bytes.len() && start <= end => {
-            ranges.fetch_add(1, Ordering::Relaxed);
+            let earlier = ranges.fetch_add(1, Ordering::Relaxed);
+            if matches!(behavior, HttpBehavior::FailFirstRange) && earlier == 0 {
+                socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+                return Ok(());
+            }
             (start, end.min(bytes.len() - 1), "206 Partial Content")
         }
         Some(_) => {
@@ -1670,7 +1683,13 @@ fn serve_origin(
         "HTTP/1.1 {status}\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n",
         end - start + 1
     )?;
-    if matches!(behavior, HttpBehavior::Stable | HttpBehavior::IgnoresRanges) {
+    if matches!(
+        behavior,
+        HttpBehavior::Stable
+            | HttpBehavior::IgnoresRanges
+            | HttpBehavior::SlowRanges
+            | HttpBehavior::FailFirstRange
+    ) {
         socket.write_all(b"ETag: \"owned-etag-v1\"\r\n")?;
     }
     if range.is_some() {
@@ -1682,8 +1701,19 @@ fn serve_origin(
     }
     socket.write_all(b"\r\n")?;
     if !head {
+        if matches!(behavior, HttpBehavior::SlowRanges) && start != end {
+            thread::sleep(Duration::from_millis(650));
+        }
         socket.set_nonblocking(true)?;
-        write_origin_body(socket, &bytes[start..=end], stop)?;
+        let body = &bytes[start..=end];
+        if matches!(behavior, HttpBehavior::SlowFullResponse) {
+            for chunk in body.chunks(1024 * 1024) {
+                write_origin_body(socket, chunk, stop)?;
+                thread::sleep(Duration::from_millis(650));
+            }
+        } else {
+            write_origin_body(socket, body, stop)?;
+        }
     }
     Ok(())
 }

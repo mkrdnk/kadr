@@ -734,8 +734,14 @@ impl Worker {
             self.storage.save_source_preferences(&preferences)
         });
         if saved.is_ok() {
+            let tracker_changed =
+                self.source_preferences.rutracker_enabled != preferences.rutracker_enabled;
             settings::apply_playback_preferences(&self.settings, &mut preferences);
             self.source_preferences = preferences;
+            if tracker_changed {
+                self.download_network_changed(false, true);
+                self.publish_downloads();
+            }
             self.status(Level::Info, "Настройки источников сохранены.");
         } else {
             self.status(Level::Error, "Настройки источников не сохранены. Проверьте адреса, названия и имена переменных API-ключей.");

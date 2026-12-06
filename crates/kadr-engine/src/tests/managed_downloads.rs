@@ -1,0 +1,580 @@
+use super::*;
+use kadr_core::catalog::{Episode, MediaKind};
+use kadr_storage::{DownloadCopy, DownloadStatus};
+
+const MIB: usize = 1024 * 1024;
+
+fn media(number: u32, kind: MediaKind) -> Media {
+    let episodes = if kind == MediaKind::Series {
+        [1, 2]
+            .into_iter()
+            .map(|number| Episode {
+                season: 1,
+                number,
+                title: format!("Fixture episode {number}"),
+                description: String::new(),
+                runtime_minutes: None,
+                screenshot_url: None,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Media {
+        id: format!(
+            "trakt:{}:{number}",
+            if kind == MediaKind::Series {
+                "show"
+            } else {
+                "movie"
+            }
+        ),
+        title: format!("Download fixture {number}"),
+        original_title: None,
+        year: Some(2025),
+        external: Default::default(),
+        runtime_minutes: None,
+        rating_tenths: None,
+        genres: Vec::new(),
+        certification: None,
+        external_ratings: Vec::new(),
+        kind,
+        description: String::new(),
+        poster_url: None,
+        backdrop_url: None,
+        episodes,
+        attribution: "Trakt".into(),
+        license: None,
+        source_page: String::new(),
+    }
+}
+
+fn target(media: &Media, episode: Option<(u16, u16)>) -> PlaybackTarget {
+    PlaybackTarget {
+        media_id: MediaId::new(&media.id).unwrap(),
+        episode: episode.map(|(season, number)| EpisodeKey::new(season, number).unwrap()),
+    }
+}
+
+fn enqueue(app: &mut App, media: &Media, origin: &HttpOrigin, episode: Option<(u16, u16)>) {
+    enqueue_source(
+        app,
+        media,
+        ManualSource::parse_link(&format!("http://{}/own.mp4", origin.address)).unwrap(),
+        episode,
+    );
+}
+
+fn enqueue_source(app: &mut App, media: &Media, source: ManualSource, episode: Option<(u16, u16)>) {
+    app.command(Command::EnqueueFixtureDownload {
+        media: Box::new(media.clone()),
+        source,
+        episode,
+    });
+    succeed(app);
+}
+
+fn succeed(app: &mut App) {
+    match app.wait("managed download command accepted", |event| {
+        matches!(event, Event::DownloadAction(_))
+    }) {
+        Event::DownloadAction(Ok(())) => {}
+        Event::DownloadAction(Err(message)) => panic!("managed download action failed: {message}"),
+        _ => unreachable!(),
+    }
+}
+
+fn item(app: &mut App, media: &Media, matches: impl Fn(&DownloadItem) -> bool) -> DownloadItem {
+    app.command(Command::RefreshDownloads);
+    match app.wait("managed download snapshot", |event| {
+        matches!(event, Event::Downloads(view) if view.titles.iter()
+            .find(|title| title.media.id == media.id)
+            .is_some_and(|title| title.items.iter().any(&matches)))
+    }) {
+        Event::Downloads(view) => view
+            .titles
+            .into_iter()
+            .find(|title| title.media.id == media.id)
+            .unwrap()
+            .items
+            .into_iter()
+            .find(matches)
+            .unwrap(),
+        _ => unreachable!(),
+    }
+}
+
+fn copy(storage: &Storage, media: &Media, episode: Option<(u16, u16)>) -> DownloadCopy {
+    storage
+        .download_copy(&target(media, episode))
+        .unwrap()
+        .unwrap()
+}
+
+fn clear_preview(app: &mut App) -> DownloadRemoval {
+    app.command(Command::PreviewClearDownloads);
+    match app.wait("authoritative ready copy confirmation", |event| {
+        matches!(event, Event::DownloadClearPreview(_))
+    }) {
+        Event::DownloadClearPreview(Ok(preview)) => preview,
+        Event::DownloadClearPreview(Err(message)) => panic!("{message}"),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn paused_job_retains_verified_prefix_and_original_folder_across_restarts() {
+    let workspace = tempfile::tempdir().unwrap();
+    let paths = paths(workspace.path());
+    let bytes = vec![42; 7 * MIB + 17];
+    let slow = HttpOrigin::new(bytes.clone(), HttpBehavior::SlowRanges);
+    let quick = HttpOrigin::new(vec![3; 7], HttpBehavior::IgnoresRanges);
+    let first = media(100, MediaKind::Movie);
+    let second = media(101, MediaKind::Movie);
+    let storage = Storage::open_default(&paths).unwrap();
+    let mut app = App::start(&paths);
+    app.ready();
+
+    enqueue(&mut app, &first, &slow, None);
+    let starting = item(&mut app, &first, |item| {
+        item.state == DownloadState::Downloading && item.verified_bytes > 0
+    });
+    app.command(Command::PauseDownload(starting.id));
+    succeed(&mut app);
+    let pause = item(&mut app, &first, |item| item.state == DownloadState::Paused);
+    assert!(pause.verified_bytes >= starting.verified_bytes);
+    assert_eq!(
+        storage.download_job(starting.id).unwrap().unwrap().status,
+        DownloadStatus::Paused
+    );
+
+    let new_root = workspace.path().join("chosen");
+    fs::create_dir(&new_root).unwrap();
+    app.command(Command::PatchSettings {
+        request: 19,
+        patch: SettingsPatch::DownloadsDirectory(Some(new_root.clone())),
+    });
+    app.wait("destination persisted", |event| matches!(event, Event::SettingsResult(result)
+        if result.request == 19 && result.result.is_ok() && result.state.settings.downloads_directory.as_ref() == Some(&new_root)));
+    enqueue(&mut app, &second, &quick, None);
+    item(&mut app, &second, |item| item.state == DownloadState::Ready);
+    assert_eq!(copy(&storage, &second, None).root, new_root);
+    app.finish();
+
+    let mut app = App::start(&paths);
+    app.ready();
+    let reopened = item(&mut app, &first, |item| item.state == DownloadState::Paused);
+    assert_eq!(reopened, pause);
+    let requests = slow.conditional.load(Ordering::Relaxed);
+    app.command(Command::ResumeDownload(reopened.id));
+    succeed(&mut app);
+    item(&mut app, &first, |item| {
+        item.state == DownloadState::Downloading && item.verified_bytes > pause.verified_bytes
+    });
+    app.finish();
+    let durable = storage.download_job(reopened.id).unwrap().unwrap();
+    assert_eq!(durable.status, DownloadStatus::Queued);
+    assert!(durable.progress.verified_bytes > pause.verified_bytes);
+    assert!(slow.conditional.load(Ordering::Relaxed) > requests);
+
+    let remaining_requests = slow.conditional.load(Ordering::Relaxed);
+    let mut app = App::start(&paths);
+    app.ready();
+    let completed = item(&mut app, &first, |item| item.state == DownloadState::Ready);
+    assert_eq!(completed.id, reopened.id);
+    assert_eq!(completed.total_bytes, Some(bytes.len() as u64));
+    let expected_requests =
+        ((bytes.len() as u64 - durable.progress.verified_bytes).div_ceil(MIB as u64)) as usize;
+    assert_eq!(
+        slow.conditional.load(Ordering::Relaxed) - remaining_requests,
+        expected_requests
+    );
+    let ready = copy(&storage, &first, None);
+    assert_eq!(ready.root, paths.downloads_dir());
+    assert_eq!(fs::read(ready.path).unwrap(), bytes);
+    app.finish();
+}
+
+#[test]
+fn failure_releases_slot_and_retry_cancel_clean_up_managed_paths() {
+    let workspace = tempfile::tempdir().unwrap();
+    let paths = paths(workspace.path());
+    let storage = Storage::open_default(&paths).unwrap();
+    let flaky = HttpOrigin::new(vec![31; 31], HttpBehavior::FailFirstRange);
+    let slow = HttpOrigin::new(vec![83; 5 * MIB], HttpBehavior::SlowRanges);
+    let first = media(102, MediaKind::Movie);
+    let second = media(103, MediaKind::Movie);
+    let mut app = App::start(&paths);
+    app.ready();
+
+    enqueue(&mut app, &first, &flaky, None);
+    enqueue(&mut app, &second, &slow, None);
+    let failure = item(&mut app, &first, |item| {
+        matches!(item.state, DownloadState::Failed(_))
+    });
+    let active = item(&mut app, &second, |item| {
+        item.state == DownloadState::Downloading && item.verified_bytes > 0
+    });
+    app.command(Command::RetryDownload(failure.id));
+    succeed(&mut app);
+    assert_eq!(
+        item(&mut app, &first, |item| item.state == DownloadState::Queued).id,
+        failure.id
+    );
+    let incomplete = storage.download_job(active.id).unwrap().unwrap();
+    assert!(incomplete.location.work_dir.is_dir());
+    app.command(Command::CancelDownload(active.id));
+    succeed(&mut app);
+    let ready = item(&mut app, &first, |item| item.state == DownloadState::Ready);
+    assert_eq!(ready.id, failure.id);
+    assert_eq!(
+        fs::read(copy(&storage, &first, None).path).unwrap(),
+        vec![31; 31]
+    );
+    app.until(WAIT, "cancelled private work removed", || {
+        !incomplete.location.work_dir.exists()
+    });
+    assert!(!incomplete.location.output_path.exists());
+    assert!(
+        storage
+            .download_media(&target(&second, None).media_id)
+            .unwrap()
+            .is_none()
+    );
+    app.finish();
+}
+
+#[test]
+fn a_full_http_response_reports_live_bytes_without_persisting_an_unusable_prefix() {
+    let workspace = tempfile::tempdir().unwrap();
+    let paths = paths(workspace.path());
+    let storage = Storage::open_default(&paths).unwrap();
+    let source = HttpOrigin::new(vec![10; 6 * MIB], HttpBehavior::SlowFullResponse);
+    let movie = media(110, MediaKind::Movie);
+    let mut app = App::start(&paths);
+    app.ready();
+    enqueue(&mut app, &movie, &source, None);
+    let live = item(&mut app, &movie, |item| {
+        item.state == DownloadState::Downloading && item.verified_bytes > 0
+    });
+    app.command(Command::PauseDownload(live.id));
+    succeed(&mut app);
+    let paused = item(&mut app, &movie, |item| item.state == DownloadState::Paused);
+    assert_eq!(paused.verified_bytes, 0);
+    assert_eq!(paused.total_bytes, Some(6 * MIB as u64));
+    app.finish();
+    let job = storage.download_job(live.id).unwrap().unwrap();
+    assert_eq!(job.progress.verified_bytes, 0);
+    assert_eq!(job.status, DownloadStatus::Paused);
+    assert_eq!(
+        fs::metadata(job.location.work_dir.join("video.part"))
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn replacement_and_exact_ready_bulk_removal_keep_other_jobs_exports_and_history() {
+    let workspace = tempfile::tempdir().unwrap();
+    let paths = paths(workspace.path());
+    let mut storage = Storage::open_default(&paths).unwrap();
+    let old = HttpOrigin::new(vec![1; 19], HttpBehavior::Stable);
+    let new = HttpOrigin::new(vec![2; 4 * MIB], HttpBehavior::SlowRanges);
+    let film = media(104, MediaKind::Movie);
+    let series = media(105, MediaKind::Series);
+    let mut app = App::start(&paths);
+    app.ready();
+    enqueue(&mut app, &film, &old, None);
+    let old_item = item(&mut app, &film, |item| item.state == DownloadState::Ready);
+    let old_copy = copy(&storage, &film, None);
+    let played = progress(
+        &ManualSource::parse_link(&old.url()).unwrap(),
+        target(&film, None),
+        19.0,
+        100,
+    );
+    storage.save_progress(&played).unwrap();
+    let exported_path = workspace.path().join("user-export.mp4");
+    fs::write(&exported_path, b"export").unwrap();
+    storage
+        .save_saved_file(&SavedFile {
+            target: played.target.clone(),
+            path: exported_path.clone(),
+            saved_at: 300,
+        })
+        .unwrap();
+    enqueue(&mut app, &film, &new, None);
+    let replacing = item(&mut app, &film, |item| {
+        item.state == DownloadState::Downloading
+    });
+    assert_eq!(copy(&storage, &film, None).id, old_item.id);
+    assert_eq!(fs::read(&old_copy.path).unwrap(), vec![1; 19]);
+    let stale = clear_preview(&mut app);
+    assert_eq!((stale.films, stale.episodes, stale.bytes), (1, 0, 19));
+    item(&mut app, &film, |item| {
+        item.id == replacing.id && item.state == DownloadState::Ready
+    });
+    app.command(Command::ClearDownloads(stale));
+    app.wait("stale confirmation rejected", |event| {
+        matches!(event, Event::DownloadAction(Err(_)))
+    });
+    assert_eq!(copy(&storage, &film, None).id, replacing.id);
+    app.until(WAIT, "only new ready output remains", || {
+        !old_copy.path.exists()
+    });
+
+    enqueue(&mut app, &series, &old, Some((1, 1)));
+    item(&mut app, &series, |item| item.state == DownloadState::Ready);
+    enqueue(&mut app, &series, &new, Some((1, 2)));
+    let queued = item(&mut app, &series, |item| {
+        item.state == DownloadState::Downloading
+    });
+    app.command(Command::PauseDownload(queued.id));
+    succeed(&mut app);
+    let confirmed = clear_preview(&mut app);
+    assert_eq!(
+        (confirmed.films, confirmed.episodes, confirmed.bytes),
+        (1, 1, 4 * MIB as u64 + 19)
+    );
+    let film_copy = copy(&storage, &film, None);
+    let episode_copy = copy(&storage, &series, Some((1, 1)));
+    app.command(Command::ClearDownloads(confirmed));
+    succeed(&mut app);
+    app.until(WAIT, "ready files only removed", || {
+        !film_copy.path.exists() && !episode_copy.path.exists()
+    });
+    assert!(storage.download_copies().unwrap().is_empty());
+    assert!(storage.download_job(queued.id).unwrap().is_some());
+    assert!(
+        storage
+            .download_media(&target(&series, None).media_id)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        storage
+            .download_media(&target(&film, None).media_id)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(storage.load_progress(&played.target).unwrap(), Some(played));
+    assert_eq!(fs::read(exported_path).unwrap(), b"export");
+    app.finish();
+}
+
+#[test]
+fn an_unmounted_destination_keeps_its_snapshot_and_recovers_on_return() {
+    let workspace = tempfile::tempdir().unwrap();
+    let paths = paths(workspace.path());
+    let film = media(106, MediaKind::Movie);
+    let storage = Storage::open_default(&paths).unwrap();
+    let origin = HttpOrigin::new(vec![7; 17], HttpBehavior::Stable);
+    let mut app = App::start(&paths);
+    app.ready();
+    enqueue(&mut app, &film, &origin, None);
+    let ready = item(&mut app, &film, |item| item.state == DownloadState::Ready);
+    app.finish();
+    drop(origin);
+    let offline = workspace.path().join("unmounted");
+    fs::rename(paths.downloads_dir(), &offline).unwrap();
+    fs::create_dir(paths.downloads_dir()).unwrap();
+
+    let mut app = App::start(&paths);
+    app.ready();
+    let missing = item(&mut app, &film, |item| item.state == DownloadState::Missing);
+    assert_eq!(missing.id, ready.id);
+    app.command(Command::PreviewClearDownloads);
+    app.wait("offline volume blocks ready-file deletion", |event| {
+        matches!(event, Event::DownloadClearPreview(Err(_)))
+    });
+    assert_eq!(
+        storage
+            .download_media(&target(&film, None).media_id)
+            .unwrap(),
+        Some(film.clone())
+    );
+    assert_eq!(fs::read_dir(paths.downloads_dir()).unwrap().count(), 0);
+    app.command(Command::OpenMediaDetails {
+        id: film.id.clone(),
+        request: 71,
+    });
+    app.wait("offline stored Trakt details", |event| {
+        matches!(event, Event::MediaDetails { request: 71, result: Ok(opened) } if *opened.media == film)
+    });
+    fs::remove_dir(paths.downloads_dir()).unwrap();
+    fs::rename(&offline, paths.downloads_dir()).unwrap();
+    assert_eq!(
+        item(&mut app, &film, |item| item.state == DownloadState::Ready).id,
+        ready.id
+    );
+    app.finish();
+}
+
+#[test]
+#[ignore = "requires installed ffmpeg and mpv/headless IPC"]
+fn real_managed_copy_plays_and_resumes_offline_after_cold_restart() {
+    let workspace = tempfile::tempdir().unwrap();
+    let paths = paths(workspace.path());
+    let film = media(107, MediaKind::Movie);
+    let bytes = generate_video(&workspace.path().join("generated.mp4"));
+    let origin = HttpOrigin::new(bytes, HttpBehavior::Stable);
+    let mut storage = Storage::open_default(&paths).unwrap();
+    let mut app = App::start(&paths);
+    app.ready();
+    enqueue(&mut app, &film, &origin, None);
+    let ready = item(&mut app, &film, |item| item.state == DownloadState::Ready);
+    let target = target(&film, None);
+    let history = progress(
+        &ManualSource::parse_link(&origin.url()).unwrap(),
+        target.clone(),
+        8.0,
+        100,
+    );
+    storage.save_progress(&history).unwrap();
+    app.finish();
+    drop(origin);
+
+    let mut app = App::start(&paths);
+    app.ready();
+    app.command(Command::OpenMediaDetails {
+        id: film.id.clone(),
+        request: 72,
+    });
+    app.wait("cold offline card", |event| matches!(event, Event::MediaDetails { request: 72, result: Ok(opened) } if *opened.media == film));
+    app.selected();
+    app.command(Command::Play { resume: true });
+    app.wait("normal card launched the managed file", |event| {
+        matches!(event, Event::PlaybackActive(true))
+    });
+    assert!(measured(&storage, &target, 8.25).position_seconds < 14.0);
+    app.stopped();
+    app.command(Command::PlayDownload {
+        id: ready.id,
+        resume: true,
+    });
+    app.wait("exact download ID launched the managed file", |event| {
+        matches!(event, Event::PlaybackActive(true))
+    });
+    assert!(storage.saved_file(&target).unwrap().is_none());
+    app.stopped();
+    app.finish();
+}
+
+#[test]
+fn managed_torrent_copies_only_the_selected_verified_file() {
+    use kadr_torrent::engine::{EngineOptions, RateLimit as TorrentRate};
+
+    let workspace = tempfile::tempdir().unwrap();
+    let paths = paths(workspace.path());
+    let bytes = vec![45; 97_777];
+    let neighbor = vec![72; 81_111];
+    let filename = "Owned.S01E01.mp4";
+    let next_name = "Owned.S01E02.mp4";
+    let metadata = metainfo(
+        &[(filename, bytes.clone()), (next_name, neighbor.clone())],
+        true,
+    );
+    let seed_root = workspace.path().join("seed");
+    let seed_files = seed_root.join("owned-series");
+    fs::create_dir_all(&seed_files).unwrap();
+    fs::write(seed_files.join(filename), &bytes).unwrap();
+    fs::write(seed_files.join(next_name), &neighbor).unwrap();
+    let seed = LocalSeed::start(&seed_root, metadata.clone());
+    let torrent_path = workspace.path().join("exact.torrent");
+    fs::write(&torrent_path, metadata).unwrap();
+
+    let options = EngineOptions {
+        network_enabled: true,
+        discovery_enabled: false,
+        initial_peers: vec![seed.address()],
+        download_limit: TorrentRate::Unlimited,
+        upload_limit: TorrentRate::Paused,
+        peer_limit: 1,
+    };
+    let (backend, events) =
+        Engine::start_with_network(Some(paths.clone()), true, Some(options)).unwrap();
+    let mut app = App { backend, events };
+    app.ready();
+    app.command(Command::PatchSettings {
+        request: 21,
+        patch: SettingsPatch::TorrentsEnabled(true),
+    });
+    app.wait("BitTorrent consent for owned peer", |event| matches!(event, Event::SettingsResult(result) if result.request == 21 && result.result.is_ok()));
+    let series = media(108, MediaKind::Series);
+    enqueue_source(
+        &mut app,
+        &series,
+        ManualSource::torrent_file(torrent_path).unwrap(),
+        Some((1, 1)),
+    );
+    let item = item(&mut app, &series, |item| item.state == DownloadState::Ready);
+    assert_eq!(
+        item.episode,
+        Some(LibraryEpisode {
+            season: 1,
+            number: 1
+        })
+    );
+    let storage = Storage::open_default(&paths).unwrap();
+    let ready = copy(&storage, &series, Some((1, 1)));
+    assert_eq!(ready.bytes, bytes.len() as u64);
+    assert_eq!(fs::read(&ready.path).unwrap(), bytes);
+    app.command(Command::RemoveDownloads(DownloadTarget::Episode {
+        media_id: series.id.clone(),
+        season: 1,
+        episode: 1,
+    }));
+    succeed(&mut app);
+    assert!(!ready.path.exists());
+    app.finish();
+}
+
+#[test]
+fn a_replaced_local_torrent_cannot_change_a_queued_target() {
+    let workspace = tempfile::tempdir().unwrap();
+    let paths = paths(workspace.path());
+    let torrent_path = workspace.path().join("pin.torrent");
+    let first = metainfo(&[("Owned.mp4", vec![18; 10_000])], true);
+    let different = metainfo(&[("Owned.mp4", vec![19; 10_000])], true);
+    fs::write(&torrent_path, first).unwrap();
+    let mut app = App::start(&paths);
+    app.ready();
+    for (request, patch) in [
+        (31, SettingsPatch::Download(RateLimit::Paused)),
+        (32, SettingsPatch::TorrentsEnabled(true)),
+    ] {
+        app.command(Command::PatchSettings { request, patch });
+        app.wait("saved network setting", |event| {
+            matches!(event, Event::SettingsResult(result)
+            if result.request == request && result.result.is_ok())
+        });
+    }
+    let movie = media(109, MediaKind::Movie);
+    enqueue_source(
+        &mut app,
+        &movie,
+        ManualSource::torrent_file(torrent_path.clone()).unwrap(),
+        None,
+    );
+    let pending = item(&mut app, &movie, |item| item.state == DownloadState::Queued);
+    fs::write(torrent_path, different).unwrap();
+    app.command(Command::PatchSettings {
+        request: 33,
+        patch: SettingsPatch::Download(RateLimit::Unlimited),
+    });
+    app.wait("download rate resumed", |event| {
+        matches!(event, Event::SettingsResult(result)
+        if result.request == 33 && result.result.is_ok())
+    });
+    assert_eq!(
+        item(&mut app, &movie, |item| item.state
+            == DownloadState::Failed(DownloadFailure::SourceChanged))
+        .id,
+        pending.id
+    );
+    let storage = Storage::open_default(&paths).unwrap();
+    let unchanged = storage.download_job(pending.id).unwrap().unwrap();
+    assert!(!unchanged.location.work_dir.join("torrent").exists());
+    app.finish();
+}
