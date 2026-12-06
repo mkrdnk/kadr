@@ -238,6 +238,7 @@ pub enum Event {
     Transfer(Option<TransferStatus>),
     Downloads(Downloads),
     DownloadClearPreview(Result<DownloadRemoval, String>),
+    DownloadClearResult(Result<(), String>),
     DownloadAction(Result<(), String>),
     /// Titles whose last managed job or copy has been removed.
     DownloadMediaRemoved(Vec<String>),

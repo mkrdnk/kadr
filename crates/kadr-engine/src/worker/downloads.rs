@@ -642,6 +642,7 @@ impl Worker {
     }
 
     pub(super) async fn download_action(&mut self, command: Command) {
+        let clear = matches!(&command, Command::ClearDownloads(_));
         let result = match command {
             Command::RemoveDownloads(target) => self.remove_downloads(target).await,
             Command::ClearDownloads(confirmation) => self.clear_downloads(confirmation).await,
@@ -650,7 +651,11 @@ impl Worker {
         self.start_download_cleanup();
         self.schedule_download();
         self.publish_downloads();
-        self.send(Event::DownloadAction(result));
+        self.send(if clear {
+            Event::DownloadClearResult(result)
+        } else {
+            Event::DownloadAction(result)
+        });
     }
 
     fn apply_download_action(&mut self, command: Command) -> Result<(), String> {
