@@ -25,8 +25,8 @@ pub use icons::IconAssets;
 pub use model::*;
 
 use gpui::{
-    Context, Div, ElementId, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ScrollHandle,
-    Stateful, Window, div, prelude::*, px, rgb, rgba,
+    Context, Div, ElementId, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ListState,
+    ScrollHandle, Stateful, Window, div, prelude::*, px, rgb, rgba,
 };
 use icons::icon;
 use model::ShellModel;
@@ -62,6 +62,7 @@ pub struct KadrView {
     focus: Option<FocusHandle>,
     inputs: Option<screens::Inputs>,
     library_filter: screens::LibraryFilter,
+    library_scroll: [Option<(screens::LibraryFilter, ListState)>; 2],
     settings: Option<SettingsValues>,
     catalog_available: bool,
     detail_open: bool,
@@ -1336,8 +1337,6 @@ impl Render for KadrView {
                 window.focus(focus);
             }
         }
-        let listing = (!detail).then(|| catalog_kind(section)).flatten();
-        let catalog_scroll = listing.map(|kind| self.catalogs.listing(kind).scroll().clone());
         let content = if detail {
             self.detail_page(content_width, cx)
         } else {
@@ -1346,7 +1345,7 @@ impl Render for KadrView {
                 Section::Movies | Section::Shows => {
                     self.render_catalog_page(section, content_width, cx)
                 }
-                Section::Library | Section::History => utility_page(section, self.library(cx)),
+                Section::Library | Section::History => self.library(section, cx),
                 Section::Transfers => utility_page(section, self.transfers(cx)),
             }
         };
@@ -1438,22 +1437,17 @@ impl Render for KadrView {
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
-                                    .overflow_y_scroll()
-                                    .when_some(catalog_scroll, |scroll, handle| {
-                                        let kind =
-                                            listing.expect("catalog scroll belongs to a listing");
-                                        let check = Command::Catalog(
-                                            kind,
-                                            catalog_page::CatalogAction::CheckScroll,
-                                        );
-                                        let on_scroll = cx.listener(move |_, _, window, cx| {
-                                            let check = check.clone();
-                                            cx.defer_in(window, move |this, _, cx| {
-                                                this.run_command(&check, cx);
-                                            });
-                                        });
-                                        scroll.track_scroll(&handle).on_scroll_wheel(on_scroll)
-                                    })
+                                    .when(
+                                        detail
+                                            || !matches!(
+                                                section,
+                                                Section::Library
+                                                    | Section::History
+                                                    | Section::Movies
+                                                    | Section::Shows
+                                            ),
+                                        |scroll| scroll.overflow_y_scroll(),
+                                    )
                                     .child(content),
                             )
                             .when(
@@ -1501,6 +1495,50 @@ fn utility_page(section: Section, content: Div) -> Div {
         .pt(px(28.))
         .pb(px(48.))
         .child(page_title(section.title()))
+        .child(content)
+}
+
+fn scroll_list_item(
+    content: Div,
+    index: usize,
+    scroll: &ListState,
+    cx: &mut Context<KadrView>,
+) -> Stateful<Div> {
+    let focus = cx.focus_handle();
+    let state = scroll.clone();
+    div()
+        .id(("list-item", index))
+        .track_focus(&focus)
+        .tab_stop(false)
+        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key != "tab" || view.modal_from.is_some() {
+                return;
+            }
+            let backwards = event.keystroke.modifiers.shift;
+            let adjacent = if backwards {
+                window.focus_prev();
+                index.saturating_sub(1)
+            } else {
+                window.focus_next();
+                (index + 1).min(state.item_count() - 1)
+            };
+            let row = if focus.contains_focused(window, cx) {
+                index
+            } else {
+                adjacent
+            };
+            let previous = state.logical_scroll_top();
+            state.scroll_to_reveal_item(row);
+            let current = state.logical_scroll_top();
+            if (previous.item_ix, previous.offset_in_item)
+                != (current.item_ix, current.offset_in_item)
+            {
+                // Keep the edge of the neighboring row mounted for the next Tab.
+                state.scroll_by(px(if backwards { -40. } else { 40. }));
+            }
+            window.refresh();
+            cx.stop_propagation();
+        }))
         .child(content)
 }
 
