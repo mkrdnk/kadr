@@ -97,8 +97,8 @@ impl KadrView {
         let narrow = inner < 620.;
         let page = div()
             .relative()
-            .w(px(width))
-            .max_w_full()
+            .w_full()
+            .max_w(px(width))
             .mx_auto()
             .min_w_0()
             .px(px(padding))
@@ -274,30 +274,31 @@ impl KadrView {
                 )
             });
 
-        page.child(self.cinema_backdrop(
+        let backdrop = self.cinema_backdrop(
             media.backdrop_url.as_deref(),
             media.poster_url.as_deref(),
             if narrow { 430. } else { 500. },
-        ))
-        .child(div().relative().flex().items_start().child(back))
-        .child(
-            div()
-                .relative()
-                .flex()
-                .items_start()
-                .when(narrow, |hero| hero.flex_col())
-                .gap(px(if narrow { 20. } else { 30. }))
-                .pt(px(if narrow { 24. } else { 40. }))
-                .child(self.cinema_poster(media, if narrow { 120. } else { 190. }))
-                .child(copy),
-        )
-        .when(media.kind == MediaKind::Series, |page| {
-            page.child(self.detail_episodes(media, narrow, cx))
-        })
-        .child(self.detail_watch_actions(media, cx))
-        .when(self.detail.options_open, |page| {
-            page.child(self.detail_playback_options(narrow, cx))
-        })
+        );
+        let page = page
+            .child(div().flex().items_start().child(back))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .when(narrow, |hero| hero.flex_col())
+                    .gap(px(if narrow { 20. } else { 30. }))
+                    .pt(px(if narrow { 24. } else { 40. }))
+                    .child(self.cinema_poster(media, if narrow { 120. } else { 190. }))
+                    .child(copy),
+            )
+            .when(media.kind == MediaKind::Series, |page| {
+                page.child(self.detail_episodes(media, narrow, cx))
+            })
+            .child(self.detail_watch_actions(media, cx))
+            .when(self.detail.options_open, |page| {
+                page.child(self.detail_playback_options(narrow, cx))
+            });
+        div().relative().w_full().child(backdrop).child(page)
     }
 
     fn detail_current_progress(&self, media: &MediaCard) -> Option<&PlaybackProgress> {
