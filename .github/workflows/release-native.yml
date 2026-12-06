@@ -143,6 +143,10 @@ jobs:
           sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
           xcrun --find metal
           test "$(uname -m)" = arm64
+      - name: Install macOS packaging tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: brew install librsvg
       - name: Fetch complete locked metadata source graph
         run: cargo fetch --locked --target aarch64-apple-darwin
       - name: Собрать приложение со встроенным Trakt Client ID

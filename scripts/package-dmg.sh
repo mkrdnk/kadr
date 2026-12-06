@@ -31,8 +31,16 @@ cp packaging/macos/Info.plist "$APP/Contents/"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
-swift packaging/macos/icon.swift "$STAGE/kadr.iconset"
-iconutil -c icns "$STAGE/kadr.iconset" -o "$APP/Contents/Resources/kadr.icns"
+ICON=packaging/dev.kadr.Kadr.svg
+ICONSET="$STAGE/kadr.iconset"
+mkdir -p "$ICONSET"
+for size in 16 32 128 256 512; do
+  name="icon_${size}x${size}"
+  retina_size=$((size * 2))
+  rsvg-convert -w "$size" -h "$size" "$ICON" -o "$ICONSET/$name.png"
+  rsvg-convert -w "$retina_size" -h "$retina_size" "$ICON" -o "$ICONSET/$name@2x.png"
+done
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/kadr.icns"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
 cp -R "$LICENSES" "$APP/Contents/Resources/licenses"
 ln -s /Applications "$STAGE/image/Applications"

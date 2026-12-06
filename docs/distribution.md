@@ -377,11 +377,14 @@ not assert browser codec support or persist browser playback telemetry.
 ## macOS DMG and optional external signing
 
 Run on an Apple Silicon Mac with full Xcode selected (GPUI requires `metal`),
-Rust stable and Python ≥3.11:
+Rust stable, Python ≥3.11 and `rsvg-convert` from Homebrew's `librsvg`.
+The packaging script renders `packaging/dev.kadr.Kadr.svg` at standard and
+Retina sizes and assembles the icon with macOS `iconutil`.
 
 ```sh
 sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
 xcrun --find metal
+brew install librsvg
 export MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_BUILD_JOBS=2
 cargo build --locked --release -p kadr-app
 scripts/package-dmg.sh --binary target/release/kadr-app
