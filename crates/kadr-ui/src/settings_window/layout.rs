@@ -6,12 +6,13 @@ use gpui::{
 use crate::RateLimit;
 use crate::{
     ACCENT, BACKGROUND, BORDER, ERROR, HOVER, MUTED, PANEL, SELECTED, SIDEBAR, TEXT, WARNING,
+    window_chrome,
 };
 
 use super::{
-    Command, Confirmation, EditField, Setting, SettingsAction, SettingsCacheLimit, SettingsChange,
-    SettingsField, SettingsPlayer, SettingsProvider, SettingsSection, SettingsStatus,
-    SettingsWindow,
+    Command, Confirmation, EditField, SETTINGS_WINDOW_TITLE, Setting, SettingsAction,
+    SettingsCacheLimit, SettingsChange, SettingsField, SettingsIntent, SettingsPlayer,
+    SettingsProvider, SettingsSection, SettingsStatus, SettingsWindow,
     fields::{disk_value, matching, settings},
 };
 
@@ -24,7 +25,7 @@ impl Render for SettingsWindow {
         }
         let narrow = window.viewport_size().width < px(550.);
         let body = self.workspace(narrow, cx);
-        div()
+        let content = div()
             .id("settings-window")
             .relative()
             .size_full()
@@ -40,7 +41,13 @@ impl Render for SettingsWindow {
             .child(body)
             .when_some(self.confirmation.as_ref(), |root, confirmation| {
                 root.child(self.confirmation_view(confirmation, cx))
-            })
+            });
+        window_chrome::frame(
+            window,
+            SETTINGS_WINDOW_TITLE,
+            content,
+            cx.listener(|_, _, _, cx| cx.emit(SettingsIntent::Close)),
+        )
     }
 }
 

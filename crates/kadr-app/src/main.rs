@@ -9,11 +9,25 @@ use std::{
 
 use gpui::{
     App, AppContext, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions,
-    WindowBounds, WindowOptions, actions, px, size,
+    WindowBounds, WindowDecorations, WindowOptions, actions, px, size,
 };
-use kadr_ui::{KadrView, UiStatus};
+use kadr_ui::{KadrView, MAIN_WINDOW_TITLE, Quit, UiStatus};
 
-actions!(kadr, [Quit, OpenSettings]);
+actions!(kadr, [OpenSettings]);
+
+fn desktop_window_options(cx: &App, title: &'static str) -> WindowOptions {
+    WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            ..Default::default()
+        }),
+        app_id: Some("dev.kadr.Kadr".into()),
+        // Wayland compositors such as Mutter leave window decorations to the client.
+        window_decorations: (cx.compositor_name() == "Wayland")
+            .then_some(WindowDecorations::Client),
+        ..Default::default()
+    }
+}
 
 fn request_quit(desktop: &RefCell<Option<Rc<RefCell<desktop::Desktop>>>>, cx: &App) {
     if let Some(desktop) = desktop.borrow().clone() {
@@ -114,16 +128,11 @@ fn main() -> ExitCode {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(760.0), px(560.0))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("kadr".into()),
-                ..Default::default()
-            }),
-            app_id: Some("dev.kadr.Kadr".into()),
-            ..Default::default()
+            ..desktop_window_options(cx, MAIN_WINDOW_TITLE)
         };
 
         if let Err(error) = cx.open_window(options, |window, cx| {
-            window.set_window_title("kadr");
+            window.set_window_title(MAIN_WINDOW_TITLE);
             let quit_desktop = running_desktop.clone();
             window.on_window_should_close(cx, move |_, cx| {
                 request_quit(&quit_desktop, cx);

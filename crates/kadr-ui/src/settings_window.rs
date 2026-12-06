@@ -17,6 +17,8 @@ use gpui::{
 use crate::{RateLimit, input::TextInput};
 use fields::{Draft, EditField, Setting};
 
+pub const SETTINGS_WINDOW_TITLE: &str = "Настройки — kadr";
+
 #[derive(Clone)]
 enum Command {
     Change(SettingsChange),

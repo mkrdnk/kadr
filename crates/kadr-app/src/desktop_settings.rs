@@ -6,8 +6,8 @@ use std::{
 };
 
 use gpui::{
-    App, AppContext, Bounds, ClipboardItem, Entity, PathPromptOptions, TitlebarOptions, Window,
-    WindowHandle, WindowOptions, point, px, size,
+    App, AppContext, Bounds, ClipboardItem, Entity, PathPromptOptions, Window, WindowHandle,
+    WindowOptions, point, px, size,
 };
 use kadr_engine::{
     AppState, AppStatePatch, CacheLimit, CacheUsage, Command, Engine, PlayerChoice,
@@ -17,15 +17,15 @@ use kadr_engine::{
 use kadr_ui::{
     KadrView, UiStatus,
     settings_window::{
-        SettingsAction, SettingsCacheFolderChoice, SettingsCacheLimit, SettingsCacheStats,
-        SettingsChange, SettingsField, SettingsIntent, SettingsModel, SettingsPlayer,
-        SettingsProvider, SettingsSection, SettingsStatus, SettingsValues, SettingsWindow,
+        SETTINGS_WINDOW_TITLE, SettingsAction, SettingsCacheFolderChoice, SettingsCacheLimit,
+        SettingsCacheStats, SettingsChange, SettingsField, SettingsIntent, SettingsModel,
+        SettingsPlayer, SettingsProvider, SettingsSection, SettingsStatus, SettingsValues,
+        SettingsWindow,
     },
 };
 
 use super::Desktop;
 
-const TITLE: &str = "Настройки — kadr";
 const UNAVAILABLE: &str = "Медиаядро недоступно или занято. Попробуйте снова.";
 const REPOSITORY: &str = "https://github.com/mkrdnk/kadr";
 
@@ -238,12 +238,7 @@ fn window_options(cx: &App, saved: Option<WindowBounds>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(410.), px(370.))),
-        titlebar: Some(TitlebarOptions {
-            title: Some(TITLE.into()),
-            ..Default::default()
-        }),
-        app_id: Some("dev.kadr.Kadr".into()),
-        ..Default::default()
+        ..crate::desktop_window_options(cx, SETTINGS_WINDOW_TITLE)
     }
 }
 
@@ -297,6 +292,7 @@ pub(super) fn open(
     };
     let weak = Rc::downgrade(state);
     let result = cx.open_window(options, |window, cx| {
+        window.set_window_title(SETTINGS_WINDOW_TITLE);
         let handle = WindowHandle::new(window.window_handle().window_id());
         window.on_next_frame(|window, _| window.activate_window());
         #[cfg(target_os = "macos")]
