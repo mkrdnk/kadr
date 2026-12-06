@@ -426,7 +426,12 @@ impl KadrView {
                 .flex()
                 .items_center()
                 .gap_4()
-                .child(self.poster_image(row.poster_url.as_deref(), MediaKind::Movie, 76.))
+                .child(self.poster_image(
+                    &row.media_id,
+                    row.poster_url.as_deref(),
+                    MediaKind::Movie,
+                    76.,
+                ))
                 .child(
                     column()
                         .gap_2()

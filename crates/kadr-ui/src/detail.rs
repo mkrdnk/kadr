@@ -286,11 +286,12 @@ impl KadrView {
                 )
             });
 
-        let backdrop = self.cinema_backdrop(
+        let backdrop = self.backdrop_source(
+            &media.id,
             media.backdrop_url.as_deref(),
             media.poster_url.as_deref(),
-            if narrow { 430. } else { 500. },
         );
+        let backdrop = self.cinema_backdrop(backdrop, if narrow { 430. } else { 500. });
         let page = page
             .child(div().flex().items_start().child(back))
             .child(
