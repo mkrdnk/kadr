@@ -63,6 +63,19 @@ enum Stage {
     EnqueueError(String),
 }
 
+pub(super) fn is_downloadable_title(media: &MediaCard) -> bool {
+    let prefix = match media.kind {
+        MediaKind::Movie => "trakt:movie:",
+        MediaKind::Series => "trakt:show:",
+    };
+    media.id.strip_prefix(prefix).is_some_and(|id| {
+        id.as_bytes()
+            .first()
+            .is_some_and(|first| matches!(first, b'1'..=b'9'))
+            && id.parse::<u64>().is_ok()
+    })
+}
+
 struct ReviewedDownload {
     result: DownloadSourceReview,
     replace: bool,
@@ -251,7 +264,8 @@ impl KadrView {
         }
     }
 
-    pub(super) fn dismiss_download_dialog(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Close the managed source picker and cancel its discovery request.
+    pub fn dismiss_download_dialog(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(dialog) = self.download_dialog.take() else {
             return false;
         };
@@ -273,7 +287,8 @@ impl KadrView {
     }
 
     pub(super) fn can_open_download_dialog(&self, media: &MediaCard) -> bool {
-        self.detail_visible()
+        is_downloadable_title(media)
+            && self.detail_visible()
             && !self.model.movie_watch_pending
             && self.download_removal.is_none()
             && (media.kind == MediaKind::Movie || self.current_detail_season(media).is_some())
@@ -927,7 +942,7 @@ mod tests {
 
     use super::*;
 
-    const SERIES: &str = "trakt:series:42";
+    const SERIES: &str = "trakt:show:42";
     const FILM: &str = "trakt:movie:12";
 
     fn episode(number: u16) -> DownloadEpisode {

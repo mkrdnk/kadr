@@ -1,9 +1,5 @@
 mod desktop;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[allow(
-    dead_code,
-    reason = "The desktop controller will use this in the integration task"
-)]
 mod desktop_downloads;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod offline_artwork;

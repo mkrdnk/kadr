@@ -244,9 +244,9 @@ pub(super) fn download_command(action: &kadr_ui::DownloadAction) -> Option<kadr_
         Action::Resume(value) => Command::ResumeDownload(id(value)?),
         Action::Retry(value) => Command::RetryDownload(id(value)?),
         Action::Cancel(value) => Command::CancelDownload(id(value)?),
-        Action::Play(value) => Command::PlayDownload {
+        Action::Play(value) | Action::PlayFromStart(value) => Command::PlayDownload {
             id: id(value)?,
-            resume: true,
+            resume: matches!(action, Action::Play(_)),
         },
         Action::Remove(target) => Command::RemoveDownloads(match target {
             UiTarget::Film(id) => EngineTarget::Film(id.clone()),
@@ -265,6 +265,96 @@ pub(super) fn download_command(action: &kadr_ui::DownloadAction) -> Option<kadr_
             },
         }),
     })
+}
+
+pub(super) fn download_selection(
+    selection: &kadr_ui::DownloadSelection,
+) -> kadr_engine::DownloadSelection {
+    use kadr_engine::DownloadSelection as Engine;
+    use kadr_ui::DownloadSelection as Ui;
+
+    match selection {
+        Ui::Film => Engine::Film,
+        Ui::Season { season } => Engine::Season { season: *season },
+        Ui::Episodes(episodes) => Engine::Episodes(
+            episodes
+                .iter()
+                .map(|episode| kadr_engine::LibraryEpisode {
+                    season: episode.season,
+                    number: episode.number,
+                })
+                .collect(),
+        ),
+    }
+}
+
+pub(super) fn download_source_state<T, U>(
+    state: kadr_engine::AsyncState<T>,
+    map: impl FnOnce(T) -> U,
+) -> kadr_ui::DownloadSourceState<U> {
+    match state {
+        kadr_engine::AsyncState::Loading => kadr_ui::DownloadSourceState::Loading,
+        kadr_engine::AsyncState::Ready(value) => kadr_ui::DownloadSourceState::Ready(map(value)),
+        kadr_engine::AsyncState::Error(message) => kadr_ui::DownloadSourceState::Error(message),
+    }
+}
+
+fn download_episode(episode: kadr_engine::LibraryEpisode) -> kadr_ui::DownloadEpisode {
+    kadr_ui::DownloadEpisode {
+        season: episode.season,
+        number: episode.number,
+    }
+}
+
+fn download_source_issue(issue: kadr_engine::DownloadSourceIssue) -> kadr_ui::DownloadSourceIssue {
+    kadr_ui::DownloadSourceIssue {
+        episode: issue.episode.map(download_episode),
+        message: issue.message,
+    }
+}
+
+pub(super) fn download_source_options(
+    options: kadr_engine::DownloadSourceOptions,
+) -> kadr_ui::DownloadSourceOptions {
+    kadr_ui::DownloadSourceOptions {
+        targets: options
+            .targets
+            .into_iter()
+            .map(|target| kadr_ui::DownloadSourceTarget {
+                episode: target.episode.map(download_episode),
+                sources: target.sources.into_iter().map(source_row).collect(),
+            })
+            .collect(),
+        common: options.common.into_iter().map(source_row).collect(),
+        issues: options
+            .issues
+            .into_iter()
+            .map(download_source_issue)
+            .collect(),
+    }
+}
+
+pub(super) fn download_source_review(
+    review: kadr_engine::DownloadSourceReview,
+) -> kadr_ui::DownloadSourceReview {
+    kadr_ui::DownloadSourceReview {
+        confirmation: review.confirmation,
+        ready: review
+            .ready
+            .into_iter()
+            .map(|episode| episode.map(download_episode))
+            .collect(),
+        replacements: review
+            .replacements
+            .into_iter()
+            .map(|episode| episode.map(download_episode))
+            .collect(),
+        issues: review
+            .issues
+            .into_iter()
+            .map(download_source_issue)
+            .collect(),
+    }
 }
 
 pub(super) fn source_row(source: SourceCandidate) -> SourceRow {
@@ -314,6 +404,10 @@ pub(super) fn transfer_view(transfer: TransferStatus) -> TransferView {
         total: transfer.total,
         buffered: transfer.buffered,
         saving: transfer.saving,
+        export: transfer.export.map(|progress| kadr_ui::ExportProgress {
+            written_bytes: progress.written_bytes,
+            total_bytes: progress.total_bytes,
+        }),
     }
 }
 
@@ -430,6 +524,9 @@ mod tests {
         );
         assert!(
             matches!(download_command(&Action::Play(id)), Some(Command::PlayDownload { id, resume: true }) if id.as_i64() == raw)
+        );
+        assert!(
+            matches!(download_command(&Action::PlayFromStart(id)), Some(Command::PlayDownload { id, resume: false }) if id.as_i64() == raw)
         );
         assert!(download_command(&Action::Play(DownloadId::new(0))).is_none());
 
@@ -771,10 +868,13 @@ mod tests {
         assert_eq!(seconds(61.9), Some(61));
         let transfer = transfer_view(TransferStatus {
             stage: "Получение метаданных".into(),
-            viewing: true,
+            viewing: false,
             media_id: String::new(),
             episode: None,
-            export: None,
+            export: Some(kadr_engine::ExportProgress {
+                written_bytes: 4096,
+                total_bytes: None,
+            }),
             torrent: Some(kadr_engine::TorrentTransferStatus {
                 indexed_seeds: Some(23),
                 download_bps: None,
@@ -792,6 +892,14 @@ mod tests {
         assert_eq!(torrent.download_bps, None);
         assert_eq!(torrent.peers, None);
         assert_eq!(transfer.total, None);
+        assert!(!transfer.viewing);
+        assert_eq!(
+            transfer.export,
+            Some(kadr_ui::ExportProgress {
+                written_bytes: 4096,
+                total_bytes: None,
+            })
+        );
     }
 
     #[test]
