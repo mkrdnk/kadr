@@ -555,18 +555,21 @@ pub(super) fn measured_fraction(done: Option<u64>, total: Option<u64>) -> Option
 }
 
 pub(super) fn progress_track(palette: Palette, fraction: f32) -> Div {
+    progress_track_background(palette).child(
+        div()
+            .h_full()
+            .w(gpui::relative(fraction))
+            .bg(rgb(palette.accent)),
+    )
+}
+
+pub(super) fn progress_track_background(palette: Palette) -> Div {
     div()
         .w_full()
         .h(px(3.))
         .rounded_full()
         .overflow_hidden()
         .bg(rgb(palette.control_border))
-        .child(
-            div()
-                .h_full()
-                .w(gpui::relative(fraction))
-                .bg(rgb(palette.accent)),
-        )
 }
 
 pub(super) fn bytes(value: u64) -> String {
