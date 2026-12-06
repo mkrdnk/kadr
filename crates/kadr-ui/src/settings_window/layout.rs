@@ -7,9 +7,10 @@ use crate::RateLimit;
 use crate::{Palette, set_keyboard_focus, window_chrome};
 
 use super::{
-    Command, Confirmation, EditField, SETTINGS_WINDOW_TITLE, Setting, SettingsAction,
-    SettingsCacheLimit, SettingsChange, SettingsField, SettingsIntent, SettingsPlayer,
-    SettingsProvider, SettingsSection, SettingsStatus, SettingsWindow, ThemePreference,
+    Command, Confirmation, DownloadClearPreviewState, EditField, SETTINGS_WINDOW_TITLE, Setting,
+    SettingsAction, SettingsCacheLimit, SettingsChange, SettingsField, SettingsIntent,
+    SettingsPlayer, SettingsProvider, SettingsSection, SettingsStatus, SettingsWindow,
+    ThemePreference,
     fields::{disk_value, matching, settings},
 };
 
@@ -245,6 +246,45 @@ impl SettingsWindow {
             Setting::ClearCache => {
                 row = row.child(body(palette, "Освобождает место, занятое временными файлами. Активный кэш и сохранённые видео остаются."))
                     .child(self.actions(&[("clear-cache", "Очистить кэш…", SettingsAction::ClearCache)], cx));
+            }
+            Setting::DownloadsFolder => {
+                row = row
+                    .child(body(
+                        palette,
+                        self.model
+                            .downloads_folder
+                            .as_deref()
+                            .unwrap_or("Путь к папке скачанного недоступен.")
+                            .to_owned(),
+                    ))
+                    .child(self.actions(
+                        &[(
+                            "choose-downloads-folder",
+                            "Выбрать папку…",
+                            SettingsAction::ChooseDownloadsFolder,
+                        )],
+                        cx,
+                    ));
+            }
+            Setting::ClearDownloads => {
+                let message = match self.download_clear_preview {
+                    DownloadClearPreviewState::Pending(_) => Some("Проверка скачанных видео…"),
+                    _ if !self.model.downloads_clear_available => {
+                        Some("Очистка скачанного сейчас недоступна.")
+                    }
+                    DownloadClearPreviewState::Empty => Some("Нет скачанных видео для удаления."),
+                    DownloadClearPreviewState::Idle => None,
+                };
+                row = row
+                    .child(self.actions(
+                        &[(
+                            "clear-downloads",
+                            "Очистить скачанное…",
+                            SettingsAction::ClearDownloads,
+                        )],
+                        cx,
+                    ))
+                    .when_some(message, |row, message| row.child(body(palette, message)));
             }
             Setting::ClearHistory => {
                 row = row
@@ -632,10 +672,11 @@ impl SettingsWindow {
                 })),
             )
             .children(actions.iter().filter_map(|&(_, _, action)| {
-                let label = if action == SettingsAction::CopyConfigPath {
-                    "Путь скопирован"
-                } else {
-                    "Готово"
+                let label = match action {
+                    SettingsAction::CopyConfigPath => "Путь скопирован",
+                    SettingsAction::ChooseDownloadsFolder => "Папка сохранена",
+                    SettingsAction::ClearDownloads => "Скачанные видео удалены",
+                    _ => "Готово",
                 };
                 status(palette, self.action_status.get(&action), label)
             }))
@@ -658,6 +699,11 @@ impl SettingsWindow {
                 "Отключить обмен BitTorrent?",
                 "Текущий просмотр остановится, если он использует BitTorrent.",
                 "Отключить",
+            ),
+            Confirmation::ClearDownloads { .. } => (
+                "Очистить скачанное?",
+                "Приложение удалит скачанные копии с диска.",
+                "Удалить скачанное",
             ),
             Confirmation::Action(SettingsAction::ClearCache) => (
                 "Очистить кэш?",
@@ -700,12 +746,14 @@ impl SettingsWindow {
                 cx,
             )
             .track_focus(&self.controls().cancel);
+        let can_confirm = !matches!(confirmation, Confirmation::ClearDownloads { .. })
+            || self.action_available(SettingsAction::ClearDownloads);
         let confirm = self
             .button(
                 "confirm-submit",
                 accept,
                 ButtonKind::Primary,
-                true,
+                can_confirm,
                 Command::Confirm,
                 cx,
             )
@@ -775,6 +823,32 @@ impl SettingsWindow {
                         ))
                     })
                     .child(body(palette, description))
+                    .when_some(
+                        match confirmation {
+                            Confirmation::ClearDownloads { preview, .. } => Some(preview),
+                            _ => None,
+                        },
+                        |dialog, preview| {
+                            dialog.child(
+                                button_bar()
+                                    .gap(px(16.))
+                                    .child(disk_stat(palette, "Фильмы", preview.films.to_string()))
+                                    .child(disk_stat(
+                                        palette,
+                                        "Серии",
+                                        preview.episodes.to_string(),
+                                    ))
+                                    .child(disk_stat(
+                                        palette,
+                                        "Размер, байт",
+                                        preview.bytes.to_string(),
+                                    )),
+                            )
+                        },
+                    )
+                    .when(!can_confirm, |dialog| {
+                        dialog.child(body(palette, "Очистка скачанного сейчас недоступна."))
+                    })
                     .child(buttons),
             )
     }

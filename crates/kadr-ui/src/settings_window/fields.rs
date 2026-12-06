@@ -201,6 +201,8 @@ pub(super) enum Setting {
     Providers,
     Disk,
     ClearCache,
+    DownloadsFolder,
+    ClearDownloads,
     ClearHistory,
     Config,
     Application,
@@ -230,6 +232,8 @@ impl Setting {
             Self::Providers => "Поставщики данных",
             Self::Disk => "Место на диске",
             Self::ClearCache => "Очистка кэша",
+            Self::DownloadsFolder => "Папка скачанного",
+            Self::ClearDownloads => "Скачанные видео",
             Self::ClearHistory => "Очистка истории",
             Self::Config => "Файл настроек",
             Self::Application => "Kadr",
@@ -261,6 +265,8 @@ impl Setting {
             Self::Providers => "trakt popcorn источники атрибуция",
             Self::Disk => "занято свободно объём",
             Self::ClearCache => "очистить удалить кеш",
+            Self::DownloadsFolder => "каталог путь директория загрузок",
+            Self::ClearDownloads => "очистить скачанное удалить загрузки",
             Self::ClearHistory => "очистить удалить просмотры",
             Self::Config => "settings.toml конфигурация открыть копировать путь восстановить",
             Self::Application => "версия github лицензия",
@@ -271,7 +277,10 @@ impl Setting {
 }
 
 pub(super) fn settings(section: SettingsSection) -> &'static [Setting] {
-    use Setting::{Application, ClearCache, ClearHistory, Config, Disk, Field, Notices, Providers};
+    use Setting::{
+        Application, ClearCache, ClearDownloads, ClearHistory, Config, Disk, DownloadsFolder,
+        Field, Notices, Providers,
+    };
     use SettingsField::*;
 
     match section {
@@ -301,6 +310,8 @@ pub(super) fn settings(section: SettingsSection) -> &'static [Setting] {
             Disk,
             Field(CacheFolder),
             ClearCache,
+            DownloadsFolder,
+            ClearDownloads,
             ClearHistory,
             Setting::Reset(SettingsSection::Cache),
         ],
@@ -356,6 +367,18 @@ mod tests {
         assert_eq!(
             matching(SettingsSection::About, "приложение темная"),
             [theme]
+        );
+    }
+
+    #[test]
+    fn downloads_controls_are_searchable_in_cache_and_data() {
+        assert_eq!(
+            matching(SettingsSection::Cache, "папка загрузок"),
+            [Setting::DownloadsFolder]
+        );
+        assert_eq!(
+            matching(SettingsSection::Cache, "очистить скачанное"),
+            [Setting::ClearDownloads]
         );
     }
 

@@ -1,6 +1,7 @@
 //! A standalone settings view. Subscribe to its intents before presenting it.
 //! The controller provides snapshots, reports apply results and handles actions.
 
+mod downloads;
 mod fields;
 mod layout;
 mod model;
@@ -15,6 +16,7 @@ use gpui::{
 };
 
 use crate::{Palette, RateLimit, input::TextInput};
+use downloads::DownloadClearPreviewState;
 use fields::{Draft, EditField, Setting};
 
 pub const SETTINGS_WINDOW_TITLE: &str = "Настройки — kadr";
@@ -34,7 +36,14 @@ enum Command {
 enum Confirmation {
     Action(SettingsAction),
     Torrents(bool),
-    CacheFolder { effective: String, selected: String },
+    CacheFolder {
+        effective: String,
+        selected: String,
+    },
+    ClearDownloads {
+        request: SettingsDownloadClearRequest,
+        preview: SettingsDownloadClearPreview,
+    },
 }
 
 struct Editor {
@@ -70,6 +79,8 @@ pub struct SettingsWindow {
     field_status: HashMap<SettingsField, SettingsStatus>,
     next_session: HashSet<SettingsField>,
     action_status: HashMap<SettingsAction, SettingsStatus>,
+    download_clear_preview: DownloadClearPreviewState,
+    next_download_clear_request: u64,
     custom: HashSet<EditField>,
     confirmation: Option<Confirmation>,
     return_focus: Option<FocusHandle>,
@@ -92,6 +103,8 @@ impl SettingsWindow {
             field_status: HashMap::new(),
             next_session: HashSet::new(),
             action_status: HashMap::new(),
+            download_clear_preview: DownloadClearPreviewState::default(),
+            next_download_clear_request: 0,
             custom: HashSet::new(),
             confirmation: None,
             return_focus: None,
@@ -321,13 +334,33 @@ impl SettingsWindow {
                         field.section() == section && *status == SettingsStatus::Applying
                     })
                     && (section != SettingsSection::Cache
-                        || self.action_status.get(&SettingsAction::ChooseCacheFolder)
-                            != Some(&SettingsStatus::Applying))
+                        || [
+                            SettingsAction::ChooseCacheFolder,
+                            SettingsAction::ChooseDownloadsFolder,
+                        ]
+                        .into_iter()
+                        .all(|action| {
+                            self.action_status.get(&action) != Some(&SettingsStatus::Applying)
+                        }))
             }
             SettingsAction::RecoverConfig => self.model.config_error.is_some(),
             SettingsAction::ClearHistory => !self.model.playback_active,
             SettingsAction::ChooseCacheFolder => self.field_available(SettingsField::CacheFolder),
             SettingsAction::OpenCacheFolder => self.model.cache_folder.is_some(),
+            SettingsAction::ChooseDownloadsFolder => {
+                self.model.config_error.is_none()
+                    && self
+                        .action_status
+                        .get(&SettingsAction::Reset(SettingsSection::Cache))
+                        != Some(&SettingsStatus::Applying)
+            }
+            SettingsAction::ClearDownloads => {
+                self.model.downloads_clear_available
+                    && !matches!(
+                        self.download_clear_preview,
+                        DownloadClearPreviewState::Pending(_)
+                    )
+            }
             SettingsAction::OpenConfig | SettingsAction::CopyConfigPath => {
                 self.model.config_path.is_some()
             }
@@ -461,6 +494,12 @@ impl SettingsWindow {
     fn dispatch(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         match command {
             Command::Change(change) => self.change(change, window, cx),
+            Command::Action(SettingsAction::ClearDownloads) => {
+                if let Some(intent) = self.request_download_clear_preview() {
+                    cx.emit(intent);
+                    cx.notify();
+                }
+            }
             Command::Action(action) if self.action_available(action) => match action {
                 SettingsAction::ClearCache
                 | SettingsAction::ClearHistory
@@ -479,16 +518,17 @@ impl SettingsWindow {
             Command::Custom(_) => {}
             Command::Save(edit) => self.save(edit, cx),
             Command::Section(section) => self.select_section(section, cx),
-            Command::Cancel => {
-                if matches!(
-                    self.close_confirmation(window, cx),
-                    Some(Confirmation::CacheFolder { .. })
-                ) {
+            Command::Cancel => match self.close_confirmation(window, cx) {
+                Some(Confirmation::CacheFolder { .. }) => {
                     cx.emit(SettingsIntent::CacheFolderChoice(
                         SettingsCacheFolderChoice::Cancel,
                     ));
                 }
-            }
+                Some(Confirmation::ClearDownloads { request, .. }) => {
+                    cx.emit(self.finish_download_clear_confirmation(request, false));
+                }
+                _ => {}
+            },
             Command::Confirm => match self.close_confirmation(window, cx) {
                 Some(Confirmation::Action(action)) if self.action_available(action) => {
                     self.emit_action(action, cx);
@@ -502,6 +542,9 @@ impl SettingsWindow {
                     cx.emit(SettingsIntent::CacheFolderChoice(
                         SettingsCacheFolderChoice::Keep,
                     ));
+                }
+                Some(Confirmation::ClearDownloads { request, .. }) => {
+                    cx.emit(self.finish_download_clear_confirmation(request, true));
                 }
                 _ => {}
             },
@@ -533,16 +576,19 @@ impl SettingsWindow {
             "escape" => cx.emit(SettingsIntent::Close),
             "tab" if self.confirmation.is_some() => {
                 let controls = self.controls();
-                let buttons: &[_] =
-                    if matches!(self.confirmation, Some(Confirmation::CacheFolder { .. })) {
-                        &[
-                            &controls.confirm,
-                            &controls.clear_old_cache,
-                            &controls.cancel,
-                        ]
-                    } else {
-                        &[&controls.cancel, &controls.confirm]
-                    };
+                let buttons: &[_] = match self.confirmation {
+                    Some(Confirmation::CacheFolder { .. }) => &[
+                        &controls.confirm,
+                        &controls.clear_old_cache,
+                        &controls.cancel,
+                    ],
+                    Some(Confirmation::ClearDownloads { .. })
+                        if !self.action_available(SettingsAction::ClearDownloads) =>
+                    {
+                        &[&controls.cancel]
+                    }
+                    _ => &[&controls.cancel, &controls.confirm],
+                };
                 let index = buttons
                     .iter()
                     .position(|button| button.is_focused(window))
