@@ -734,13 +734,15 @@ fn source_picker_film_confirms_exact_http_without_opening_playback() {
     assert!(review.replacements.is_empty());
     assert!(storage.download_jobs().unwrap().is_empty());
     assert_eq!(playback.heads.load(Ordering::Relaxed), 0);
+    assert_eq!(playback.ranges.load(Ordering::Relaxed), 0);
     assert_eq!(picker_confirm(&mut app, 1, review.confirmation).len(), 1);
     let ready = item(&mut app, &movie, |item| item.state == DownloadState::Ready);
     assert_eq!(ready.total_bytes, Some(2 * MIB as u64));
     let copied = copy(&storage, &movie, None);
     assert_eq!(fs::read(copied.path).unwrap(), vec![2; 2 * MIB]);
-    assert!(playback.heads.load(Ordering::Relaxed) > 0);
+    assert!(playback.ranges.load(Ordering::Relaxed) > 0);
     assert_eq!(download.heads.load(Ordering::Relaxed), 0);
+    assert_eq!(download.ranges.load(Ordering::Relaxed), 0);
     app.finish();
 }
 
@@ -973,7 +975,7 @@ fn source_picker_requires_fresh_confirmation_if_a_copy_appears_during_review() {
     let root = tempfile::tempdir().unwrap();
     let paths = paths(root.path());
     let original = HttpOrigin::new(vec![2; 8192], HttpBehavior::Stable);
-    let replacement = HttpOrigin::new(vec![8; 8192], HttpBehavior::StallHead);
+    let replacement = HttpOrigin::new(vec![8; 8192], HttpBehavior::FailFirstRange);
     let movie = media(214, MediaKind::Movie);
     let mut app = picker_app(&paths, false);
     open_picker_card(&mut app, &movie, &[]);
@@ -1018,6 +1020,9 @@ fn source_picker_requires_fresh_confirmation_if_a_copy_appears_during_review() {
     assert_eq!(revised.replacements, vec![None]);
     assert!(storage.download_jobs().unwrap().is_empty());
     assert_eq!(picker_confirm(&mut app, 1, revised.confirmation).len(), 1);
+    item(&mut app, &movie, |item| {
+        matches!(item.state, DownloadState::Failed(_))
+    });
     assert_eq!(copy(&storage, &movie, None).id, original_copy.id);
     assert_eq!(fs::read(original_copy.path).unwrap(), vec![2; 8192]);
     app.finish();
