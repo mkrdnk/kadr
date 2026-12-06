@@ -48,6 +48,13 @@ impl KadrView {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let height = (height - clearance).max(0.);
+        if let Some(dialog) = &self.download_dialog {
+            return Some(self.modal_layer(
+                clearance,
+                self.download_source_dialog(dialog, width, height, cx),
+                cx,
+            ));
+        }
         if let Some(removal) = &self.download_removal {
             return Some(self.modal_layer(
                 clearance,

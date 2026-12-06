@@ -10,6 +10,7 @@ mod catalog_page;
 mod cinema;
 mod detail;
 mod dialogs;
+mod download_source_dialog;
 mod downloads;
 mod icons;
 mod input;
@@ -94,6 +95,8 @@ pub struct KadrView {
     navigation_revision: u64,
     collapsed_download_seasons: std::collections::HashSet<(String, u16)>,
     download_removal: Option<downloads::DownloadRemoval>,
+    download_dialog: Option<download_source_dialog::DownloadDialog>,
+    download_request_sequence: u64,
     session_details: bool,
 }
 
@@ -129,6 +132,7 @@ enum Command {
     ToggleDownloadSeason((String, u16)),
     AskRemoveDownload(DownloadTarget),
     ConfirmRemoveDownload,
+    DownloadDialog(download_source_dialog::DownloadDialogCommand),
     ToggleSessionDetails,
 }
 
@@ -200,8 +204,7 @@ impl KadrView {
 
     /// Only a visible movie card can authorize speculative source warming.
     pub fn movie_card_open(&self) -> bool {
-        self.detail_open
-            && self.modal_from.is_none()
+        self.detail_visible()
             && self
                 .model
                 .media
@@ -210,7 +213,13 @@ impl KadrView {
     }
 
     pub fn detail_visible(&self) -> bool {
-        self.detail_open && self.modal_from.is_none()
+        self.detail_open && !self.modal_active()
+    }
+
+    fn modal_active(&self) -> bool {
+        self.modal_from.is_some()
+            || self.download_removal.is_some()
+            || self.download_dialog.is_some()
     }
 
     pub fn set_sidebar_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
@@ -445,6 +454,7 @@ impl KadrView {
     }
 
     pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.dismiss_download_dialog(cx);
         self.download_removal = None;
         if section == Section::Search {
             self.run_command(&Command::OpenSearch, cx);
@@ -530,6 +540,7 @@ impl KadrView {
     }
 
     fn show_overlay(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.dismiss_download_dialog(cx);
         self.download_removal = None;
         if self.opens_overlay(section) {
             self.modal_from = Some(self.page());
@@ -608,6 +619,7 @@ impl KadrView {
         let changed = self.model.media.as_ref().map(|media| &media.id)
             != media.as_ref().map(|media| &media.id);
         if changed {
+            self.dismiss_download_dialog(cx);
             self.detail_open = media.is_some() && self.page() == self.detail_from;
             self.model.selected_episode = None;
             self.detail = detail::DetailState::default();
@@ -946,6 +958,9 @@ impl KadrView {
                 cx.emit(UiEvent::SetSidebarCollapsed(!self.sidebar_collapsed))
             }
             Command::CloseOverlay => {
+                if self.dismiss_download_dialog(cx) {
+                    return;
+                }
                 if self.download_removal.take().is_some() {
                     cx.notify();
                 } else {
@@ -992,13 +1007,17 @@ impl KadrView {
                 cx.notify();
             }
             Command::SourceDialog(command) => self.run_source_dialog_command(command, cx),
-            Command::WatchDetail | Command::WatchDetailFromStart => self.run_command(
-                &Command::Emit(UiEvent::WatchDetail {
-                    resume: matches!(command, Command::WatchDetail),
-                    preferences: self.playback_options(),
-                }),
-                cx,
-            ),
+            Command::DownloadDialog(command) => self.run_download_dialog_command(command, cx),
+            Command::WatchDetail | Command::WatchDetailFromStart => {
+                if let Some(media) = &self.model.media {
+                    let event =
+                        self.detail_watch_event(media, matches!(command, Command::WatchDetail));
+                    if matches!(event, UiEvent::Download(_)) && self.accepts(&event) {
+                        self.cancel_detail_sources(cx);
+                    }
+                    self.run_command(&Command::Emit(event), cx);
+                }
+            }
             Command::TogglePlaybackOptions => {
                 self.detail.options_open = !self.detail.options_open;
                 cx.notify();
@@ -1069,6 +1088,7 @@ impl KadrView {
                     | UiEvent::OpenLibrary(_)
                     | UiEvent::ResumeLibrary(_)
                     | UiEvent::OpenNextEpisode(_) => {
+                        self.dismiss_download_dialog(cx);
                         let media = match event {
                             UiEvent::OpenMedia(id) => self
                                 .model
@@ -1154,6 +1174,7 @@ impl KadrView {
                 cx.notify();
             }
             Command::BackToResults => {
+                self.dismiss_download_dialog(cx);
                 self.cancel_detail_sources(cx);
                 self.record_navigation();
                 self.detail_open = false;
@@ -1413,7 +1434,7 @@ impl Render for KadrView {
             self.focus = Some(focus);
         }
         self.sync_source_dialog();
-        let modal_active = self.modal_from.is_some() || self.download_removal.is_some();
+        let modal_active = self.modal_active();
         self.modal_focus.update(modal_active, window, cx);
         if self.search_focus && self.model.section == Section::Search {
             if let Some(inputs) = &self.inputs {
@@ -1515,13 +1536,13 @@ impl Render for KadrView {
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
-                let modal_active = this.modal_from.is_some() || this.download_removal.is_some();
+                let modal_active = this.modal_active();
                 if key == "tab" && modal_active {
                     this.modal_focus
                         .cycle(event.keystroke.modifiers.shift, window, cx);
                 } else if key == "escape" && modal_active {
                     this.run_command(&Command::CloseOverlay, cx);
-                } else if this.download_removal.is_some() {
+                } else if this.download_removal.is_some() || this.download_dialog.is_some() {
                     return;
                 } else if !this.model.preparing
                     && key == "o"
@@ -1664,7 +1685,7 @@ fn scroll_list_item(
         .track_focus(&focus)
         .tab_stop(false)
         .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key != "tab" || view.modal_from.is_some() {
+            if event.keystroke.key != "tab" || view.modal_active() {
                 return;
             }
             let backwards = event.keystroke.modifiers.shift;

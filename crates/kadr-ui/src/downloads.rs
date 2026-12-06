@@ -30,6 +30,7 @@ impl DownloadId {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DownloadsView {
     pub titles: Vec<DownloadTitle>,
+    /// Verified managed bytes on available volumes.
     pub used_bytes: u64,
     /// Available bytes for the selected destination, if known.
     pub free_bytes: Option<u64>,
@@ -75,6 +76,8 @@ pub enum DownloadAction {
     Cancel(DownloadId),
     /// Play the validated local copy using the existing resume behavior.
     Play(DownloadId),
+    /// Play the validated local copy from the beginning.
+    PlayFromStart(DownloadId),
     /// Remove completed copies, including missing records. Pending jobs use Cancel.
     Remove(DownloadTarget),
 }
@@ -202,14 +205,17 @@ impl DownloadsView {
             | DownloadAction::Resume(id)
             | DownloadAction::Retry(id)
             | DownloadAction::Cancel(id)
-            | DownloadAction::Play(id) => *id,
+            | DownloadAction::Play(id)
+            | DownloadAction::PlayFromStart(id) => *id,
         };
         self.titles
             .iter()
             .flat_map(|title| &title.items)
             .find(|item| item.id == id)
             .is_some_and(|item| match action {
-                DownloadAction::Play(_) => can_play && item.state == DownloadState::Ready,
+                DownloadAction::Play(_) | DownloadAction::PlayFromStart(_) => {
+                    can_play && item.state == DownloadState::Ready
+                }
                 DownloadAction::Cancel(_) => !item.state.is_copy(),
                 _ => item.queue_action().is_some_and(|(_, next)| &next == action),
             })
@@ -255,6 +261,18 @@ impl KadrView {
         self.model.downloads.as_ref()?.title(media_id)
     }
 
+    pub(super) fn ready_download(
+        &self,
+        media_id: &str,
+        episode: Option<(u16, u16)>,
+    ) -> Option<DownloadId> {
+        self.download_title(media_id)?
+            .items
+            .iter()
+            .find(|item| item.episode == episode && item.state == DownloadState::Ready)
+            .map(|item| item.id)
+    }
+
     pub(super) fn downloads_page(&self, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let mut content = column();
@@ -275,7 +293,10 @@ impl KadrView {
                     .gap_y(px(4.))
                     .child(body(
                         palette,
-                        format!("Занято загрузками · {}", bytes(downloads.used_bytes)),
+                        format!(
+                            "Проверенные данные загрузок · {}",
+                            bytes(downloads.used_bytes)
+                        ),
                     ))
                     .child(body(palette, format!("Свободно на диске · {free}"))),
             );
