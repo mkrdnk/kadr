@@ -23,7 +23,7 @@ pub use browse::BrowseCatalog;
 pub use catalog::{CatalogPage, CatalogQuery, CatalogSort, Genre, YearRange};
 pub use trakt::is_public_catalog_image;
 
-use kadr_core::catalog::{Episode, Media, MediaKind};
+use kadr_core::catalog::{Episode, ExternalRating, Media, MediaKind};
 use reqwest::header::HeaderValue;
 use serde_json::Value;
 use std::{fmt, time::Duration};
@@ -174,12 +174,25 @@ impl Client {
         query: &str,
         cancel: &CancellationToken,
     ) -> Result<Vec<Media>, Error> {
+        self.refresh_search(query, Vec::new(), cancel).await
+    }
+
+    pub async fn refresh_search(
+        &self,
+        query: &str,
+        previous: Vec<Media>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Media>, Error> {
         self.ready(cancel)?;
         let query = query.trim();
         if query.is_empty() || query.chars().count() > 200 || query.chars().any(char::is_control) {
             return Err(Error::InvalidQuery);
         }
-        let (movies, shows) = self.lists("search", Some(query), cancel).await?;
+        let (movies, shows) = previous
+            .into_iter()
+            .partition(|media| media.kind == MediaKind::Movie);
+        let previous = BrowseCatalog { movies, shows };
+        let (movies, shows) = self.lists("search", Some(query), previous, cancel).await?;
         let mut media: Vec<_> = movies.into_iter().chain(shows).collect();
         let exact = trakt::matching_title(query);
         media.sort_by_key(|media| trakt::matching_title(&media.title) != exact);
@@ -191,6 +204,15 @@ impl Client {
     /// one bounded seasons-with-episodes request. Oversized or inconsistent collections
     /// fail rather than silently returning an incomplete successful episode list.
     pub async fn details(&self, id: &str, cancel: &CancellationToken) -> Result<Media, Error> {
+        self.refresh_details(id, Vec::new(), cancel).await
+    }
+
+    pub async fn refresh_details(
+        &self,
+        id: &str,
+        previous_ratings: Vec<ExternalRating>,
+        cancel: &CancellationToken,
+    ) -> Result<Media, Error> {
         self.ready(cancel)?;
         let (kind, number) = trakt::provider_id(id)?;
         let data = self
@@ -213,9 +235,10 @@ impl Client {
         let mut ratings_url =
             trakt::endpoint(&[trakt::kind_path(kind), &number.to_string(), "ratings"])?;
         ratings_url.set_query(Some("extended=all"));
-        if let Ok(ratings) = self.json(ratings_url, cancel).await {
-            media.external_ratings = trakt::external_ratings(&ratings, kind);
-        }
+        media.external_ratings = match self.json(ratings_url, cancel).await {
+            Ok(ratings) => trakt::external_ratings(&ratings, kind),
+            Err(_) => previous_ratings,
+        };
         self.ready(cancel)?;
         Ok(media)
     }

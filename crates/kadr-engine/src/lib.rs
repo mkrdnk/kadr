@@ -48,7 +48,7 @@ pub mod catalog {
     /// Returns a location only; the desktop image client owns access and eviction.
     pub fn artwork_cache_directory() -> std::io::Result<std::path::PathBuf> {
         super::AppPaths::discover()
-            .map(|paths| paths.cache_dir().join("catalog-images-v1"))
+            .map(|paths| paths.app_cache_dir().join("catalog-images-v1"))
             .map_err(|_| std::io::Error::other("Не удалось определить каталог кэша обложек."))
     }
 }
@@ -162,6 +162,10 @@ pub enum Event {
     CatalogPage {
         request: u64,
         result: Result<catalog::CatalogPage, String>,
+    },
+    CachedCatalogPage {
+        request: u64,
+        page: catalog::CatalogPage,
     },
     CatalogGenres {
         kind: catalog::MediaKind,

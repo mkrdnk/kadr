@@ -248,6 +248,28 @@ mod platform {
     }
 
     impl Cache {
+        pub(crate) fn migrate_legacy(path: &Path) {
+            let Some(parent) = path.parent() else { return };
+            let Some(legacy) = parent
+                .parent()
+                .zip(path.file_name())
+                .map(|(root, name)| root.join(name))
+            else {
+                return;
+            };
+            if !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+                || !fs::symlink_metadata(&legacy).is_ok_and(|metadata| metadata.is_dir())
+                || directory_path(parent, true).is_err()
+            {
+                return;
+            }
+            if let Ok(cache) = Self::open(&legacy)
+                && cache.dir.try_lock().is_ok()
+            {
+                let _ = fs::rename(&legacy, path);
+            }
+        }
+
         pub(crate) fn open(path: &Path) -> io::Result<Self> {
             directory_path(path, true)?;
             let dir = OpenOptions::new()
@@ -508,6 +530,18 @@ mod tests {
 
     fn image() -> Image {
         Image::new("image/webp", b"RIFF\x04\0\0\0WEBP".to_vec()).unwrap()
+    }
+
+    #[test]
+    fn existing_artwork_is_reused_after_moving_into_app_cache() {
+        let temp = TestDirectory::new();
+        let legacy = temp.0.join("catalog-images-v1");
+        Cache::open(&legacy).unwrap().put(URL, &image()).unwrap();
+        let directory = temp.0.join("app-cache/catalog-images-v1");
+        Cache::migrate_legacy(&directory);
+        let migrated = Cache::open(&directory).unwrap();
+        assert_eq!(migrated.get(URL).unwrap().unwrap().bytes, image().bytes);
+        assert!(!legacy.exists());
     }
 
     fn cache(temp: &TestDirectory) -> Cache {

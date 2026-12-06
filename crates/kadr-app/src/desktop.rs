@@ -1043,6 +1043,16 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             }
             AsyncState::Error(message) => view.set_browse_state(SectionState::Error(message), cx),
         },
+        Event::CachedCatalogPage { request, page } => {
+            if let Some(pending) = state
+                .catalog_requests
+                .iter()
+                .flatten()
+                .find(|pending| pending.id == request)
+            {
+                view.preview_catalog_page(pending, models::catalog_page(page), cx);
+            }
+        }
         Event::CatalogPage { request, result } => {
             if let Some(slot) = state
                 .catalog_requests
@@ -1050,14 +1060,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 .find(|slot| slot.as_ref().is_some_and(|pending| pending.id == request))
                 && let Some(pending) = slot.take()
             {
-                view.set_catalog_page(
-                    &pending,
-                    result.map(|page| kadr_ui::CatalogPage {
-                        items: page.items.into_iter().map(models::media_card).collect(),
-                        next_page: page.next_page,
-                    }),
-                    cx,
-                );
+                view.set_catalog_page(&pending, result.map(models::catalog_page), cx);
             }
         }
         Event::CatalogGenres { kind, result } => {

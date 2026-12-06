@@ -10,25 +10,26 @@
 
 use super::*;
 use reqwest::header::HeaderMap;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 const MAX_PAGE: u32 = 1_000;
 const MAX_LIMIT: u16 = 100;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub enum CatalogSort {
     #[default]
     Popular,
     Trending,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct YearRange {
     pub start: u16,
     pub end: u16,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CatalogQuery {
     pub kind: MediaKind,
     pub sort: CatalogSort,
@@ -55,7 +56,7 @@ impl Default for CatalogQuery {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct CatalogPage {
     pub items: Vec<Media>,
     pub page: u32,
@@ -66,7 +67,7 @@ pub struct CatalogPage {
     pub next_page: Option<u32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Genre {
     pub name: String,
     pub slug: String,
