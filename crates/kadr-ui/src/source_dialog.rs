@@ -123,6 +123,7 @@ impl KadrView {
     }
 
     pub(super) fn sources_dialog(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         if self.source_dialog.importing {
             return self.import_dialog(width, height, cx);
         }
@@ -141,7 +142,7 @@ impl KadrView {
             .gap(px(14.))
             .when_some(self.source_search_notice(), |content, (notice, section)| {
                 content
-                    .child(body(notice))
+                    .child(body(palette, notice))
                     .when_some(section, |content, section| {
                         content.child(self.button(
                             "source-discovery-settings",
@@ -178,6 +179,7 @@ impl KadrView {
                                         .pb_2()
                                         .child(section_heading("Возможные совпадения"))
                                         .child(body(
+                                            palette,
                                             "Проверьте название, год и выпуск перед просмотром.",
                                         )),
                                 )
@@ -187,6 +189,7 @@ impl KadrView {
             )
             .when(has_rows && self.visible_sources().is_empty(), |content| {
                 content.child(body(
+                    palette,
                     "Нет источников с выбранным качеством. Выберите «Все».",
                 ))
             })
@@ -194,18 +197,21 @@ impl KadrView {
                 content.child(self.torrent_files(cx))
             })
             .when(self.model.source.is_some(), |content| {
-                content.child(body(if self.player_retry_available() {
-                    "Источник готов к повторному запуску."
-                } else if self.model.can_play() {
-                    "Источник готов. Нажмите «Смотреть»."
-                } else if !self.model.files.is_empty() {
-                    "Выберите видеофайл для просмотра."
-                } else {
-                    "Источник проверяется. Дождитесь готовности или выберите другой."
-                }))
+                content.child(body(
+                    palette,
+                    if self.player_retry_available() {
+                        "Источник готов к повторному запуску."
+                    } else if self.model.can_play() {
+                        "Источник готов. Нажмите «Смотреть»."
+                    } else if !self.model.files.is_empty() {
+                        "Выберите видеофайл для просмотра."
+                    } else {
+                        "Источник проверяется. Дождитесь готовности или выберите другой."
+                    },
+                ))
             })
             .when(self.browser_playback_started(), |content| {
-                content.child(browser_warning())
+                content.child(browser_warning(palette))
             });
         let footer = self
             .source_footer()
@@ -246,7 +252,15 @@ impl KadrView {
                     cx,
                 ))
             });
-        modal::surface(width, height, 840., 640., header, content, footer)
+        modal::surface(
+            palette,
+            width,
+            height,
+            (840., 640.),
+            header,
+            content,
+            footer,
+        )
     }
 
     fn source_target_label(&self) -> Option<String> {
@@ -289,6 +303,7 @@ impl KadrView {
         subtitle: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Div {
+        let palette = self.palette;
         div()
             .flex()
             .items_center()
@@ -299,7 +314,7 @@ impl KadrView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(eyebrow(label))
+                    .child(eyebrow(palette, label))
                     .child(
                         div()
                             .truncate()
@@ -312,7 +327,7 @@ impl KadrView {
                             div()
                                 .truncate()
                                 .text_size(px(12.))
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(palette.muted))
                                 .child(public_label(subtitle)),
                         )
                     }),
@@ -331,6 +346,7 @@ impl KadrView {
     }
 
     fn source_footer(&self) -> Div {
+        let palette = self.palette;
         div()
             .flex()
             .flex_wrap()
@@ -338,7 +354,7 @@ impl KadrView {
             .gap(px(8.))
             .px(px(20.))
             .py(px(14.))
-            .bg(rgb(PANEL))
+            .bg(rgb(palette.panel))
     }
 
     fn compact_discovery_heading(&self) -> &'static str {
@@ -377,6 +393,7 @@ impl KadrView {
     }
 
     fn compact_discovery_status(&self, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let discovery = self.model.source_discovery.as_ref();
         let heading = self.compact_discovery_heading();
         div()
@@ -409,30 +426,33 @@ impl KadrView {
                         discovery
                             .notices
                             .iter()
-                            .map(|message| body(message.clone())),
+                            .map(|message| body(palette, message.clone())),
                     )
                     .children(
                         discovery
                             .failures
                             .iter()
-                            .map(|message| body(message.clone())),
+                            .map(|message| body(palette, message.clone())),
                     )
             })
     }
 
     fn source_feedback(&self) -> Option<(&str, u32)> {
+        let palette = self.palette;
         let status = &self.model.status;
         match &self.model.states[Section::Sources.index()] {
-            SectionState::Error(message) => Some((message, ERROR)),
-            SectionState::Unavailable(message) => Some((message, WARNING)),
+            SectionState::Error(message) => Some((message, palette.error)),
+            SectionState::Unavailable(message) => Some((message, palette.warning)),
             _ => self
                 .playback_error
                 .as_deref()
-                .map(|message| (message, ERROR))
+                .map(|message| (message, palette.error))
                 .or(match status.level {
-                    StatusLevel::Error => Some((&status.message, ERROR)),
-                    StatusLevel::Warning => Some((&status.message, WARNING)),
-                    StatusLevel::Info if self.model.preparing => Some((&status.message, MUTED)),
+                    StatusLevel::Error => Some((&status.message, palette.error)),
+                    StatusLevel::Warning => Some((&status.message, palette.warning)),
+                    StatusLevel::Info if self.model.preparing => {
+                        Some((&status.message, palette.muted))
+                    }
                     StatusLevel::Info => None,
                 }),
         }
@@ -497,12 +517,13 @@ impl KadrView {
     }
 
     fn compact_source_row(&self, row: &SourceRow, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let selected = self.source_dialog.selected == Some(row.index);
         let expanded = self.source_dialog.expanded == Some(row.index);
         let enabled = self.model.accepts(&UiEvent::WatchSource(row.index));
         div()
             .rounded(px(5.))
-            .when(selected, |row| row.bg(rgb(SELECTED)))
+            .when(selected, |row| row.bg(rgb(palette.selected)))
             .child(
                 div()
                     .flex()
@@ -523,19 +544,19 @@ impl KadrView {
                         .gap(px(10.))
                         .p(px(11.))
                         .when(enabled, |row| {
-                            row.hover(|style| style.bg(rgb(if selected { SELECTED_HOVER } else { HOVER })))
+                            row.hover(move |style| style.bg(rgb(if selected { palette.selected_hover } else { palette.hover })))
                         })
-                        .child(icon(if selected { "check" } else { "play" }, 15., if selected { ACCENT } else { MUTED }))
-                        .child(metric(row.quality.as_deref().unwrap_or("Качество —"), TEXT))
-                        .when_some(row.video_codec.as_deref(), |line, codec| line.child(metric(codec, MUTED)))
-                        .child(metric(row.language.as_deref().unwrap_or("Язык —"), MUTED))
-                        .child(metric(&row.size.map(format_size).unwrap_or_else(|| "Размер —".into()), MUTED))
+                        .child(icon(if selected { "check" } else { "play" }, 15., if selected { palette.accent } else { palette.muted }))
+                        .child(metric(row.quality.as_deref().unwrap_or("Качество —"), palette.text))
+                        .when_some(row.video_codec.as_deref(), |line, codec| line.child(metric(codec, palette.muted)))
+                        .child(metric(row.language.as_deref().unwrap_or("Язык —"), palette.muted))
+                        .child(metric(&row.size.map(format_size).unwrap_or_else(|| "Размер —".into()), palette.muted))
                         .child(metric(
                             &row.seeds.map_or_else(|| "Сиды —".into(), |n| format!("Сиды {n}")),
-                            if row.seeds.is_some_and(|n| n > 0) { ACCENT } else { MUTED },
+                            if row.seeds.is_some_and(|n| n > 0) { palette.accent } else { palette.muted },
                         ))
-                        .child(metric(&row.origin, MUTED))
-                        .when(row.recommended, |row| row.child(metric("Рекомендуемый", ACCENT))),
+                        .child(metric(&row.origin, palette.muted))
+                        .when(row.recommended, |row| row.child(metric("Рекомендуемый", palette.accent))),
                     )
                     .child(
                         self.choice(
@@ -555,20 +576,21 @@ impl KadrView {
                         .flex_col()
                         .gap(px(5.))
                         .child(div().text_size(px(12.)).child(public_label(&row.title)))
-                        .child(body(format!(
+                        .child(body(palette, format!(
                             "{} · Аудио: {} · Пиры: {}",
                             row.kind.label(), public_label(row.audio_codec.as_deref().unwrap_or("—")),
                             row.peers.map_or_else(|| "—".into(), |n| n.to_string())
                         )))
-                        .when_some(row.license.as_ref(), |details, credit| details.child(body(credit.clone())))
+                        .when_some(row.license.as_ref(), |details, credit| details.child(body(palette, credit.clone())))
                         .when(row.rutracker || row.possible_match, |details| {
-                            details.child(body("Метаданные не проверены. Совпадение и права на просмотр подтвердите самостоятельно."))
+                            details.child(body(palette, "Метаданные не проверены. Совпадение и права на просмотр подтвердите самостоятельно."))
                         }),
                 )
             })
     }
 
     fn import_dialog(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let target = self.source_target_label();
         let content = div()
             .id("manual-import-body")
@@ -577,11 +599,11 @@ impl KadrView {
             .flex()
             .flex_col()
             .gap(px(14.))
-            .child(body("Добавьте HTTP(S) / magnet-ссылку из буфера обмена или выберите .torrent на компьютере. Ссылка не отображается в интерфейсе."))
+            .child(body(palette, "Добавьте HTTP(S) / magnet-ссылку из буфера обмена или выберите .torrent на компьютере. Ссылка не отображается в интерфейсе."))
             .when_some(target.as_deref(), |content, target| {
                 content
-                    .child(eyebrow("ПРИВЯЗКА"))
-                    .child(body(public_label(target)))
+                    .child(eyebrow(palette, "ПРИВЯЗКА"))
+                    .child(body(palette, public_label(target)))
                     .child(self.choice(
                         "import-attachment",
                         if self.source_dialog.attach { "● К этой карточке" } else { "○ Без привязки к карточке" },
@@ -592,7 +614,7 @@ impl KadrView {
                     ))
             })
             .when(target.is_none(), |content| {
-                content.child(body("Источник будет добавлен без привязки к карточке."))
+                content.child(body(palette, "Источник будет добавлен без привязки к карточке."))
             })
             .child(
                 div().flex().flex_wrap().gap(px(8.))
@@ -608,7 +630,7 @@ impl KadrView {
                     )),
             )
             .when(self.source_loading(), |content| {
-                content.child(body("Проверяем источник… Можно отменить операцию."))
+                content.child(body(palette, "Проверяем источник… Можно отменить операцию."))
             })
             .when_some(self.source_feedback(), |content, (message, color)| {
                 content.child(metric(message, color))
@@ -618,7 +640,7 @@ impl KadrView {
             })
             .when(self.model.source.is_some(), |content| {
                 // SourcePreview.title may be derived from a private locator.
-                content.child(body("Источник добавлен."))
+                content.child(body(palette, "Источник добавлен."))
                     .when(!self.model.files.is_empty(), |content| {
                         content.child(self.torrent_files(cx))
                     })
@@ -630,7 +652,7 @@ impl KadrView {
                     ))
             })
             .when(self.browser_playback_started(), |content| {
-                content.child(browser_warning())
+                content.child(browser_warning(palette))
             });
         let footer = self
             .source_footer()
@@ -666,10 +688,10 @@ impl KadrView {
                 cx,
             ));
         modal::surface(
+            palette,
             width,
             height,
-            640.,
-            520.,
+            (640., 520.),
             self.source_header("СВОЙ ИСТОЧНИК", "Добавить источник", None, cx),
             content,
             footer,
@@ -988,7 +1010,7 @@ mod tests {
                 view.set_playback_active(false, cx);
                 view.show_source_overlay(cx);
                 view.sync_source_dialog();
-                assert_eq!(view.source_feedback(), Some((timeout, ERROR)));
+                assert_eq!(view.source_feedback(), Some((timeout, view.palette.error)));
                 assert_eq!(view.source_dialog.selected, Some(41));
                 assert_eq!(
                     view.source_target_label().as_deref(),
@@ -1049,7 +1071,7 @@ mod tests {
                 view.set_preparing(false, cx);
                 let missing = "Плеер не найден. Установите выбранный mpv/VLC или выберите другой.";
                 view.set_playback_error(missing.into(), cx);
-                assert_eq!(view.source_feedback(), Some((missing, ERROR)));
+                assert_eq!(view.source_feedback(), Some((missing, view.palette.error)));
                 assert!(view.player_retry_available());
                 view.run_command(
                     &Command::Emit(UiEvent::OpenSettings(Some(SettingsSection::Playback))),

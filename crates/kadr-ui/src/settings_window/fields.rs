@@ -212,6 +212,7 @@ impl Setting {
     pub(super) const fn title(self) -> &'static str {
         match self {
             Self::Field(field) => match field {
+                SettingsField::Theme => "Тема",
                 SettingsField::Player => "Плеер",
                 SettingsField::Quality => "Качество видео",
                 SettingsField::Audio => "Язык аудио",
@@ -240,6 +241,9 @@ impl Setting {
     fn keywords(self) -> &'static str {
         match self {
             Self::Field(field) => match field {
+                SettingsField::Theme => {
+                    "оформление внешний вид системная светлая тёмная темная theme"
+                }
                 SettingsField::Player => "mpv vlc браузер player",
                 SettingsField::Quality => "разрешение 720p 1080p 2160p 4k",
                 SettingsField::Audio => "звук озвучка дорожка",
@@ -300,7 +304,7 @@ pub(super) fn settings(section: SettingsSection) -> &'static [Setting] {
             ClearHistory,
             Setting::Reset(SettingsSection::Cache),
         ],
-        SettingsSection::About => &[Application, Config, Notices],
+        SettingsSection::About => &[Field(Theme), Application, Config, Notices],
     }
 }
 
@@ -342,6 +346,16 @@ mod tests {
         assert_eq!(
             matching(SettingsSection::About, "  "),
             settings(SettingsSection::About)
+        );
+    }
+
+    #[test]
+    fn theme_is_the_first_application_setting_and_is_searchable() {
+        let theme = Setting::Field(SettingsField::Theme);
+        assert_eq!(settings(SettingsSection::About).first(), Some(&theme));
+        assert_eq!(
+            matching(SettingsSection::About, "приложение темная"),
+            [theme]
         );
     }
 

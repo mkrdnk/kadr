@@ -4,7 +4,7 @@ use gpui::{
     Context, Div, ElementId, ObjectFit, SharedString, Stateful, div, img, prelude::*, px, rgb,
 };
 
-use super::{ACCENT, Command, KadrView, MUTED, MediaKind, PANEL, TEXT, icon};
+use super::{Command, KadrView, MediaKind, icon};
 
 const POSTER_GROUP: &str = "poster-card";
 
@@ -20,19 +20,23 @@ impl KadrView {
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let palette = self.palette;
         self.action(id, command, enabled, cx)
             .min_w_0()
             .rounded_md()
-            .text_color(rgb(TEXT))
+            .text_color(rgb(palette.text))
             .when(enabled, |card| {
                 card.group(POSTER_GROUP)
-                    .hover(|style| style.text_color(rgb(ACCENT)))
-                    .focus(|style| style.border_color(rgb(ACCENT)).text_color(rgb(ACCENT)))
+                    .hover(move |style| style.text_color(rgb(palette.accent)))
+                    .when(self.keyboard_focus, |card| {
+                        card.focus(move |style| style.text_color(rgb(palette.accent)))
+                    })
             })
     }
 
     /// A fixed 2:3 poster with no badge, overlay, or hover background.
     pub(super) fn poster_image(&self, url: Option<&str>, kind: MediaKind, width: f32) -> Div {
+        let palette = self.palette;
         let url = poster_url(url, self.catalog_enabled());
         let glyph = match kind {
             MediaKind::Movie => "film",
@@ -45,7 +49,7 @@ impl KadrView {
             .rounded_md()
             .overflow_hidden()
             .group_hover(POSTER_GROUP, |style| style.opacity(0.9))
-            .bg(rgb(PANEL))
+            .bg(rgb(palette.panel))
             .flex()
             .items_center()
             .justify_center()
@@ -54,12 +58,12 @@ impl KadrView {
                     img(url.to_owned())
                         .size_full()
                         .object_fit(ObjectFit::Cover)
-                        .with_loading(move || icon(glyph, 24., MUTED).into_any_element())
-                        .with_fallback(move || icon(glyph, 24., MUTED).into_any_element()),
+                        .with_loading(move || icon(glyph, 24., palette.muted).into_any_element())
+                        .with_fallback(move || icon(glyph, 24., palette.muted).into_any_element()),
                 )
             })
             .when(url.is_none(), |poster| {
-                poster.child(icon(glyph, 24., MUTED))
+                poster.child(icon(glyph, 24., palette.muted))
             })
     }
 }

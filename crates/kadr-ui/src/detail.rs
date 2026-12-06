@@ -3,9 +3,8 @@
 use gpui::{Context, Div, FontWeight, Stateful, div, prelude::*, px, relative, rgb};
 
 use super::{
-    ACCENT, BORDER, Command, ERROR, EpisodeRow, HOVER, KadrView, MUTED, MediaCard, MediaKind, PANEL,
-    PlayerChoice, SELECTED, SELECTED_HOVER, SourceRow, TEXT, UiEvent, icon, section_heading,
-    tonal_panel,
+    Command, EpisodeRow, KadrView, MediaCard, MediaKind, Palette, PlayerChoice, SourceRow, UiEvent,
+    icon, section_heading, tonal_panel,
 };
 
 /// A provider-labelled, already formatted rating. Missing ratings are omitted.
@@ -81,6 +80,7 @@ pub(super) struct DetailPreview {
 
 impl KadrView {
     pub(super) fn detail_page(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let width = if width.is_finite() {
             width.clamp(1., 1400.)
         } else {
@@ -104,7 +104,7 @@ impl KadrView {
             .px(px(padding))
             .pt_6()
             .pb_8()
-            .text_color(rgb(TEXT));
+            .text_color(rgb(palette.text));
         let back = self.button(
             "detail-back",
             format!(
@@ -138,7 +138,11 @@ impl KadrView {
                         )
                         .child(
                             div()
-                                .text_color(rgb(if preview.error.is_some() { ERROR } else { MUTED }))
+                                .text_color(rgb(if preview.error.is_some() {
+                                    palette.error
+                                } else {
+                                    palette.muted
+                                }))
                                 .child(
                                     preview
                                         .error
@@ -163,7 +167,7 @@ impl KadrView {
             return page.child(back).child(
                 div()
                     .py_8()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(palette.muted))
                     .child("Карточка ещё не загружена."),
             );
         };
@@ -176,10 +180,13 @@ impl KadrView {
             .flex_1()
             .min_w_0()
             .gap_3()
-            .child(kicker(match media.kind {
-                MediaKind::Movie => "ФИЛЬМ",
-                MediaKind::Series => "СЕРИАЛ",
-            }))
+            .child(kicker(
+                palette,
+                match media.kind {
+                    MediaKind::Movie => "ФИЛЬМ",
+                    MediaKind::Series => "СЕРИАЛ",
+                },
+            ))
             .child(
                 div()
                     .text_size(px(if narrow { 30. } else { 42. }))
@@ -191,7 +198,7 @@ impl KadrView {
                 copy.child(
                     div()
                         .text_size(px(13.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(palette.muted))
                         .child(title.to_owned()),
                 )
             })
@@ -200,7 +207,7 @@ impl KadrView {
                     div()
                         .text_size(px(12.))
                         .line_height(px(19.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(palette.muted))
                         .child(metadata),
                 )
             })
@@ -219,13 +226,13 @@ impl KadrView {
                                     div()
                                         .text_size(px(15.))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(ACCENT))
+                                        .text_color(rgb(palette.accent))
                                         .child(rating.value),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(11.))
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(palette.muted))
                                         .child(rating.provider),
                                 )
                         })),
@@ -239,9 +246,14 @@ impl KadrView {
                             .flex_col()
                             .gap_2()
                             .max_w(px(390.))
-                            .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(label))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(palette.muted))
+                                    .child(label),
+                            )
                             .when_some(progress.measured(), |progress, (position, duration)| {
-                                progress.child(progress_bar(position, duration))
+                                progress.child(progress_bar(palette, position, duration))
                             }),
                     )
                 })
@@ -258,7 +270,7 @@ impl KadrView {
                             .max_w(px(750.))
                             .text_size(px(13.))
                             .line_height(px(21.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(palette.muted))
                             .child(description.trim().to_owned()),
                     )
                 },
@@ -269,7 +281,7 @@ impl KadrView {
                         .max_w(px(750.))
                         .text_size(px(10.))
                         .line_height(px(16.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(palette.muted))
                         .child(media.attribution.trim().to_owned()),
                 )
             });
@@ -389,6 +401,7 @@ impl KadrView {
     }
 
     fn detail_playback_options(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let enabled =
             !self.model.playback_active && !self.model.preparing && !self.model.movie_watch_pending;
         let resolution = &self.detail.preferred_resolution;
@@ -405,7 +418,7 @@ impl KadrView {
             defaults.and_then(|settings| settings.audio.as_deref()),
         );
         let subtitles_supported = self.model.default_player != PlayerChoice::Browser;
-        tonal_panel()
+        tonal_panel(palette)
             .relative()
             .gap_4()
             .mt_6()
@@ -414,7 +427,7 @@ impl KadrView {
                     .flex()
                     .when(narrow, |options| options.flex_col())
                     .gap_5()
-                    .child(option_group("Качество источника").child(
+                    .child(option_group(palette, "Качество источника").child(
                         div().flex().flex_wrap().gap_2().children(
                             quality_options.into_iter().enumerate().map(
                                 |(index, (value, label))| {
@@ -433,7 +446,7 @@ impl KadrView {
                             ),
                         ),
                     ))
-                    .child(option_group("Предпочтительный язык аудио").child(
+                    .child(option_group(palette, "Предпочтительный язык аудио").child(
                         div().flex().flex_wrap().gap_2().children(
                             language_options.into_iter().enumerate().map(
                                 |(index, (value, label))| {
@@ -455,7 +468,7 @@ impl KadrView {
             )
             .when(subtitles_supported, |options| {
                 options.child(
-                    option_group("Субтитры").child(
+                    option_group(palette, "Субтитры").child(
                         div()
                             .flex()
                             .flex_wrap()
@@ -493,7 +506,7 @@ impl KadrView {
                             .child(
                                 div()
                                     .text_size(px(11.))
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(palette.muted))
                                     .child("Выбор доступных дорожек — в плеере."),
                             ),
                     ),
@@ -502,6 +515,7 @@ impl KadrView {
     }
 
     fn detail_episodes(&self, media: &MediaCard, narrow: bool, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let seasons = seasons(&media.episodes);
         let selected_season = selected_season(
             &seasons,
@@ -535,7 +549,7 @@ impl KadrView {
                         heading.child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(palette.muted))
                                 .child(episode_count(episodes.len())),
                         )
                     }),
@@ -563,7 +577,7 @@ impl KadrView {
                         .py_3()
                         .text_size(px(12.))
                         .line_height(px(19.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(palette.muted))
                         .child("Список эпизодов отсутствует. Сезон и эпизод можно указать при выборе файла источника."),
                 )
             })
@@ -589,6 +603,7 @@ impl KadrView {
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let palette = self.palette;
         let selected = self.model.selected_episode == Some((episode.season, episode.number));
         let event = UiEvent::SelectEpisode {
             season: episode.season,
@@ -616,16 +631,26 @@ impl KadrView {
         .min_h(px(48.))
         .px_3()
         .py_2()
-        .when(selected, |row| row.bg(rgb(SELECTED)))
+        .when(selected, |row| row.bg(rgb(palette.selected)))
         .when(enabled, |row| {
-            row.hover(|style| style.bg(rgb(if selected { SELECTED_HOVER } else { HOVER })))
+            row.hover(move |style| {
+                style.bg(rgb(if selected {
+                    palette.selected_hover
+                } else {
+                    palette.hover
+                }))
+            })
         })
         .child(
             div()
                 .w(px(if narrow { 28. } else { 38. }))
                 .flex_shrink_0()
                 .text_size(px(14.))
-                .text_color(rgb(if selected { ACCENT } else { MUTED }))
+                .text_color(rgb(if selected {
+                    palette.accent
+                } else {
+                    palette.muted
+                }))
                 .child(format!("{:02}", episode.number)),
         )
         .when(!narrow, |row| {
@@ -636,11 +661,11 @@ impl KadrView {
                     .flex_shrink_0()
                     .overflow_hidden()
                     .rounded_sm()
-                    .bg(rgb(PANEL))
+                    .bg(rgb(palette.panel))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon("tv", 14., MUTED))
+                    .child(icon("tv", 14., palette.muted))
                     .when_some(
                         episode
                             .screenshot_url
@@ -687,7 +712,7 @@ impl KadrView {
                         .gap_2()
                         .text_size(px(10.))
                         .line_height(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(palette.muted))
                         .when_some(
                             episode.runtime_minutes.filter(|minutes| *minutes > 0),
                             |meta, minutes| meta.child(format!("{minutes} мин")),
@@ -703,7 +728,7 @@ impl KadrView {
                             div()
                                 .max_w(px(180.))
                                 .mt_1()
-                                .child(progress_bar(position, duration)),
+                                .child(progress_bar(palette, position, duration)),
                         )
                     },
                 ),
@@ -715,44 +740,43 @@ impl KadrView {
                     .items_center()
                     .gap_1()
                     .text_size(px(10.))
-                    .text_color(rgb(ACCENT))
+                    .text_color(rgb(palette.accent))
                     .when(!narrow, |status| status.child("Выбран"))
-                    .child(icon("play", 14., ACCENT)),
+                    .child(icon("play", 14., palette.accent)),
             )
         })
         .when(progress.is_some_and(|progress| progress.completed), |row| {
-            row.child(icon("check", 16., ACCENT))
+            row.child(icon("check", 16., palette.accent))
         })
     }
 }
 
-fn kicker(label: &'static str) -> Div {
+fn kicker(palette: Palette, label: &'static str) -> Div {
     div()
         .text_size(px(10.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(MUTED))
+        .text_color(rgb(palette.muted))
         .child(label)
 }
 
-fn option_group(label: &'static str) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        .gap_2()
-        .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(label))
+fn option_group(palette: Palette, label: &'static str) -> Div {
+    div().flex().flex_col().flex_1().min_w_0().gap_2().child(
+        div()
+            .text_size(px(11.))
+            .text_color(rgb(palette.muted))
+            .child(label),
+    )
 }
 
-fn progress_bar(position: u64, duration: u64) -> Div {
+fn progress_bar(palette: Palette, position: u64, duration: u64) -> Div {
     let ratio = (position as f64 / duration.max(1) as f64).clamp(0., 1.) as f32;
     div()
         .h(px(3.))
         .w_full()
         .rounded_full()
         .overflow_hidden()
-        .bg(rgb(BORDER))
-        .child(div().h_full().w(relative(ratio)).bg(rgb(ACCENT)))
+        .bg(rgb(palette.control_border))
+        .child(div().h_full().w(relative(ratio)).bg(rgb(palette.accent)))
 }
 
 fn distinct_original_title(media: &MediaCard) -> Option<&str> {

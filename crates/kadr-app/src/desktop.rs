@@ -164,11 +164,9 @@ impl Desktop {
         if !discovery_enabled && self.sources.discovering() {
             self.invalidate_source(view, cx);
         }
-        view.set_settings(
-            snapshot.catalog_available,
-            settings::values(&snapshot.settings),
-            cx,
-        );
+        let values = settings::values(&snapshot.settings);
+        kadr_ui::set_theme(values.theme, cx);
+        view.set_settings(snapshot.catalog_available, values, cx);
         if catalog_changed
             && catalog_enabled
             && !self.smoke_ui

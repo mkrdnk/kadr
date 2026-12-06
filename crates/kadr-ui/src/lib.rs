@@ -15,6 +15,7 @@ mod input;
 mod modal;
 mod model;
 mod navigation;
+mod palette;
 mod screens;
 pub mod settings_window;
 mod source_dialog;
@@ -24,13 +25,15 @@ pub use catalog_page::{CatalogGenre, CatalogPage, CatalogRequest, CatalogSort};
 pub use detail::{DetailRating, EpisodeProgress, PlaybackProgress};
 pub use icons::IconAssets;
 pub use model::*;
+pub use palette::set_theme;
 
 use gpui::{
     Context, Div, ElementId, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ListState,
-    ScrollHandle, Stateful, Window, actions, div, prelude::*, px, rgb, rgba,
+    ScrollHandle, Stateful, Subscription, Window, actions, div, prelude::*, px, rgb, rgba,
 };
 use icons::icon;
 use model::ShellModel;
+use palette::Palette;
 
 use settings_window::{SettingsPlayer, SettingsSection, SettingsValues};
 
@@ -41,21 +44,6 @@ pub const MAIN_WINDOW_TITLE: &str = "kadr";
 const CATALOG_UNAVAILABLE: &str =
     "В этой сборке каталог Trakt недоступен. Можно открыть свой источник или локальную библиотеку.";
 
-const BACKGROUND: u32 = 0x141416;
-const SIDEBAR: u32 = 0x19191c;
-const PANEL: u32 = 0x202023;
-const ELEVATED: u32 = 0x28282c;
-const HOVER: u32 = 0x303034;
-const SELECTED: u32 = 0x343d24;
-const SELECTED_HOVER: u32 = 0x424e2d;
-const BORDER: u32 = 0x343438;
-const TEXT: u32 = 0xf4f4f4;
-const MUTED: u32 = 0xa1a1aa;
-const DIM: u32 = 0x71717a;
-const ACCENT: u32 = 0xd5fa72;
-const WARNING: u32 = 0xf0cb87;
-const ERROR: u32 = 0xf2a6a6;
-
 /// Reusable root view. Playback URIs remain controller-owned; configured
 /// provider URLs are transient preferences input.
 ///
@@ -64,6 +52,9 @@ const ERROR: u32 = 0xf2a6a6;
 #[derive(Default)]
 pub struct KadrView {
     model: ShellModel,
+    palette: Palette,
+    keyboard_focus: bool,
+    appearance_subscription: Option<Subscription>,
     focus: Option<FocusHandle>,
     inputs: Option<screens::Inputs>,
     library_filter: screens::LibraryFilter,
@@ -1109,23 +1100,29 @@ impl KadrView {
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let palette = self.palette;
         self.labeled_action(id, label, command, enabled, cx)
-            .bg(rgb(if primary { ACCENT } else { ELEVATED }))
-            .text_color(rgb(if primary { BACKGROUND } else { TEXT }))
+            .bg(rgb(if primary {
+                palette.primary
+            } else {
+                palette.elevated
+            }))
+            .text_color(rgb(if primary {
+                palette.primary_text
+            } else {
+                palette.text
+            }))
             .when(enabled, |button| {
-                button.hover(|style| style.bg(rgb(if primary { 0xe0ff8d } else { HOVER })))
-            })
-            .when(primary && enabled, |button| {
-                button.focus(|style| {
-                    style
-                        .border_color(rgb(BACKGROUND))
-                        .shadow(vec![gpui::BoxShadow {
-                            color: rgb(ACCENT).into(),
-                            offset: gpui::point(px(0.), px(0.)),
-                            blur_radius: px(1.),
-                            spread_radius: px(2.),
-                        }])
+                button.hover(move |style| {
+                    style.bg(rgb(if primary {
+                        palette.primary_hover
+                    } else {
+                        palette.hover
+                    }))
                 })
+            })
+            .when(primary && enabled && self.keyboard_focus, |button| {
+                button.focus(move |style| style.border_color(rgb(palette.primary_text)))
             })
     }
 
@@ -1138,14 +1135,27 @@ impl KadrView {
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let palette = self.palette;
         self.labeled_action(id, label, command, enabled, cx)
-            .when(selected, |button| button.bg(rgb(SELECTED)))
-            .text_color(rgb(if selected { ACCENT } else { MUTED }))
+            .when(selected, |button| button.bg(rgb(palette.selected)))
+            .text_color(rgb(if selected {
+                palette.accent
+            } else {
+                palette.muted
+            }))
             .when(enabled, |button| {
-                button.hover(|style| {
+                button.hover(move |style| {
                     style
-                        .bg(rgb(if selected { SELECTED_HOVER } else { HOVER }))
-                        .text_color(rgb(if selected { ACCENT } else { TEXT }))
+                        .bg(rgb(if selected {
+                            palette.selected_hover
+                        } else {
+                            palette.hover
+                        }))
+                        .text_color(rgb(if selected {
+                            palette.accent
+                        } else {
+                            palette.text
+                        }))
                 })
             })
     }
@@ -1176,6 +1186,7 @@ impl KadrView {
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let palette = self.palette;
         let keyboard_command = command.clone();
         div()
             .id(id)
@@ -1187,11 +1198,14 @@ impl KadrView {
                 button
                     .tab_index(0)
                     .cursor_pointer()
-                    .focus(|style| style.border_color(rgb(ACCENT)))
+                    .when(self.keyboard_focus, |button| {
+                        button.focus(move |style| style.border_color(rgb(palette.focus)))
+                    })
                     .on_click(cx.listener(move |this, event, _, cx| {
                         // GPUI also synthesizes a click on Enter/Space key-up.
                         // Handle those keys below so they take priority over shell shortcuts.
                         if matches!(event, gpui::ClickEvent::Mouse(_)) {
+                            set_keyboard_focus(&mut this.keyboard_focus, false, cx);
                             this.run_command(&command, cx);
                         }
                     }))
@@ -1207,13 +1221,14 @@ impl KadrView {
     }
 
     fn state_card(&self, section: Section, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let state = &self.model.states[section.index()];
         let color = match state {
-            SectionState::Error(_) => ERROR,
-            SectionState::Loading(_) => ACCENT,
-            _ => MUTED,
+            SectionState::Error(_) => palette.error,
+            SectionState::Loading(_) => palette.accent,
+            _ => palette.muted,
         };
-        tonal_panel()
+        tonal_panel(palette)
             .items_start()
             .child(
                 div()
@@ -1221,12 +1236,12 @@ impl KadrView {
                     .text_color(rgb(color))
                     .child(state.heading()),
             )
-            .child(body(state.message()))
+            .child(body(palette, state.message()))
             .when(
                 section == Section::Sources && !matches!(state, SectionState::Loading(_)),
                 |card| {
                     card.when_some(self.source_search_notice(), |card, (notice, _)| {
-                        card.child(body(notice))
+                        card.child(body(palette, notice))
                     })
                 },
             )
@@ -1294,6 +1309,11 @@ impl KadrView {
 
 impl Render for KadrView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.palette = Palette::for_window(window, cx);
+        let palette = self.palette;
+        self.appearance_subscription.get_or_insert_with(|| {
+            cx.observe_window_appearance(window, |_, window, _| window.refresh())
+        });
         if self.inputs.is_none() {
             input::init(cx);
             self.inputs = Some(screens::Inputs::new(cx));
@@ -1327,10 +1347,11 @@ impl Render for KadrView {
         }
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width);
-        let collapsed = self.sidebar_collapsed || width < 600.;
+        let collapsed = self.sidebar_collapsed || navigation::sidebar_is_automatic(width);
         let content_width = (width - navigation::sidebar_width(width, collapsed)).max(1.);
         let section = self.page();
-        let detail = self.detail_preview.is_some() || self.detail_open && self.model.media.is_some();
+        let detail =
+            self.detail_preview.is_some() || self.detail_open && self.model.media.is_some();
         if !modal_active && !detail {
             if self.model.resume_undo.is_none()
                 && self
@@ -1366,9 +1387,9 @@ impl Render for KadrView {
             }
         };
         let status_color = match self.model.status.level {
-            StatusLevel::Info => MUTED,
-            StatusLevel::Warning => WARNING,
-            StatusLevel::Error => ERROR,
+            StatusLevel::Info => palette.muted,
+            StatusLevel::Warning => palette.warning,
+            StatusLevel::Error => palette.error,
         };
 
         let session_visible = self.model.session_visible();
@@ -1394,6 +1415,12 @@ impl Render for KadrView {
             .track_focus(self.focus.as_ref().expect("focus initialized above"))
             .tab_group()
             .tab_stop(false)
+            .capture_key_down(cx.listener(|view, _: &KeyDownEvent, _, cx| {
+                set_keyboard_focus(&mut view.keyboard_focus, true, cx);
+            }))
+            .capture_any_mouse_down(cx.listener(|view, _, _, cx| {
+                set_keyboard_focus(&mut view.keyboard_focus, false, cx);
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
                 if key == "tab" && this.modal_from.is_some() {
@@ -1430,8 +1457,8 @@ impl Render for KadrView {
             }))
             .relative()
             .size_full()
-            .bg(rgb(BACKGROUND))
-            .text_color(rgb(TEXT))
+            .bg(rgb(palette.background))
+            .text_color(rgb(palette.text))
             .text_size(px(13.))
             .child(
                 div()
@@ -1475,7 +1502,7 @@ impl Render for KadrView {
                                             .px(px(22.))
                                             .py(px(7.))
                                             .border_t_1()
-                                            .border_color(rgb(BORDER))
+                                            .border_color(rgb(palette.border))
                                             .text_size(px(11.))
                                             .text_color(rgb(status_color))
                                             .child(self.model.status.message.clone()),
@@ -1491,9 +1518,15 @@ impl Render for KadrView {
             .when(clearance > 0., |root| {
                 root.child(self.playback_panel(width, session_visible, next_episode, cx))
             });
-        window_chrome::frame(window, MAIN_WINDOW_TITLE, content, |_, window, cx| {
-            window.dispatch_action(Box::new(Quit), cx);
-        })
+        window_chrome::frame(
+            window,
+            palette,
+            MAIN_WINDOW_TITLE,
+            content,
+            |_, window, cx| {
+                window.dispatch_action(Box::new(Quit), cx);
+            },
+        )
     }
 }
 
@@ -1579,43 +1612,53 @@ fn column() -> Div {
     div().flex().flex_col().gap_4().w_full()
 }
 
-fn tonal_panel() -> Div {
+fn set_keyboard_focus<T: 'static>(visible: &mut bool, keyboard: bool, cx: &mut Context<T>) {
+    if *visible != keyboard {
+        *visible = keyboard;
+        cx.notify();
+    }
+}
+
+fn tonal_panel(palette: Palette) -> Div {
     column()
         .p(px(16.))
         .gap(px(10.))
         .rounded(px(7.))
-        .bg(rgb(PANEL))
+        .bg(rgb(palette.panel))
 }
 
-fn panel() -> Div {
-    tonal_panel().border_1().border_color(rgb(BORDER))
+fn panel(palette: Palette) -> Div {
+    tonal_panel(palette)
+        .border_1()
+        .border_color(rgb(palette.border))
 }
 
-fn eyebrow(text: &'static str) -> Div {
+fn eyebrow(palette: Palette, text: &'static str) -> Div {
     div()
         .text_size(px(10.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(rgb(MUTED))
+        .text_color(rgb(palette.muted))
         .child(text)
 }
 
-fn body(text: impl Into<String>) -> Div {
+fn body(palette: Palette, text: impl Into<String>) -> Div {
     div()
         .text_size(px(12.))
-        .text_color(rgb(MUTED))
+        .text_color(rgb(palette.muted))
         .child(text.into())
 }
 
-fn browser_warning() -> Div {
-    tonal_panel()
-        .bg(rgb(0x30271c))
+fn browser_warning(palette: Palette) -> Div {
+    tonal_panel(palette)
+        .bg(rgb(palette.warning_panel))
         .child(
             div()
                 .text_sm()
-                .text_color(rgb(WARNING))
+                .text_color(rgb(palette.warning))
                 .child("Браузер: ограниченная совместимость"),
         )
         .child(body(
+            palette,
             "Контейнер или кодек может не поддерживаться. Открытие потока не \
              гарантирует воспроизведение; автоматическая позиция просмотра недоступна.",
         ))
@@ -1755,7 +1798,7 @@ mod shell_tests {
 
                 view.run_command(&Command::BackToResults, cx);
                 assert_eq!(view.model.section, Section::Search);
-                assert_eq!(view.model.results, [card.clone()]);
+                assert_eq!(view.model.results.as_slice(), std::slice::from_ref(&card));
                 assert!(view.loading_detail(retry).is_none());
 
                 view.run_command(&Command::Emit(open.clone()), cx);

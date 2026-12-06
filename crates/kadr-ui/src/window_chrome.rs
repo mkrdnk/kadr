@@ -3,7 +3,7 @@ use gpui::{
     Window, div, prelude::*, px, rgb,
 };
 
-use crate::{BORDER, HOVER, MUTED, SIDEBAR, TEXT, icons::icon};
+use crate::{Palette, icons::icon};
 
 const TITLE_BAR_HEIGHT: f32 = 36.;
 
@@ -25,6 +25,7 @@ pub(crate) fn content_height(window: &Window) -> f32 {
 
 pub(crate) fn frame(
     window: &Window,
+    palette: Palette,
     title: &'static str,
     content: impl IntoElement,
     close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -39,7 +40,7 @@ pub(crate) fn frame(
         .pt(px(TITLE_BAR_HEIGHT))
         .child(content)
         .child(
-            title_bar(window, title, close)
+            title_bar(window, palette, title, close)
                 .absolute()
                 .top_0()
                 .left_0()
@@ -70,6 +71,7 @@ pub(crate) fn frame(
 
 fn title_bar(
     window: &Window,
+    palette: Palette,
     title: &'static str,
     close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
@@ -80,9 +82,9 @@ fn title_bar(
         .items_center()
         .gap_1()
         .pr(px(6.))
-        .bg(rgb(SIDEBAR))
+        .bg(rgb(palette.sidebar))
         .border_b_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(palette.border))
         .child(
             div()
                 .h_full()
@@ -92,9 +94,9 @@ fn title_bar(
                 .pl(px(12.))
                 .text_size(px(13.))
                 .text_color(rgb(if window.is_window_active() {
-                    TEXT
+                    palette.text
                 } else {
-                    MUTED
+                    palette.muted
                 }))
                 .child(title)
                 .on_mouse_down(MouseButton::Left, move |event, window, _| {
@@ -112,7 +114,7 @@ fn title_bar(
         )
         .when(controls.minimize, |bar| {
             bar.child(
-                button("window-minimize", "minimize", HOVER).on_click(|_, window, _| {
+                button(palette, "window-minimize", "minimize", false).on_click(|_, window, _| {
                     window.minimize_window();
                 }),
             )
@@ -124,15 +126,20 @@ fn title_bar(
                 "maximize"
             };
             bar.child(
-                button("window-maximize", glyph, HOVER).on_click(|_, window, _| {
+                button(palette, "window-maximize", glyph, false).on_click(|_, window, _| {
                     window.zoom_window();
                 }),
             )
         })
-        .child(button("window-close", "close", 0x9b373f).on_click(close))
+        .child(button(palette, "window-close", "close", true).on_click(close))
 }
 
-fn button(id: &'static str, glyph: &str, hover: u32) -> Stateful<Div> {
+fn button(palette: Palette, id: &'static str, glyph: &str, close: bool) -> Stateful<Div> {
+    let (hover, active) = if close {
+        (palette.close_hover, palette.close_active)
+    } else {
+        (palette.hover, palette.border)
+    };
     div()
         .id(id)
         .w(px(32.))
@@ -143,8 +150,8 @@ fn button(id: &'static str, glyph: &str, hover: u32) -> Stateful<Div> {
         .rounded(px(4.))
         .cursor_pointer()
         .hover(move |style| style.bg(rgb(hover)))
-        .active(|style| style.bg(rgb(BORDER)))
-        .child(icon(glyph, 16., TEXT))
+        .active(move |style| style.bg(rgb(active)))
+        .child(icon(glyph, 16., palette.text))
 }
 
 fn resize_handle(edge: ResizeEdge) -> Div {

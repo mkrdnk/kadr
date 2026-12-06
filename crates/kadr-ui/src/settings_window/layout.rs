@@ -4,20 +4,19 @@ use gpui::{
 };
 
 use crate::RateLimit;
-use crate::{
-    ACCENT, BACKGROUND, BORDER, ERROR, HOVER, MUTED, PANEL, SELECTED, SIDEBAR, TEXT, WARNING,
-    window_chrome,
-};
+use crate::{Palette, set_keyboard_focus, window_chrome};
 
 use super::{
     Command, Confirmation, EditField, SETTINGS_WINDOW_TITLE, Setting, SettingsAction,
     SettingsCacheLimit, SettingsChange, SettingsField, SettingsIntent, SettingsPlayer,
-    SettingsProvider, SettingsSection, SettingsStatus, SettingsWindow,
+    SettingsProvider, SettingsSection, SettingsStatus, SettingsWindow, ThemePreference,
     fields::{disk_value, matching, settings},
 };
 
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.palette = Palette::for_window(window, cx);
+        let palette = self.palette;
         self.initialize(window, cx);
         if let Some(edit) = self.focus_editor.take() {
             let input = self.controls().editors[&edit].input.clone();
@@ -29,12 +28,18 @@ impl Render for SettingsWindow {
             .id("settings-window")
             .relative()
             .size_full()
-            .bg(rgb(BACKGROUND))
-            .text_color(rgb(TEXT))
+            .bg(rgb(palette.background))
+            .text_color(rgb(palette.text))
             .text_size(px(13.))
             .track_focus(&self.controls().root)
             .tab_group()
             .tab_stop(false)
+            .capture_key_down(cx.listener(|view, _: &KeyDownEvent, _, cx| {
+                set_keyboard_focus(&mut view.keyboard_focus, true, cx);
+            }))
+            .capture_any_mouse_down(cx.listener(|view, _, _, cx| {
+                set_keyboard_focus(&mut view.keyboard_focus, false, cx);
+            }))
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 view.on_key_down(event, window, cx)
             }))
@@ -44,6 +49,7 @@ impl Render for SettingsWindow {
             });
         window_chrome::frame(
             window,
+            palette,
             SETTINGS_WINDOW_TITLE,
             content,
             cx.listener(|_, _, _, cx| cx.emit(SettingsIntent::Close)),
@@ -64,34 +70,37 @@ impl SettingsWindow {
     }
 
     fn navigation(&self, narrow: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let palette = self.palette;
         let controls = self.controls();
-        let rail = button_bar().when(!narrow, |rail| rail.flex_col()).children(
-            SettingsSection::ALL.into_iter().map(|section| {
+        let rail = button_bar()
+            .gap(px(2.))
+            .when(!narrow, |rail| rail.flex_col())
+            .children(SettingsSection::ALL.into_iter().map(|section| {
                 let selected = self.query.trim().is_empty() && section == self.section;
-                let button = button(
-                    section.id(),
-                    section.title(),
-                    selected,
-                    true,
-                    Command::Section(section),
-                    cx,
-                )
-                .track_focus(&controls.navigation[&section]);
+                let button = self
+                    .button(
+                        section.id(),
+                        section.title(),
+                        ButtonKind::Choice(selected),
+                        true,
+                        Command::Section(section),
+                        cx,
+                    )
+                    .track_focus(&controls.navigation[&section]);
                 if narrow {
                     button
                 } else {
                     button.justify_start().w_full()
                 }
-            }),
-        );
+            }));
 
         column()
             .id("settings-navigation")
             .flex_shrink_0()
-            .gap(px(12.))
+            .gap(px(14.))
             .p(px(12.))
-            .bg(rgb(SIDEBAR))
-            .border_color(rgb(BORDER))
+            .bg(rgb(palette.sidebar))
+            .border_color(rgb(palette.border))
             .when(narrow, |rail| rail.w_full().max_h(px(180.)).border_b_1())
             .when(!narrow, |rail| rail.w(px(184.)).border_r_1())
             .overflow_y_scroll()
@@ -100,6 +109,7 @@ impl SettingsWindow {
     }
 
     fn content(&mut self, narrow: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let palette = self.palette;
         let searching = !self.query.trim().is_empty();
         let mut content = column()
             .id("settings-content")
@@ -119,8 +129,8 @@ impl SettingsWindow {
                     .mb_3()
                     .p_3()
                     .rounded(px(6.))
-                    .bg(rgb(PANEL))
-                    .child(div().text_color(rgb(ERROR)).child(error.clone()))
+                    .bg(rgb(palette.panel))
+                    .child(div().text_color(rgb(palette.error)).child(error.clone()))
                     .child(self.actions(
                         &[(
                             "recover-config",
@@ -157,17 +167,18 @@ impl SettingsWindow {
             index += 1;
             for row in rows {
                 self.visible_rows.push((index, row));
-                content = content.child(self.row(row, cx));
+                content = content.child(self.row(row, narrow, cx));
                 index += 1;
             }
         }
         if self.visible_rows.is_empty() {
-            content = content.child(body("Настройки не найдены."));
+            content = content.child(body(palette, "Настройки не найдены."));
         }
         content
     }
 
-    fn row(&self, setting: Setting, cx: &mut Context<Self>) -> Div {
+    fn row(&self, setting: Setting, narrow: bool, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let title = div().font_weight(FontWeight::MEDIUM).child(setting.title());
         let mut row = column()
             .flex_shrink_0()
@@ -176,14 +187,34 @@ impl SettingsWindow {
             .gap(px(6.))
             .py(px(10.))
             .border_t_1()
-            .border_color(rgb(BORDER))
-            .focus(|style| style.border_color(rgb(ACCENT)))
-            .child(title);
+            .border_color(rgb(palette.border))
+            .when(self.keyboard_focus, |row| {
+                row.focus(move |style| style.border_color(rgb(palette.focus)))
+            });
+        if setting == Setting::Field(SettingsField::Theme) {
+            let controls = self.field(SettingsField::Theme, cx);
+            return row
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .when(narrow, |line| line.flex_col().items_start())
+                        .when(!narrow, |line| line.items_center().justify_between())
+                        .child(title)
+                        .child(controls),
+                )
+                .children(status(
+                    palette,
+                    self.field_status(SettingsField::Theme),
+                    "Сохранено",
+                ));
+        }
+        row = row.child(title);
         match setting {
             Setting::Field(field) => row = row.child(self.field(field, cx)),
             Setting::Providers => {
-                row = row.child(body("Trakt предоставляет карточки фильмов и сериалов, рейтинги и изображения. Popcorn ищет раздачи по идентификатору IMDb выбранного фильма или сериала."))
-                    .child(body("kadr uses Trakt but is not endorsed or certified by Trakt."))
+                row = row.child(body(palette, "Trakt предоставляет карточки фильмов и сериалов, рейтинги и изображения. Popcorn ищет раздачи по идентификатору IMDb выбранного фильма или сериала."))
+                    .child(body(palette, "kadr uses Trakt but is not endorsed or certified by Trakt."))
                     .child(self.actions(&[
                         ("about-trakt", "Trakt", SettingsAction::OpenProvider(SettingsProvider::Trakt)),
                         ("about-popcorn", "О данных Popcorn", SettingsAction::OpenProvider(SettingsProvider::Popcorn)),
@@ -198,22 +229,31 @@ impl SettingsWindow {
                 row = row.child(
                     button_bar()
                         .gap(px(16.))
-                        .child(disk_stat("Занято кэшем", disk_value(stats.used_bytes)))
-                        .child(disk_stat("Лимит кэша", limit))
-                        .child(disk_stat("Свободно на диске", disk_value(stats.free_bytes))),
+                        .child(disk_stat(
+                            palette,
+                            "Занято кэшем",
+                            disk_value(stats.used_bytes),
+                        ))
+                        .child(disk_stat(palette, "Лимит кэша", limit))
+                        .child(disk_stat(
+                            palette,
+                            "Свободно на диске",
+                            disk_value(stats.free_bytes),
+                        )),
                 );
             }
             Setting::ClearCache => {
-                row = row.child(body("Освобождает место, занятое временными файлами. Активный кэш и сохранённые видео остаются."))
+                row = row.child(body(palette, "Освобождает место, занятое временными файлами. Активный кэш и сохранённые видео остаются."))
                     .child(self.actions(&[("clear-cache", "Очистить кэш…", SettingsAction::ClearCache)], cx));
             }
             Setting::ClearHistory => {
                 row = row
                     .child(body(
+                        palette,
                         "Удаляет записи о просмотрах и сохранённые позиции воспроизведения.",
                     ))
                     .when(self.model.playback_active, |row| {
-                        row.child(body("Доступно после остановки воспроизведения."))
+                        row.child(body(palette, "Доступно после остановки воспроизведения."))
                     })
                     .child(self.actions(
                         &[(
@@ -226,10 +266,10 @@ impl SettingsWindow {
             }
             Setting::Application => {
                 row = row
-                    .child(body(format!(
-                        "Версия {} · GPL-3.0-only",
-                        self.model.version
-                    )))
+                    .child(body(
+                        palette,
+                        format!("Версия {} · GPL-3.0-only", self.model.version),
+                    ))
                     .child(self.actions(
                         &[
                             ("open-github", "GitHub", SettingsAction::OpenGitHub),
@@ -251,6 +291,7 @@ impl SettingsWindow {
             Setting::Config => {
                 row = row
                     .child(body(
+                        palette,
                         self.model
                             .config_path
                             .as_deref()
@@ -288,40 +329,42 @@ impl SettingsWindow {
     }
 
     fn field(&self, field: SettingsField, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let values = &self.model.values;
         let enabled = self.field_available(field);
         let controls = match field {
+            SettingsField::Theme => return self.theme(cx),
             SettingsField::Player => self.player(cx),
             SettingsField::Quality => self.quality(cx),
             SettingsField::Audio => column()
                 .gap_2()
-                .child(body("Укажите код языка дорожки, например ru или en. Пустое поле оставляет выбор плееру."))
+                .child(body(palette, "Укажите код языка дорожки, например ru или en. Пустое поле оставляет выбор плееру."))
                 .child(self.editor(EditField::Audio, "apply-audio", cx)),
             SettingsField::Subtitles => column()
                 .gap_2()
-                .child(body("Начальный режим субтитров в mpv и VLC."))
+                .child(body(palette, "Начальный режим субтитров в mpv и VLC."))
                 .child(self.choices([
                     ("subtitles-auto", "Как в плеере", !values.subtitles_off, SettingsChange::SubtitlesOff(false)),
                     ("subtitles-off", "Выключены", values.subtitles_off, SettingsChange::SubtitlesOff(true)),
                 ], cx)),
             SettingsField::PrefetchNextEpisode => column()
                 .gap_2()
-                .child(body("Готовит начальный буфер следующей серии во время просмотра с учётом места на диске и сетевых лимитов."))
-                .child(toggle("prefetch", values.prefetch_next_episode, enabled, SettingsChange::PrefetchNextEpisode(!values.prefetch_next_episode), cx)),
+                .child(body(palette, "Готовит начальный буфер следующей серии во время просмотра с учётом места на диске и сетевых лимитов."))
+                .child(self.toggle("prefetch", values.prefetch_next_episode, enabled, SettingsChange::PrefetchNextEpisode(!values.prefetch_next_episode), cx)),
             SettingsField::CatalogEnabled => column()
                 .gap_2()
-                .child(body("Загружает каталог и изображения Trakt и ищет раздачи Popcorn. Ручные источники и локальная библиотека доступны отдельно."))
-                .child(toggle("external-catalog", values.catalog_enabled, enabled, SettingsChange::CatalogEnabled(!values.catalog_enabled), cx))
+                .child(body(palette, "Загружает каталог и изображения Trakt и ищет раздачи Popcorn. Ручные источники и локальная библиотека доступны отдельно."))
+                .child(self.toggle("external-catalog", values.catalog_enabled, enabled, SettingsChange::CatalogEnabled(!values.catalog_enabled), cx))
                 .when(!self.model.catalog_available, |row| {
-                    row.child(div().text_color(rgb(WARNING)).child("Каталог Trakt недоступен в этой сборке. Поиск раздач Popcorn доступен для сохранённых карточек с IMDb."))
+                    row.child(div().text_color(rgb(palette.warning)).child("Каталог Trakt недоступен в этой сборке. Поиск раздач Popcorn доступен для сохранённых карточек с IMDb."))
                 }),
             SettingsField::TorrentsEnabled => column()
                 .gap_2()
-                .child(body("Нужен для просмотра раздач. BitTorrent может передавать загруженные части файла другим участникам."))
-                .child(button_bar().child(button(
-                    "torrent-consent",
+                .child(body(palette, "Нужен для просмотра раздач. BitTorrent может передавать загруженные части файла другим участникам."))
+                .child(button_bar().child(self.button(
+"torrent-consent",
                     if values.torrents_enabled { "Отключить BitTorrent" } else { "Разрешить BitTorrent…" },
-                    values.torrents_enabled,
+                    ButtonKind::Action,
                     enabled,
                     Command::Change(SettingsChange::TorrentsEnabled(!values.torrents_enabled)),
                     cx,
@@ -330,19 +373,19 @@ impl SettingsWindow {
             SettingsField::Upload => self.rate(EditField::Upload, values.upload, cx),
             SettingsField::MaxPeers => column()
                 .gap_2()
-                .child(body("Максимум одновременных соединений BitTorrent."))
+                .child(body(palette, "Максимум одновременных соединений BitTorrent."))
                 .child(self.editor(EditField::MaxPeers, "apply-peers", cx)),
             SettingsField::Proxy => column()
                 .gap_2()
-                .child(body("Используется для Trakt, постеров и Popcorn. Поддерживаются http://, https://, socks5:// и socks5h:// без логина и пароля. Пустое поле включает прямое соединение."))
-                .child(body("BitTorrent, HTTP-видео и внешние плееры используют свои соединения. Если прокси недоступен, запросы каталога завершаются ошибкой."))
+                .child(body(palette, "Используется для Trakt, постеров и Popcorn. Поддерживаются http://, https://, socks5:// и socks5h:// без логина и пароля. Пустое поле включает прямое соединение."))
+                .child(body(palette, "BitTorrent, HTTP-видео и внешние плееры используют свои соединения. Если прокси недоступен, запросы каталога завершаются ошибкой."))
                 .child(self.editor(EditField::Proxy, "apply-proxy", cx)),
             SettingsField::CacheLimit => self.cache_limit(cx),
             SettingsField::CacheFolder => column()
                 .gap_2()
-                .child(body(self.model.cache_folder.as_deref().unwrap_or("Папка кэша недоступна.").to_owned()))
+                .child(body(palette, self.model.cache_folder.as_deref().unwrap_or("Папка кэша недоступна.").to_owned()))
                 .when_some(self.model.effective_cache_folder.as_deref(), |row, folder| {
-                    row.child(body(format!("Действующая папка · {folder}")))
+                    row.child(body(palette, format!("Действующая папка · {folder}")))
                 })
                 .child(self.actions(&[
                     ("choose-cache-folder", "Выбрать папку…", SettingsAction::ChooseCacheFolder),
@@ -353,14 +396,32 @@ impl SettingsWindow {
                     }, SettingsAction::OpenCacheFolder),
                 ], cx)),
         };
-        controls.children(status(self.field_status(field), "Сохранено"))
+        controls.children(status(palette, self.field_status(field), "Сохранено"))
+    }
+
+    fn theme(&self, cx: &mut Context<Self>) -> Div {
+        let current = self.model.values.theme;
+        self.choices(
+            [
+                ("theme-system", "Системная", ThemePreference::System),
+                ("theme-light", "Светлая", ThemePreference::Light),
+                ("theme-dark", "Тёмная", ThemePreference::Dark),
+            ]
+            .map(|(id, label, theme)| (id, label, theme == current, SettingsChange::Theme(theme))),
+            cx,
+        )
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(px(6.))
+        .bg(rgb(self.palette.panel))
     }
 
     fn player(&self, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let player = self.model.values.player;
         column()
             .gap_2()
-            .child(body("Авто запускает mpv, а при его отсутствии — VLC."))
+            .child(body(palette, "Авто запускает mpv, а при его отсутствии — VLC."))
             .child(self.choices([
                 ("player-auto", "Авто", player == SettingsPlayer::Auto, SettingsChange::Player(SettingsPlayer::Auto)),
                 ("player-mpv", "mpv", player == SettingsPlayer::Mpv, SettingsChange::Player(SettingsPlayer::Mpv)),
@@ -368,12 +429,13 @@ impl SettingsWindow {
                 ("player-browser", "Браузер", player == SettingsPlayer::Browser, SettingsChange::Player(SettingsPlayer::Browser)),
             ], cx))
             .when(player == SettingsPlayer::Browser, |row| {
-                row.child(div().text_color(rgb(WARNING)).child("Ограничения браузера"))
-                    .child(body("Возможность просмотра зависит от контейнера и кодеков. Браузер не сообщает Kadr позицию просмотра; настройки дорожек и субтитров Kadr не применяются. Для просмотра рекомендуются mpv или VLC."))
+                row.child(div().text_color(rgb(palette.warning)).child("Ограничения браузера"))
+                    .child(body(palette, "Возможность просмотра зависит от контейнера и кодеков. Браузер не сообщает Kadr позицию просмотра; настройки дорожек и субтитров Kadr не применяются. Для просмотра рекомендуются mpv или VLC."))
             })
     }
 
     fn quality(&self, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let current = self.model.values.quality.as_deref();
         let choices = [
             ("quality-auto", "Авто", None),
@@ -387,7 +449,10 @@ impl SettingsWindow {
             current.filter(|quality| !choices.iter().any(|(_, _, value)| *value == Some(quality)));
         column()
             .gap_2()
-            .child(body("Предпочтительное разрешение при выборе раздачи."))
+            .child(body(
+                palette,
+                "Предпочтительное разрешение при выборе раздачи.",
+            ))
             .child(self.choices(
                 choices.map(|(id, label, value)| {
                     (
@@ -400,7 +465,7 @@ impl SettingsWindow {
                 cx,
             ))
             .when_some(custom, |row, quality| {
-                row.child(body(format!("Текущее разрешение: {quality}")))
+                row.child(body(palette, format!("Текущее разрешение: {quality}")))
             })
     }
 
@@ -410,10 +475,10 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> Div {
         button_bar().children(choices.into_iter().map(|(id, label, selected, change)| {
-            button(
+            self.button(
                 id,
                 label.to_owned(),
-                selected,
+                ButtonKind::Choice(selected),
                 self.field_available(change.field()),
                 Command::Change(change),
                 cx,
@@ -464,10 +529,10 @@ impl SettingsWindow {
         );
         column()
             .gap_2()
-            .child(switches.child(button(
+            .child(switches.child(self.button(
                 limited,
                 "Вручную",
-                custom,
+                ButtonKind::Choice(custom),
                 self.field_available(edit.field()),
                 Command::Custom(edit),
                 cx,
@@ -476,12 +541,14 @@ impl SettingsWindow {
     }
 
     fn cache_limit(&self, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let edit = EditField::CacheLimit;
         let custom = self.custom.contains(&edit)
             || matches!(self.model.values.cache_limit, SettingsCacheLimit::Fixed(_));
         column()
             .gap_2()
             .child(body(
+                palette,
                 "Авто подбирает размер кэша с учётом свободного места на диске.",
             ))
             .child(
@@ -494,10 +561,10 @@ impl SettingsWindow {
                     )],
                     cx,
                 )
-                .child(button(
+                .child(self.button(
                     "cache-fixed",
                     "Фиксированный",
-                    custom,
+                    ButtonKind::Choice(custom),
                     self.field_available(edit.field()),
                     Command::Custom(edit),
                     cx,
@@ -509,13 +576,14 @@ impl SettingsWindow {
     }
 
     fn editor(&self, edit: EditField, id: &'static str, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let unit = match edit {
             EditField::Download | EditField::Upload => Some("МиБ/с"),
             EditField::CacheLimit => Some("ГиБ"),
             _ => None,
         };
         if self.model.config_error.is_some() {
-            return body(edit.value(&self.model));
+            return body(palette, edit.value(&self.model));
         }
         let input = self.controls().editors[&edit].input.clone();
         button_bar()
@@ -530,12 +598,12 @@ impl SettingsWindow {
                             .max_w_full()
                             .child(input),
                     )
-                    .children(unit.map(body)),
+                    .children(unit.map(|unit| body(palette, unit))),
             )
-            .child(button(
+            .child(self.button(
                 id,
                 "Сохранить",
-                false,
+                ButtonKind::Action,
                 self.field_available(edit.field()),
                 Command::Save(edit),
                 cx,
@@ -547,15 +615,16 @@ impl SettingsWindow {
         actions: &[(&'static str, &'static str, SettingsAction)],
         cx: &mut Context<Self>,
     ) -> Div {
+        let palette = self.palette;
         column()
             .gap_1()
             .child(
                 button_bar().children(actions.iter().map(|&(id, label, action)| {
                     let id = ElementId::Name(format!("action-{id}").into());
-                    button(
+                    self.button(
                         id,
                         label,
-                        false,
+                        ButtonKind::Action,
                         self.action_available(action),
                         Command::Action(action),
                         cx,
@@ -568,11 +637,12 @@ impl SettingsWindow {
                 } else {
                     "Готово"
                 };
-                status(self.action_status.get(&action), label)
+                status(palette, self.action_status.get(&action), label)
             }))
     }
 
     fn confirmation_view(&self, confirmation: &Confirmation, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let (title, description, accept) = match confirmation {
             Confirmation::CacheFolder { .. } => (
                 "Сменить папку кэша?",
@@ -620,9 +690,25 @@ impl SettingsWindow {
             ),
             Confirmation::Action(_) => unreachable!("confirmation action"),
         };
-        let cancel = button("confirm-cancel", "Отмена", false, true, Command::Cancel, cx)
+        let cancel = self
+            .button(
+                "confirm-cancel",
+                "Отмена",
+                ButtonKind::Action,
+                true,
+                Command::Cancel,
+                cx,
+            )
             .track_focus(&self.controls().cancel);
-        let confirm = button("confirm-submit", accept, true, true, Command::Confirm, cx)
+        let confirm = self
+            .button(
+                "confirm-submit",
+                accept,
+                ButtonKind::Primary,
+                true,
+                Command::Confirm,
+                cx,
+            )
             .track_focus(&self.controls().confirm);
         let (paths, buttons) = if let Confirmation::CacheFolder {
             effective,
@@ -630,18 +716,19 @@ impl SettingsWindow {
         } = confirmation
         {
             let paths = [
-                body(format!("Текущая папка\n{effective}")),
-                body(format!("Новая папка\n{selected}")),
+                body(palette, format!("Текущая папка\n{effective}")),
+                body(palette, format!("Новая папка\n{selected}")),
             ];
-            let clear = button(
-                "confirm-clear-old-cache",
-                "Очистить прежний кэш",
-                false,
-                true,
-                Command::ClearOldCache,
-                cx,
-            )
-            .track_focus(&self.controls().clear_old_cache);
+            let clear = self
+                .button(
+                    "confirm-clear-old-cache",
+                    "Очистить прежний кэш",
+                    ButtonKind::Action,
+                    true,
+                    Command::ClearOldCache,
+                    cx,
+                )
+                .track_focus(&self.controls().clear_old_cache);
             (
                 Some(paths),
                 button_bar().child(confirm).child(clear).child(cancel),
@@ -672,8 +759,8 @@ impl SettingsWindow {
                     .p_4()
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(rgb(BORDER))
-                    .bg(rgb(PANEL))
+                    .border_color(rgb(palette.border))
+                    .bg(rgb(palette.dialog))
                     .child(
                         div()
                             .text_size(px(19.))
@@ -682,23 +769,122 @@ impl SettingsWindow {
                     )
                     .children(paths.into_iter().flatten())
                     .when(deferred, |dialog| {
-                        dialog.child(body("Папка сменится после завершения текущего сеанса."))
+                        dialog.child(body(
+                            palette,
+                            "Папка сменится после завершения текущего сеанса.",
+                        ))
                     })
-                    .child(body(description))
+                    .child(body(palette, description))
                     .child(buttons),
             )
     }
+    fn toggle(
+        &self,
+        id: &'static str,
+        on: bool,
+        enabled: bool,
+        change: SettingsChange,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let kind = if on {
+            ButtonKind::Choice(true)
+        } else {
+            ButtonKind::Action
+        };
+        button_bar().child(self.button(
+            id,
+            if on {
+                "Включено"
+            } else {
+                "Выключено"
+            },
+            kind,
+            enabled,
+            Command::Change(change),
+            cx,
+        ))
+    }
+
+    fn button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        kind: ButtonKind,
+        enabled: bool,
+        command: Command,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let palette = self.palette;
+        let (background, foreground, hover, focus) = match kind {
+            ButtonKind::Action => (
+                Some(palette.elevated),
+                palette.text,
+                palette.hover,
+                palette.focus,
+            ),
+            ButtonKind::Choice(false) => (None, palette.muted, palette.hover, palette.focus),
+            ButtonKind::Choice(true) => (
+                Some(palette.selected),
+                palette.accent,
+                palette.selected_hover,
+                palette.focus,
+            ),
+            ButtonKind::Primary => (
+                Some(palette.primary),
+                palette.primary_text,
+                palette.primary_hover,
+                palette.primary_text,
+            ),
+        };
+        div()
+            .id(id)
+            .min_h(px(30.))
+            .px(px(9.))
+            .py(px(4.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(5.))
+            .border_1()
+            .border_color(rgba(0))
+            .when_some(background, |button, color| button.bg(rgb(color)))
+            .text_color(rgb(foreground))
+            .tab_index(0)
+            .tab_stop(enabled)
+            .when(!enabled, |button| button.opacity(0.65))
+            .when(enabled, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(hover)))
+                    .when(self.keyboard_focus, |button| {
+                        button.focus(move |style| style.border_color(rgb(focus)))
+                    })
+                    .on_click(cx.listener(move |view, event, window, cx| {
+                        if matches!(event, gpui::ClickEvent::Mouse(_)) {
+                            set_keyboard_focus(&mut view.keyboard_focus, false, cx);
+                        }
+                        view.dispatch(command.clone(), window, cx);
+                    }))
+            })
+            .child(label.into())
+    }
+}
+
+enum ButtonKind {
+    Action,
+    Choice(bool),
+    Primary,
 }
 
 fn column() -> Div {
     div().flex().flex_col().min_w_0()
 }
 
-fn body(text: impl Into<SharedString>) -> Div {
+fn body(palette: Palette, text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.))
         .line_height(px(17.))
-        .text_color(rgb(MUTED))
+        .text_color(rgb(palette.muted))
         .child(text.into())
 }
 
@@ -706,80 +892,23 @@ fn button_bar() -> Div {
     div().flex().flex_wrap().items_center().gap(px(6.))
 }
 
-fn status(status: Option<&SettingsStatus>, applied: &'static str) -> Option<Div> {
+fn status(palette: Palette, status: Option<&SettingsStatus>, applied: &'static str) -> Option<Div> {
     let (label, color): (SharedString, _) = match status {
         None | Some(SettingsStatus::Idle) => return None,
-        Some(SettingsStatus::Applying) => ("Применяется…".into(), MUTED),
-        Some(SettingsStatus::Applied) => (applied.into(), ACCENT),
+        Some(SettingsStatus::Applying) => ("Применяется…".into(), palette.muted),
+        Some(SettingsStatus::Applied) => (applied.into(), palette.accent),
         Some(SettingsStatus::NextSession) => (
             "Сохранено. Вступит в силу со следующего сеанса.".into(),
-            WARNING,
+            palette.warning,
         ),
-        Some(SettingsStatus::Error(message)) => (message.clone().into(), ERROR),
+        Some(SettingsStatus::Error(message)) => (message.clone().into(), palette.error),
     };
     Some(div().text_size(px(12.)).text_color(rgb(color)).child(label))
 }
 
-fn disk_stat(label: &'static str, value: String) -> Div {
+fn disk_stat(palette: Palette, label: &'static str, value: String) -> Div {
     column()
         .gap_1()
-        .child(body(label))
+        .child(body(palette, label))
         .child(div().child(value))
-}
-
-fn toggle(
-    id: &'static str,
-    on: bool,
-    enabled: bool,
-    change: SettingsChange,
-    cx: &mut Context<SettingsWindow>,
-) -> Div {
-    button_bar().child(button(
-        id,
-        if on {
-            "Включено"
-        } else {
-            "Выключено"
-        },
-        on,
-        enabled,
-        Command::Change(change),
-        cx,
-    ))
-}
-
-fn button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    selected: bool,
-    enabled: bool,
-    command: Command,
-    cx: &mut Context<SettingsWindow>,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .min_h(px(30.))
-        .px(px(9.))
-        .py(px(4.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(5.))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(if selected { SELECTED } else { PANEL }))
-        .text_color(rgb(if selected { ACCENT } else { TEXT }))
-        .tab_index(0)
-        .tab_stop(enabled)
-        .focus(|style| style.border_color(rgb(ACCENT)))
-        .when(!enabled, |button| button.opacity(0.65))
-        .when(enabled, |button| {
-            button
-                .cursor_pointer()
-                .hover(|style| style.bg(rgb(HOVER)))
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.dispatch(command.clone(), window, cx);
-                }))
-        })
-        .child(label.into())
 }

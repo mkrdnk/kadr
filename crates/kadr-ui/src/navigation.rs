@@ -1,16 +1,13 @@
 //! Sidebar presentation. The parent owns collapse state and source dialogs.
 
-use gpui::{
-    Context, Div, FontWeight, Render, SharedString, Stateful, Window, div, prelude::*, px, rgb,
-};
+use gpui::{Context, Div, Render, SharedString, Stateful, Window, div, prelude::*, px, rgb};
 
-use super::{
-    ACCENT, Command, ELEVATED, HOVER, KadrView, MUTED, SELECTED, SELECTED_HOVER, SIDEBAR, Section,
-    TEXT, UiEvent, icon,
-};
+use super::{Command, KadrView, Palette, Section, UiEvent, icon};
+use crate::icons::sidebar_brand;
 
 impl KadrView {
     pub(super) fn navigation(&self, width: f32, collapsed: bool, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
         let page = self.page();
         div()
             .flex()
@@ -20,43 +17,8 @@ impl KadrView {
             .px(px(if collapsed { 8. } else { 12. }))
             .pt(px(16.))
             .pb(px(12.))
-            .bg(rgb(SIDEBAR))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .when(collapsed, |header| header.justify_center())
-                    .h(px(38.))
-                    .mb(px(16.))
-                    .when(!collapsed, |header| {
-                        header.child(
-                            self.action("brand", Command::Navigate(Section::Home), true, cx)
-                                .flex()
-                                .items_center()
-                                .px_1()
-                                .text_size(px(27.))
-                                .font_weight(FontWeight::BOLD)
-                                .child("kadr")
-                                .child(div().text_color(rgb(ACCENT)).child(".")),
-                        )
-                    })
-                    .child(with_tooltip(
-                        self.action("toggle-sidebar", Command::ToggleSidebar, true, cx)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(34.))
-                            .flex_shrink_0()
-                            .hover(|style| style.bg(rgb(HOVER)))
-                            .child(icon("panel-left", 18., MUTED)),
-                        if collapsed {
-                            "Развернуть боковую панель"
-                        } else {
-                            "Свернуть боковую панель"
-                        },
-                    )),
-            )
+            .bg(rgb(palette.sidebar))
+            .child(self.navigation_header(collapsed, sidebar_is_automatic(width), cx))
             .child(with_tooltip(
                 self.action("open-search", Command::OpenSearch, true, cx)
                     .flex()
@@ -65,20 +27,20 @@ impl KadrView {
                     .h(px(36.))
                     .px(px(if collapsed { 0. } else { 8. }))
                     .mb(px(14.))
-                    .bg(rgb(ELEVATED))
-                    .text_color(rgb(MUTED))
+                    .bg(rgb(palette.elevated))
+                    .text_color(rgb(palette.muted))
                     .text_size(px(12.))
                     .when(collapsed, |item| item.justify_center())
-                    .child(icon("search", 17., MUTED))
+                    .child(icon("search", 17., palette.muted))
                     .when(!collapsed, |item| {
                         item.child(div().flex_1().min_w_0().child("Поиск")).child(
                             div()
                                 .text_size(px(10.))
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(palette.muted))
                                 .child(shortcut("K")),
                         )
                     })
-                    .hover(|item| item.bg(rgb(HOVER))),
+                    .hover(move |item| item.bg(rgb(palette.hover))),
                 format!("Поиск · {}", shortcut("K")),
             ))
             .children(
@@ -94,7 +56,7 @@ impl KadrView {
                         label
                             .px_2()
                             .text_size(px(10.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(palette.muted))
                             .child("БИБЛИОТЕКА")
                     }),
             )
@@ -113,9 +75,9 @@ impl KadrView {
                     .my(px(1.))
                     .px(px(if collapsed { 0. } else { 8. }))
                     .text_size(px(11.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(palette.muted))
                     .when(collapsed, |item| item.justify_center())
-                    .child(icon("link", 17., MUTED))
+                    .child(icon("link", 17., palette.muted))
                     .when(!collapsed, |item| {
                         item.child(
                             div()
@@ -125,7 +87,7 @@ impl KadrView {
                                 .child("Открыть источник…"),
                         )
                     })
-                    .hover(|item| item.bg(rgb(HOVER)).text_color(rgb(TEXT))),
+                    .hover(move |item| item.bg(rgb(palette.hover)).text_color(rgb(palette.text))),
                 format!("Открыть источник… · {}", shortcut("O")),
             ))
             .child(with_tooltip(
@@ -143,6 +105,49 @@ impl KadrView {
                 ),
                 format!("Настройки · {}", shortcut(",")),
             ))
+    }
+
+    fn navigation_header(&self, collapsed: bool, automatic: bool, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
+        let stack_controls = collapsed && !automatic;
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .when(automatic, |header| header.justify_center())
+            .when(stack_controls, |header| header.flex_col())
+            .h(px(if stack_controls { 54. } else { 38. }))
+            .mb(px(if stack_controls { 0. } else { 16. }))
+            .child(with_tooltip(
+                self.action("brand", Command::Navigate(Section::Home), true, cx)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_shrink_0()
+                    .h(px(if stack_controls { 24. } else { 34. }))
+                    .when(collapsed, |button| button.w(px(44.)).overflow_hidden())
+                    .when(!collapsed, |button| button.px(px(3.)))
+                    .child(sidebar_brand(collapsed, palette)),
+                Section::Home.title(),
+            ))
+            .when(!automatic, |header| {
+                header.child(with_tooltip(
+                    self.action("toggle-sidebar", Command::ToggleSidebar, true, cx)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(34.))
+                        .h(px(if stack_controls { 28. } else { 34. }))
+                        .flex_shrink_0()
+                        .hover(move |style| style.bg(rgb(palette.hover)))
+                        .child(icon("panel-left", 18., palette.muted)),
+                    if collapsed {
+                        "Развернуть боковую панель"
+                    } else {
+                        "Свернуть боковую панель"
+                    },
+                ))
+            })
     }
 
     fn navigation_item(
@@ -172,7 +177,12 @@ impl KadrView {
         selected: bool,
         collapsed: bool,
     ) -> Stateful<Div> {
-        let fg = if selected { ACCENT } else { MUTED };
+        let palette = self.palette;
+        let fg = if selected {
+            palette.accent
+        } else {
+            palette.muted
+        };
         button
             .flex()
             .items_center()
@@ -183,16 +193,28 @@ impl KadrView {
             .text_size(px(12.))
             .text_color(rgb(fg))
             .when(collapsed, |item| item.justify_center())
-            .when(selected, |item| item.bg(rgb(SELECTED)))
+            .when(selected, |item| item.bg(rgb(palette.selected)))
             .hover(move |item| {
-                item.bg(rgb(if selected { SELECTED_HOVER } else { 0x242428 }))
-                    .text_color(rgb(if selected { ACCENT } else { TEXT }))
+                item.bg(rgb(if selected {
+                    palette.selected_hover
+                } else {
+                    palette.hover
+                }))
+                .text_color(rgb(if selected {
+                    palette.accent
+                } else {
+                    palette.text
+                }))
             })
             .child(icon(symbol, 17., fg))
             .when(!collapsed, |item| {
                 item.child(div().flex_1().min_w_0().truncate().child(label))
             })
     }
+}
+
+pub(super) fn sidebar_is_automatic(width: f32) -> bool {
+    width < 600.
 }
 
 pub(super) fn sidebar_width(width: f32, collapsed: bool) -> f32 {
@@ -239,15 +261,18 @@ fn with_tooltip(button: Stateful<Div>, label: impl Into<SharedString>) -> Statef
 struct NavigationTooltip(SharedString);
 
 impl Render for NavigationTooltip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::for_window(window, cx);
         div()
             .px_3()
             .py_2()
             .rounded(px(5.))
-            .bg(rgb(ELEVATED))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .bg(rgb(palette.elevated))
             .shadow_md()
             .text_size(px(12.))
-            .text_color(rgb(TEXT))
+            .text_color(rgb(palette.text))
             .child(self.0.clone())
     }
 }
@@ -256,6 +281,12 @@ impl Render for NavigationTooltip {
 mod tests {
     use super::*;
     use gpui::AssetSource;
+
+    #[test]
+    fn sidebar_collapses_automatically_below_600() {
+        assert!(sidebar_is_automatic(599.));
+        assert!(!sidebar_is_automatic(600.));
+    }
 
     #[test]
     fn collapsed_width_is_independent_of_window_width() {

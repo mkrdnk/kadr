@@ -59,10 +59,10 @@ impl ModalFocus {
 }
 
 pub(super) fn surface(
+    palette: Palette,
     viewport_width: f32,
     viewport_height: f32,
-    preferred_width: f32,
-    preferred_height: f32,
+    preferred_size: (f32, f32),
     header: Div,
     body: Stateful<Div>,
     footer: Div,
@@ -70,8 +70,8 @@ pub(super) fn surface(
     let (width, height) = bounded_size(
         viewport_width,
         viewport_height,
-        preferred_width,
-        preferred_height,
+        preferred_size.0,
+        preferred_size.1,
     );
     let radius = px(10.);
     div()
@@ -82,7 +82,7 @@ pub(super) fn surface(
         .min_w_0()
         .min_h_0()
         .rounded(radius)
-        .bg(rgb(0x252528))
+        .bg(rgb(palette.dialog))
         .shadow(vec![gpui::BoxShadow {
             color: rgba(0x00000080).into(),
             offset: gpui::point(px(0.), px(12.)),
