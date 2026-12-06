@@ -17,16 +17,17 @@ mod transfer;
 
 pub(super) use files::inside_namespace as inside_download_namespace;
 
+pub(super) fn download_copy_present(copy: &kadr_storage::DownloadCopy) -> bool {
+    files::ready_file(copy).is_ok()
+}
+
 const QUEUE_UNAVAILABLE: &str =
     "Очередь загрузок недоступна. Проверьте доступ к локальным данным или другое окно Kadr.";
 const COPY_UNAVAILABLE: &str =
     "Скачанный файл недоступен. Проверьте папку загрузок или подключите диск.";
 const ACTION_CHANGED: &str = "Состояние загрузок изменилось. Обновите список и повторите действие.";
 
-#[allow(
-    dead_code,
-    reason = "download source selection submits validated inputs through this contract"
-)]
+#[derive(Clone)]
 pub(super) struct ResolvedDownload {
     pub(super) target: PlaybackTarget,
     pub(super) selection: Selection,
@@ -147,10 +148,6 @@ impl Worker {
         Ok(())
     }
 
-    #[allow(
-        dead_code,
-        reason = "entry point for the managed download source selector"
-    )]
     pub(super) fn enqueue_downloads(
         &mut self,
         media: &Media,
@@ -295,7 +292,7 @@ impl Worker {
                 .map_err(|error| error.to_string())?;
             let prepared =
                 PreparedTorrent::from_bytes(bytes.into()).map_err(|error| error.to_string())?;
-            (Some(prepared), Some(0))
+            (Some(Arc::new(prepared)), Some(0))
         } else {
             (None, None)
         };
@@ -633,6 +630,7 @@ impl Worker {
             .flatten();
         Ok(Downloads {
             titles,
+            queue_owner: self.downloads.lock.is_some(),
             directory,
             default_directory,
             data_directory: self.paths.data_dir().to_owned(),

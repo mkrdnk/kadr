@@ -391,6 +391,9 @@ impl Worker {
             != self.settings.preferred_resolution
             || next.preferred_language != self.settings.preferred_language
             || next.subtitles != self.settings.subtitles;
+        if catalog_changed || proxy_changed || network_changed || download_directory_changed {
+            self.download_sources.cancel();
+        }
         if catalog_changed
             || proxy_changed
             || cache_update.is_some()

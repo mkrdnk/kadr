@@ -25,6 +25,7 @@ pub use trakt::is_public_catalog_image;
 
 use kadr_core::catalog::{Episode, ExternalRating, Media, MediaKind};
 use reqwest::header::HeaderValue;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{fmt, time::Duration};
 pub use tokio_util::sync::CancellationToken;
@@ -34,6 +35,24 @@ const BODY_LIMIT: usize = 4 * 1024 * 1024;
 const SEARCH_LIMIT: usize = 20;
 const TRAKT: &str = "https://api.trakt.tv";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Details and the release dates from the same Trakt response. Older cached
+/// cards have no dates, and their episodes remain browsable.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct MediaDetails {
+    #[serde(flatten)]
+    pub media: Media,
+    #[serde(default)]
+    pub episode_airings: Option<Vec<EpisodeAiring>>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct EpisodeAiring {
+    pub season: u16,
+    pub number: u16,
+    /// Validated UTC Unix timestamp in seconds.
+    pub first_aired_at: i64,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
@@ -213,6 +232,17 @@ impl Client {
         previous_ratings: Vec<ExternalRating>,
         cancel: &CancellationToken,
     ) -> Result<Media, Error> {
+        self.refresh_details_with_airings(id, previous_ratings, cancel)
+            .await
+            .map(|details| details.media)
+    }
+
+    pub async fn refresh_details_with_airings(
+        &self,
+        id: &str,
+        previous_ratings: Vec<ExternalRating>,
+        cancel: &CancellationToken,
+    ) -> Result<MediaDetails, Error> {
         self.ready(cancel)?;
         let (kind, number) = trakt::provider_id(id)?;
         let data = self
@@ -225,10 +255,11 @@ impl Client {
             return Err(Error::InvalidResponse);
         }
         let mut media = trakt::media(&data, kind).ok_or(Error::NotFound)?;
+        let mut episode_airings = None;
         if kind == MediaKind::Series {
-            let mut url = trakt::endpoint(&["shows", &number.to_string(), "seasons"])?;
-            url.set_query(Some("extended=episodes,full"));
-            media.episodes = trakt::episodes(&self.json(url, cancel).await?)?;
+            let (episodes, airings) = self.episode_details(id, cancel).await?;
+            media.episodes = episodes;
+            episode_airings = Some(airings);
         }
         // Ratings are optional enrichment, not a prerequisite for keeping the
         // successfully loaded card. Cancellation still terminates the request.
@@ -240,7 +271,27 @@ impl Client {
             Err(_) => previous_ratings,
         };
         self.ready(cancel)?;
-        Ok(media)
+        Ok(MediaDetails {
+            media,
+            episode_airings,
+        })
+    }
+
+    /// Fetch only episode metadata when an opened local snapshot predates the
+    /// release dates or the details cache has been evicted.
+    pub async fn episode_details(
+        &self,
+        id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(Vec<Episode>, Vec<EpisodeAiring>), Error> {
+        self.ready(cancel)?;
+        let (kind, number) = trakt::provider_id(id)?;
+        if kind != MediaKind::Series {
+            return Err(Error::InvalidId);
+        }
+        let mut url = trakt::endpoint(&["shows", &number.to_string(), "seasons"])?;
+        url.set_query(Some("extended=episodes,full"));
+        trakt::episodes_with_airings(&self.json(url, cancel).await?)
     }
 
     async fn json(&self, url: Url, cancel: &CancellationToken) -> Result<Value, Error> {

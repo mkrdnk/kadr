@@ -255,6 +255,7 @@ fn browse_cancellation_is_independent_from_search_and_source_discovery() {
         genre_stop: shutdown.child_token(),
         movie_prefetch_stop: catalog_stop.child_token(),
         catalog_stop,
+        download_source_request: None,
         source_stop: shutdown.child_token(),
         playback_stop: shutdown.child_token(),
         next_episode_stop: shutdown.child_token(),
@@ -320,6 +321,25 @@ fn browse_cancellation_is_independent_from_search_and_source_discovery() {
         !browse.is_cancelled(),
         "catalog settings are applied only after successful persistence"
     );
+    assert!(engine.dispatch(Command::Play { resume: false }));
+    let playback = receiver.try_recv().unwrap().cancel;
+    for request in [1, 2] {
+        assert!(engine.dispatch(Command::FindDownloadSources {
+            request,
+            media_id: "trakt:movie:1".into(),
+            selection: DownloadSelection::Film,
+        }));
+        let discovery = receiver.try_recv().unwrap().cancel;
+        assert!(engine.dispatch(Command::PrepareDownload {
+            request,
+            choices: vec![1],
+        }));
+        let preparation = receiver.try_recv().unwrap().cancel;
+        assert!(engine.dispatch(Command::CancelDownloadSources { request }));
+        assert!(discovery.is_cancelled() && preparation.is_cancelled());
+        assert!(!playback.is_cancelled());
+        receiver.try_recv().unwrap();
+    }
     assert!(engine.dispatch(Command::Browse));
     let browse = receiver.try_recv().unwrap().cancel;
     engine.cancel();

@@ -8,12 +8,14 @@ use crate::resolver::{
 use kadr_core::sources::{SourcePreferences as RankPreferences, match_source, rank_and_dedup};
 
 mod commons;
+mod download_sources;
 mod manual;
 mod movie_prefetch;
 mod popcorn;
 mod recommendation;
 mod torznab;
 
+pub(super) use download_sources::{DownloadSourceAnswer, DownloadSourcePicker};
 pub(super) use popcorn::unique_video_hint;
 pub(super) use recommendation::playback_preference_rank;
 
@@ -409,9 +411,14 @@ impl Worker {
         self.episode.clone()
     }
 
-    fn registry(&self, query: &MediaQuery) -> ProviderRegistry {
+    fn registry(
+        &self,
+        query: &MediaQuery,
+        popcorn_only: bool,
+        download_tracker: Option<&tracker::Account>,
+    ) -> ProviderRegistry {
         let mut registry = ProviderRegistry::default();
-        if self.popcorn_only {
+        if popcorn_only {
             if self.settings.catalog_enabled && self.settings.network.torrents_enabled {
                 registry.register(popcorn::Provider {
                     index: kadr_catalog::popcorn::Index::Popcorn,
@@ -461,15 +468,19 @@ impl Worker {
         }
         if self.tracker_allowed() {
             registry.register(RuTrackerProvider {
-                account: self.tracker.clone(),
+                account: download_tracker.unwrap_or(&self.tracker).clone(),
                 vault: self.tracker_vault.clone(),
                 preferences: rank_preferences(&self.source_preferences),
-                warm: self
-                    .discovery
-                    .movie_prefetch
-                    .as_ref()
-                    .filter(|p| p.matches(query))
-                    .map(|p| p.result()),
+                warm: download_tracker
+                    .is_none()
+                    .then(|| {
+                        self.discovery
+                            .movie_prefetch
+                            .as_ref()
+                            .filter(|p| p.matches(query))
+                            .map(|p| p.result())
+                    })
+                    .flatten(),
             });
         }
         if self.settings.catalog_enabled && self.settings.network.torrents_enabled {
@@ -525,7 +536,9 @@ impl Worker {
         if force {
             self.discovery.cancel_movie_prefetch();
         }
-        let providers = self.registry(&query).available(&query);
+        let providers = self
+            .registry(&query, self.popcorn_only, None)
+            .available(&query);
         let popcorn_missing_id = (self.popcorn_only || self.source_preferences.popcorn_enabled)
             && self.settings.catalog_enabled
             && self.settings.network.torrents_enabled
@@ -734,6 +747,7 @@ impl Worker {
             self.storage.save_source_preferences(&preferences)
         });
         if saved.is_ok() {
+            self.download_sources.cancel();
             let tracker_changed =
                 self.source_preferences.rutracker_enabled != preferences.rutracker_enabled;
             settings::apply_playback_preferences(&self.settings, &mut preferences);
@@ -764,7 +778,7 @@ impl Worker {
             && state.ranked.iter().any(|(handle, source)| {
                 *handle == index
                     && self
-                        .registry(&query)
+                        .registry(&query, self.popcorn_only, None)
                         .available(&query)
                         .iter()
                         .any(|provider| {

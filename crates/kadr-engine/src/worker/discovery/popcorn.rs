@@ -253,11 +253,11 @@ impl Worker {
                     };
                     Origin::Manual {
                         source,
-                        prepared: Some(prepared),
+                        prepared: Some(Arc::new(prepared)),
                     }
                 } else {
                     Origin::RemoteTorrent {
-                        prepared,
+                        prepared: Arc::new(prepared),
                         kind: SourceKind::Magnet,
                     }
                 };
