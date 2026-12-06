@@ -1,8 +1,8 @@
 //! Native cinema pages. All titles, artwork and progress come from the controller.
 
 use gpui::{
-    Context, Div, ElementId, FontWeight, KeyDownEvent, ObjectFit, Stateful, Window, div, img,
-    linear_color_stop, linear_gradient, prelude::*, px, rgb, rgba,
+    Context, Div, ElementId, FontWeight, ImageSource, KeyDownEvent, ObjectFit, Stateful, Window,
+    div, img, linear_color_stop, linear_gradient, prelude::*, px, rgb, rgba,
 };
 
 use super::{
@@ -56,16 +56,7 @@ impl KadrView {
         )
     }
 
-    fn cinema_images_enabled(&self) -> bool {
-        self.catalog_enabled()
-    }
-
-    pub(super) fn cinema_backdrop(
-        &self,
-        backdrop: Option<&str>,
-        poster: Option<&str>,
-        height: f32,
-    ) -> Div {
+    pub(super) fn cinema_backdrop(&self, source: Option<ImageSource>, height: f32) -> Div {
         let palette = self.palette;
         div()
             .absolute()
@@ -75,17 +66,14 @@ impl KadrView {
             .h(px(height))
             .overflow_hidden()
             .bg(rgb(palette.panel))
-            .when_some(
-                backdrop_image_url(backdrop, poster, self.cinema_images_enabled()),
-                |backdrop, url| {
-                    backdrop.child(
-                        img(url)
-                            .size_full()
-                            .object_fit(ObjectFit::Cover)
-                            .opacity(if palette.is_dark { 0.36 } else { 0.24 }),
-                    )
-                },
-            )
+            .when_some(source, |backdrop, source| {
+                backdrop.child(
+                    img(source)
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .opacity(if palette.is_dark { 0.36 } else { 0.24 }),
+                )
+            })
             .child(div().absolute().inset_0().bg(linear_gradient(
                 90.,
                 linear_color_stop(rgba((palette.background << 8) | 0xf5), 0.),
@@ -101,6 +89,8 @@ impl KadrView {
     fn cinema_hero(&self, width: f32, row: &ResumeRow, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let poster = row.poster_url.as_deref();
+        let backdrop = self.backdrop_source(&row.media_id, None, poster);
+        let show_placeholder = backdrop.is_none() && poster.is_none();
         let event = row.open_event();
         let enabled = self.model.can_open_resume();
         let progress_width = (width - 48.).clamp(1., 280.);
@@ -110,8 +100,8 @@ impl KadrView {
             .min_h(px(240.))
             .rounded_lg()
             .overflow_hidden()
-            .child(self.cinema_backdrop(None, poster, 340.))
-            .when(poster.is_none(), |hero| {
+            .child(self.cinema_backdrop(backdrop, 340.))
+            .when(show_placeholder, |hero| {
                 hero.child(
                     div()
                         .absolute()
@@ -291,7 +281,12 @@ impl KadrView {
                 .when_some(focus.filter(|_| enabled), |card, (play, _)| {
                     card.track_focus(play)
                 })
-                .child(self.poster_image(row.poster_url.as_deref(), kind, poster_width))
+                .child(self.poster_image(
+                    &row.media_id,
+                    row.poster_url.as_deref(),
+                    kind,
+                    poster_width,
+                ))
                 // Give GPUI's ellipsis measurement the poster width during intrinsic layout.
                 .child(poster_title(row.title.clone()).w(px(poster_width)).mt_2())
                 .when_some(row.episode, |card, episode| {
@@ -438,7 +433,7 @@ impl KadrView {
         let event = UiEvent::OpenMedia(media.id.clone());
         let enabled = self.accepts(&event);
         self.poster_action(("cinema-card", index), Command::Emit(event), enabled, cx)
-            .child(self.poster_image(media.poster_url.as_deref(), media.kind, width))
+            .child(self.cinema_poster(media, width))
             .child(poster_title(media.title.clone()).mt_2())
             .when_some(card_metadata(media, show_kind), |card, metadata| {
                 card.child(
@@ -452,7 +447,7 @@ impl KadrView {
     }
 
     pub(super) fn cinema_poster(&self, media: &MediaCard, width: f32) -> Div {
-        self.poster_image(media.poster_url.as_deref(), media.kind, width)
+        self.poster_image(&media.id, media.poster_url.as_deref(), media.kind, width)
     }
 
     fn cinema_browse_state(&self, cx: &mut Context<Self>) -> Div {
@@ -584,19 +579,6 @@ fn card_metadata(media: &MediaCard, show_kind: bool) -> Option<String> {
     } else {
         media.year.map(|year| year.to_string())
     }
-}
-
-fn image_url(url: Option<&str>, enabled: bool) -> Option<String> {
-    url.filter(|url| enabled && (url.starts_with("https://") || url.starts_with("http://")))
-        .map(str::to_owned)
-}
-
-fn backdrop_image_url(
-    backdrop: Option<&str>,
-    poster: Option<&str>,
-    enabled: bool,
-) -> Option<String> {
-    image_url(backdrop, enabled).or_else(|| image_url(poster, enabled))
 }
 
 fn measured_progress(row: &ResumeRow) -> Option<(u64, u64)> {
@@ -748,46 +730,6 @@ mod tests {
                 layout.card_width() * layout.columns as f32 + 14. * (layout.columns - 1) as f32;
             assert!((used - layout.inner).abs() < 0.01);
         }
-    }
-
-    #[test]
-    fn image_requests_require_opt_in_and_public_urls() {
-        assert_eq!(
-            image_url(Some("https://example.org/poster.jpg"), true),
-            Some("https://example.org/poster.jpg".into())
-        );
-        assert!(image_url(Some("https://example.org/poster.jpg"), false).is_none());
-        assert!(image_url(Some("file:///private/poster.jpg"), true).is_none());
-        assert!(image_url(None, true).is_none());
-    }
-
-    #[test]
-    fn backdrop_prefers_wide_image_and_preserves_poster_fallback_and_privacy_gate() {
-        let wide = Some("https://example.org/backdrop.jpg");
-        let poster = Some("https://example.org/poster.jpg");
-        assert_eq!(backdrop_image_url(wide, poster, true).as_deref(), wide);
-        assert_eq!(backdrop_image_url(None, poster, true).as_deref(), poster);
-        assert_eq!(
-            backdrop_image_url(Some("file:///private/image.jpg"), poster, true).as_deref(),
-            poster
-        );
-        assert!(backdrop_image_url(wide, poster, false).is_none());
-        assert!(backdrop_image_url(None, None, true).is_none());
-    }
-
-    #[test]
-    fn cinema_images_require_runtime_catalog_and_confirmed_opt_in() {
-        let mut view = KadrView::new();
-        assert!(!view.cinema_images_enabled());
-        view.catalog_available = true;
-        assert!(!view.cinema_images_enabled());
-        view.settings = Some(crate::SettingsValues::default());
-        assert!(view.cinema_images_enabled());
-        view.settings.as_mut().unwrap().catalog_enabled = false;
-        assert!(!view.cinema_images_enabled());
-        view.settings.as_mut().unwrap().catalog_enabled = true;
-        view.catalog_available = false;
-        assert!(!view.cinema_images_enabled());
     }
 
     #[test]

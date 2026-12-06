@@ -28,8 +28,9 @@ pub use model::*;
 pub use palette::set_theme;
 
 use gpui::{
-    Context, Div, ElementId, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ListState,
-    ScrollHandle, Stateful, Subscription, Window, actions, div, prelude::*, px, rgb, rgba,
+    Context, Div, ElementId, EventEmitter, FocusHandle, Focusable, ImageSource, KeyDownEvent,
+    ListState, ScrollHandle, Stateful, Subscription, Window, actions, div, prelude::*, px, rgb,
+    rgba,
 };
 use icons::icon;
 use model::ShellModel;
@@ -61,6 +62,7 @@ pub struct KadrView {
     library_scroll: [Option<(screens::LibraryFilter, ListState)>; 2],
     settings: Option<SettingsValues>,
     catalog_available: bool,
+    local_artwork: std::collections::HashMap<String, LocalArtwork>,
     detail_open: bool,
     detail_preview: Option<detail::DetailPreview>,
     detail_from: Section,
@@ -201,6 +203,26 @@ impl KadrView {
 
     pub fn set_sidebar_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
         self.sidebar_collapsed = collapsed;
+        cx.notify();
+    }
+
+    /// Replace the validated poster and backdrop paths for one media ID.
+    /// Pass empty artwork to remove the entry. Republishing a path reloads its image.
+    pub fn set_local_artwork(
+        &mut self,
+        media_id: String,
+        artwork: LocalArtwork,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(previous) = self.local_artwork.remove(&media_id) {
+            // Managed artwork can be rewritten at the same path.
+            for path in [previous.poster, previous.backdrop].into_iter().flatten() {
+                ImageSource::from(path).remove_asset(cx);
+            }
+        }
+        if artwork.poster.is_some() || artwork.backdrop.is_some() {
+            self.local_artwork.insert(media_id, artwork);
+        }
         cx.notify();
     }
 

@@ -175,7 +175,7 @@ impl KadrView {
                         })
                     })
                     .when(selected, |row| row.bg(rgb(palette.selected)))
-                    .child(self.poster_image(media.poster_url.as_deref(), media.kind, 31.))
+                    .child(self.cinema_poster(media, 31.))
                     .child(
                         div()
                             .flex_1()

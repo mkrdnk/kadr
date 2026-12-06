@@ -1,6 +1,8 @@
 //! Display-only state. Playback URLs and credentials belong to the controller.
 //! Metadata, public image URLs and user-configured cache paths are display data.
 
+use std::path::PathBuf;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Section {
     #[default]
@@ -274,6 +276,13 @@ pub enum NextEpisodeState {
     Available,
     Preparing,
     Ready,
+}
+
+/// Locally saved title artwork validated by the controller.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalArtwork {
+    pub poster: Option<PathBuf>,
+    pub backdrop: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
