@@ -20,3 +20,6 @@ publish = false
 
 [workspace.dependencies]
 gpui = "=0.2.2"
+
+[profile.dev]
+opt-level = 1
