@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -22,6 +22,36 @@ use crate::posters::{
 pub(crate) struct ArtworkPaths {
     pub poster: Option<PathBuf>,
     pub backdrop: Option<PathBuf>,
+}
+
+pub(crate) struct ArtworkSource {
+    id: String,
+    kind: MediaKind,
+    poster: Option<String>,
+    backdrop: Option<String>,
+}
+
+impl ArtworkSource {
+    pub(crate) fn from_media(media: &Media) -> Self {
+        Self {
+            id: media.id.clone(),
+            kind: media.kind,
+            poster: media.poster_url.clone(),
+            backdrop: media.backdrop_url.clone(),
+        }
+    }
+
+    pub(crate) fn matches(&self, media: &Media) -> bool {
+        self.id == media.id
+            && self.kind == media.kind
+            && self.poster == media.poster_url
+            && self.backdrop == media.backdrop_url
+    }
+
+    pub(crate) fn has_missing(&self, paths: &ArtworkPaths) -> bool {
+        (self.poster.is_some() && paths.poster.is_none())
+            || (self.backdrop.is_some() && paths.backdrop.is_none())
+    }
 }
 
 /// One instance per desktop controller. Clones share pending refreshes.
@@ -57,6 +87,10 @@ enum Title {
 impl Title {
     fn parse(media_id: &str) -> Option<Self> {
         let (kind, id) = media_id.strip_prefix("trakt:")?.split_once(':')?;
+        Self::from_parts(kind, id)
+    }
+
+    fn from_parts(kind: &str, id: &str) -> Option<Self> {
         if id.starts_with('0') || !id.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
@@ -68,10 +102,22 @@ impl Title {
         }
     }
 
-    fn for_media(media: &Media) -> Option<Self> {
-        let title = Self::parse(&media.id)?;
+    fn from_asset_name(name: &str) -> Option<Self> {
+        let (kind, rest) = name.strip_prefix("trakt-")?.split_once('-')?;
+        let (id, asset) = rest.split_once('-')?;
+        if !matches!(
+            asset,
+            "poster.image" | "poster.sum" | "backdrop.image" | "backdrop.sum"
+        ) {
+            return None;
+        }
+        Self::from_parts(kind, id)
+    }
+
+    fn for_source(source: &ArtworkSource) -> Option<Self> {
+        let title = Self::parse(&source.id)?;
         matches!(
-            (title, media.kind),
+            (title, source.kind),
             (Self::Movie(_), MediaKind::Movie) | (Self::Show(_), MediaKind::Series)
         )
         .then_some(title)
@@ -101,17 +147,47 @@ impl Asset {
 
 impl OfflineArtwork {
     pub(crate) fn open(data_directory: &Path) -> io::Result<Self> {
-        Ok(Self(Arc::new(Store {
-            directory: PrivateDirectory::open(&data_directory.join("managed-artwork-v1"))?,
+        PrivateDirectory::open(&data_directory.join("managed-artwork-v1")).map(Self::with_directory)
+    }
+
+    pub(crate) fn open_existing(data_directory: &Path) -> io::Result<Self> {
+        PrivateDirectory::open_existing(&data_directory.join("managed-artwork-v1"))
+            .map(Self::with_directory)
+    }
+
+    fn with_directory(directory: PrivateDirectory) -> Self {
+        Self(Arc::new(Store {
+            directory,
             titles: Mutex::default(),
             downloads: Semaphore::new(2),
-        })))
+        }))
     }
 
     /// Validated local paths, even with no catalog client or disposable cache.
     /// Run off the UI thread and pass PathBuf to the UI as a local image source.
     pub(crate) fn paths(&self, media_id: &str) -> ArtworkPaths {
         Title::parse(media_id).map_or_else(ArtworkPaths::default, |title| self.0.paths(title))
+    }
+
+    /// Reconcile the private namespace before loading or refreshing any titles.
+    /// The caller must keep authoritative membership stable for the whole sweep.
+    pub(crate) fn remove_orphans<'a>(
+        &self,
+        managed: impl IntoIterator<Item = &'a str>,
+    ) -> io::Result<()> {
+        let managed: HashSet<_> = managed.into_iter().filter_map(Title::parse).collect();
+        self.0.directory.write(|writer| {
+            for entry in writer.entries()? {
+                let name = entry?.file_name();
+                if let Some(name) = name.to_str()
+                    && let Some(title) = Title::from_asset_name(name)
+                    && !managed.contains(&title)
+                {
+                    let _ = writer.remove(name);
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Call from the authoritative set of managed titles. Tracking performs
@@ -133,9 +209,9 @@ impl OfflineArtwork {
         &self,
         posters: &Posters,
         tracked: &ManagedArtworkTitle,
-        media: &Media,
+        source: &ArtworkSource,
     ) -> Option<BoxFuture<'static, ArtworkPaths>> {
-        let title = Title::for_media(media)?;
+        let title = Title::for_source(source)?;
         if title != tracked.title {
             return None;
         }
@@ -144,8 +220,8 @@ impl OfflineArtwork {
             return None;
         }
         let urls = [
-            media.poster_url.as_deref().and_then(public_url),
-            media.backdrop_url.as_deref().and_then(public_url),
+            source.poster.as_deref().and_then(public_url),
+            source.backdrop.as_deref().and_then(public_url),
         ];
         if urls.iter().all(Option::is_none) {
             return None;
@@ -371,7 +447,11 @@ mod tests {
         let policy = PosterPolicy::default();
         let posters = Posters::with_cache_directory(policy.clone(), &disposable).unwrap();
         let cache = Cache::open(&disposable).unwrap();
-        assert!(store.refresh(&posters, &tracked, &media).is_none());
+        assert!(
+            store
+                .refresh(&posters, &tracked, &ArtworkSource::from_media(&media))
+                .is_none()
+        );
         assert!(store.paths(&media.id) == ArtworkPaths::default());
 
         enable(&policy);
@@ -380,13 +460,21 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let paths = runtime.block_on(store.refresh(&posters, &tracked, &media).unwrap());
+        let paths = runtime.block_on(
+            store
+                .refresh(&posters, &tracked, &ArtworkSource::from_media(&media))
+                .unwrap(),
+        );
         assert!(paths.poster.is_some());
         assert!(paths.backdrop.is_none());
 
         fs::write(paths.poster.unwrap(), b"broken poster").unwrap();
         cache.put(BACKDROP, &image()).unwrap();
-        let complete = runtime.block_on(store.refresh(&posters, &tracked, &media).unwrap());
+        let complete = runtime.block_on(
+            store
+                .refresh(&posters, &tracked, &ArtworkSource::from_media(&media))
+                .unwrap(),
+        );
         assert!(complete.poster.is_some());
         assert!(complete.backdrop.is_some());
         drop(cache);
@@ -462,10 +550,18 @@ mod tests {
         let mut candidate = media();
         let tracked = store.track(&candidate.id).unwrap();
         candidate.kind = MediaKind::Series;
-        assert!(store.refresh(&posters, &tracked, &candidate).is_none());
+        assert!(
+            store
+                .refresh(&posters, &tracked, &ArtworkSource::from_media(&candidate))
+                .is_none()
+        );
         candidate.kind = MediaKind::Movie;
         candidate.id = "trakt:movie:13".into();
-        assert!(store.refresh(&posters, &tracked, &candidate).is_none());
+        assert!(
+            store
+                .refresh(&posters, &tracked, &ArtworkSource::from_media(&candidate))
+                .is_none()
+        );
     }
 
     #[test]
@@ -497,6 +593,42 @@ mod tests {
     }
 
     #[test]
+    fn reconciliation_after_reopen_removes_only_owned_orphan_assets() {
+        use std::os::unix::fs::symlink;
+
+        let temp = TestDirectory::new();
+        let data = temp.0.join("data");
+        let store = OfflineArtwork::open(&data).unwrap();
+        for id in ["trakt:movie:12", "trakt:show:23"] {
+            let tracked = store.track(id).unwrap();
+            let refresh = store.0.begin(&tracked).unwrap();
+            for asset in [Asset::Poster, Asset::Backdrop] {
+                store
+                    .0
+                    .publish(tracked.title, &refresh.stop, asset, image());
+            }
+        }
+        let unrelated = store.0.directory.path("notes.txt");
+        let ambiguous = store.0.directory.path("trakt-movie-012-poster.image");
+        let symlink_path = store.0.directory.path("trakt-movie-44-poster.image");
+        for path in [&unrelated, &ambiguous] {
+            fs::write(path, b"unrelated").unwrap();
+        }
+        symlink(&unrelated, &symlink_path).unwrap();
+        let orphan_path = store.paths("trakt:movie:12").poster.unwrap();
+        drop(store);
+
+        let reopened = OfflineArtwork::open(&data).unwrap();
+        reopened.remove_orphans(["trakt:show:23"]).unwrap();
+        assert!(!orphan_path.exists());
+        assert!(!orphan_path.with_extension("sum").exists());
+        assert!(reopened.paths("trakt:show:23").backdrop.is_some());
+        assert_eq!(fs::read(unrelated).unwrap(), b"unrelated");
+        assert_eq!(fs::read(ambiguous).unwrap(), b"unrelated");
+        assert!(fs::symlink_metadata(symlink_path).unwrap().is_symlink());
+    }
+
+    #[test]
     fn removal_cancels_a_queued_refresh_before_it_can_fetch() {
         let temp = TestDirectory::new();
         let store = OfflineArtwork::open(&temp.0.join("data")).unwrap();
@@ -506,8 +638,14 @@ mod tests {
         let slots = store.0.downloads.try_acquire_many(2).unwrap();
         let media = media();
         let tracked = store.track(&media.id).unwrap();
-        let result = store.refresh(&posters, &tracked, &media).unwrap();
-        assert!(store.refresh(&posters, &tracked, &media).is_none());
+        let result = store
+            .refresh(&posters, &tracked, &ArtworkSource::from_media(&media))
+            .unwrap();
+        assert!(
+            store
+                .refresh(&posters, &tracked, &ArtworkSource::from_media(&media))
+                .is_none()
+        );
         store.remove(&media.id);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -520,7 +658,11 @@ mod tests {
         });
         assert!(cancelled == ArtworkPaths::default());
         drop(slots);
-        assert!(store.refresh(&posters, &tracked, &media).is_none());
+        assert!(
+            store
+                .refresh(&posters, &tracked, &ArtworkSource::from_media(&media))
+                .is_none()
+        );
         assert!(store.paths(&media.id) == ArtworkPaths::default());
     }
 
@@ -544,7 +686,9 @@ mod tests {
         let posters = Posters::with_cache_directory(policy, &temp.0.join("cache")).unwrap();
         let media = media();
         let tracked = store.track(&media.id).unwrap();
-        let refresh = store.refresh(&posters, &tracked, &media).unwrap();
+        let refresh = store
+            .refresh(&posters, &tracked, &ArtworkSource::from_media(&media))
+            .unwrap();
 
         // Stall the approved route at CONNECT without contacting the CDN.
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -585,6 +729,10 @@ mod tests {
             .unwrap();
         let cancelled = runtime.block_on(refresh);
         assert!(cancelled == ArtworkPaths::default());
-        assert!(store.refresh(&posters, &tracked, &media).is_none());
+        assert!(
+            store
+                .refresh(&posters, &tracked, &ArtworkSource::from_media(&media))
+                .is_none()
+        );
     }
 }

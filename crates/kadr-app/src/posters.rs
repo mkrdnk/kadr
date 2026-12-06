@@ -39,7 +39,8 @@ impl PosterPolicy {
         }
     }
 
-    pub fn apply_event(&self, event: &Event) {
+    /// Returns whether confirmed consent or the transport route changed.
+    pub fn apply_event(&self, event: &Event) -> bool {
         let (enabled, proxy) = match event {
             Event::Ready { settings, .. }
             | Event::PreferencesSaved(settings)
@@ -54,15 +55,18 @@ impl PosterPolicy {
                 result.state.catalog_available && result.state.settings.catalog_enabled,
                 &result.state.settings.catalog_proxy,
             ),
-            _ => return,
+            _ => return false,
         };
         let mut route = self.0.route.lock().unwrap();
-        if route.proxy != *proxy {
+        let route_changed = route.proxy != *proxy;
+        if route_changed {
             route.proxy.clone_from(proxy);
             route.client = None;
             self.0.changed.notify_waiters();
         }
+        let enabled_changed = self.0.enabled.load(Ordering::Acquire) != enabled;
         self.set_enabled(enabled);
+        enabled_changed || route_changed
     }
 
     fn client(&self) -> gpui::http_client::Result<reqwest::Client> {
@@ -79,6 +83,10 @@ pub struct Posters {
     runtime: tokio::runtime::Runtime,
     images: PosterImages,
 }
+
+pub(crate) struct SharedPosters(pub(crate) Arc<Posters>);
+
+impl gpui::Global for SharedPosters {}
 
 #[derive(Clone)]
 pub(crate) struct PosterImages {
@@ -111,6 +119,10 @@ impl Posters {
 
     pub(crate) fn images(&self) -> PosterImages {
         self.images.clone()
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        self.images.enabled()
     }
 
     pub(crate) fn spawn<T: Send + 'static>(
@@ -287,20 +299,21 @@ mod tests {
         let other = PosterPolicy::default();
         let enabled = || policy.0.enabled.load(Ordering::Acquire);
         assert!(!enabled());
-        policy.apply_event(&Event::Ready {
+        assert!(policy.apply_event(&Event::Ready {
             settings: Settings::default(),
             cache: None,
-        });
+        }));
         assert!(enabled());
         assert!(!other.0.enabled.load(Ordering::Acquire));
+        assert!(!policy.apply_event(&Event::PreferencesSaved(Settings::default())));
 
         let disabled_settings = Settings {
             catalog_enabled: false,
             ..Settings::default()
         };
-        policy.apply_event(&Event::PreferencesSaved(disabled_settings));
+        assert!(policy.apply_event(&Event::PreferencesSaved(disabled_settings)));
         assert!(!enabled());
-        policy.apply_event(&Event::Status(Level::Info, "Unrelated feedback".into()));
+        assert!(!policy.apply_event(&Event::Status(Level::Info, "Unrelated feedback".into())));
         assert!(!enabled());
         policy.apply_event(&Event::PreferencesRejected {
             settings: Settings::default(),

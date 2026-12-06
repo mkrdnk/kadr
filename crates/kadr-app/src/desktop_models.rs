@@ -167,6 +167,106 @@ pub(super) fn media_card(media: Media) -> MediaCard {
     }
 }
 
+pub(super) fn managed_media_card(media: Media) -> MediaCard {
+    let mut card = media_card(media);
+    // Managed cards use the validated artwork published by the download controller.
+    card.poster_url = None;
+    card.backdrop_url = None;
+    for episode in &mut card.episodes {
+        episode.screenshot_url = None;
+    }
+    card
+}
+
+pub(super) fn downloads(snapshot: kadr_engine::Downloads) -> kadr_ui::DownloadsView {
+    kadr_ui::DownloadsView {
+        used_bytes: snapshot.used_bytes,
+        free_bytes: snapshot.free_bytes,
+        titles: snapshot
+            .titles
+            .into_iter()
+            .map(|title| kadr_ui::DownloadTitle {
+                media: managed_media_card(title.media),
+                items: title
+                    .items
+                    .into_iter()
+                    .map(|item| kadr_ui::DownloadItem {
+                        id: kadr_ui::DownloadId::new(item.id.as_i64()),
+                        episode: item.episode.map(|episode| (episode.season, episode.number)),
+                        state: download_state(item.state),
+                        verified_bytes: item.verified_bytes,
+                        total_bytes: item.total_bytes,
+                        quality: item.quality,
+                        language: item.language,
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+fn download_state(state: kadr_engine::DownloadState) -> kadr_ui::DownloadState {
+    use kadr_engine::{DownloadFailure as Failure, DownloadState as Engine};
+    use kadr_ui::DownloadState as Ui;
+
+    match state {
+        Engine::Queued => Ui::Queued,
+        Engine::Downloading => Ui::Downloading,
+        Engine::Paused => Ui::Paused,
+        Engine::WaitingForDestination => Ui::WaitingForDestination,
+        Engine::Failed(failure) => Ui::Failed(
+            match failure {
+                Failure::AuthorizationRequired => "Войдите на сайт источника и повторите загрузку.",
+                Failure::SourceUnavailable => "Источник видео недоступен.",
+                Failure::SourceChanged => "Файл в источнике изменился.",
+                Failure::Network => "Не удалось загрузить видео из-за ошибки сети.",
+                Failure::DestinationUnavailable => "Подключите диск с папкой загрузок.",
+                Failure::InsufficientSpace => "На диске недостаточно места.",
+                Failure::Integrity => "Не удалось проверить целостность файла.",
+                Failure::Io => "Не удалось прочитать или записать файл.",
+                Failure::Other => "Не удалось завершить загрузку.",
+            }
+            .into(),
+        ),
+        Engine::Ready => Ui::Ready,
+        Engine::Missing => Ui::Missing,
+    }
+}
+
+pub(super) fn download_command(action: &kadr_ui::DownloadAction) -> Option<kadr_engine::Command> {
+    use kadr_engine::{Command, DownloadId, DownloadTarget as EngineTarget};
+    use kadr_ui::{DownloadAction as Action, DownloadTarget as UiTarget};
+
+    let id = |id: &kadr_ui::DownloadId| DownloadId::new(id.as_i64()).ok();
+    Some(match action {
+        Action::Refresh => Command::RefreshDownloads,
+        Action::Pause(value) => Command::PauseDownload(id(value)?),
+        Action::Resume(value) => Command::ResumeDownload(id(value)?),
+        Action::Retry(value) => Command::RetryDownload(id(value)?),
+        Action::Cancel(value) => Command::CancelDownload(id(value)?),
+        Action::Play(value) => Command::PlayDownload {
+            id: id(value)?,
+            resume: true,
+        },
+        Action::Remove(target) => Command::RemoveDownloads(match target {
+            UiTarget::Film(id) => EngineTarget::Film(id.clone()),
+            UiTarget::Episode {
+                media_id,
+                season,
+                episode,
+            } => EngineTarget::Episode {
+                media_id: media_id.clone(),
+                season: *season,
+                episode: *episode,
+            },
+            UiTarget::Season { media_id, season } => EngineTarget::Season {
+                media_id: media_id.clone(),
+                season: *season,
+            },
+        }),
+    })
+}
+
 pub(super) fn source_row(source: SourceCandidate) -> SourceRow {
     SourceRow {
         index: source.index,
@@ -304,6 +404,122 @@ pub(super) fn suggested_filename(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_actions_preserve_ids_and_exact_removal_targets() {
+        use kadr_engine::{Command, DownloadTarget as EngineTarget};
+        use kadr_ui::{DownloadAction as Action, DownloadId, DownloadTarget};
+
+        let id = DownloadId::new(i64::MAX - 3);
+        let raw = id.as_i64();
+        assert!(matches!(
+            download_command(&Action::Refresh),
+            Some(Command::RefreshDownloads)
+        ));
+        assert!(
+            matches!(download_command(&Action::Pause(id)), Some(Command::PauseDownload(value)) if value.as_i64() == raw)
+        );
+        assert!(
+            matches!(download_command(&Action::Resume(id)), Some(Command::ResumeDownload(value)) if value.as_i64() == raw)
+        );
+        assert!(
+            matches!(download_command(&Action::Retry(id)), Some(Command::RetryDownload(value)) if value.as_i64() == raw)
+        );
+        assert!(
+            matches!(download_command(&Action::Cancel(id)), Some(Command::CancelDownload(value)) if value.as_i64() == raw)
+        );
+        assert!(
+            matches!(download_command(&Action::Play(id)), Some(Command::PlayDownload { id, resume: true }) if id.as_i64() == raw)
+        );
+        assert!(download_command(&Action::Play(DownloadId::new(0))).is_none());
+
+        for (ui, engine) in [
+            (
+                DownloadTarget::Film("trakt:movie:12".into()),
+                EngineTarget::Film("trakt:movie:12".into()),
+            ),
+            (
+                DownloadTarget::Episode {
+                    media_id: "trakt:show:12".into(),
+                    season: 2,
+                    episode: 3,
+                },
+                EngineTarget::Episode {
+                    media_id: "trakt:show:12".into(),
+                    season: 2,
+                    episode: 3,
+                },
+            ),
+            (
+                DownloadTarget::Season {
+                    media_id: "trakt:show:12".into(),
+                    season: 2,
+                },
+                EngineTarget::Season {
+                    media_id: "trakt:show:12".into(),
+                    season: 2,
+                },
+            ),
+        ] {
+            assert!(
+                matches!(download_command(&Action::Remove(ui)), Some(Command::RemoveDownloads(target)) if target == engine)
+            );
+        }
+    }
+
+    #[test]
+    fn download_snapshot_keeps_queue_order_and_display_safe_failures() {
+        use kadr_engine::{DownloadFailure as Failure, DownloadState as Engine};
+        use kadr_ui::DownloadState as Ui;
+
+        let mut snapshot = crate::desktop_downloads::tests::snapshot("/data".into());
+        let title = &mut snapshot.titles[0];
+        title.media.id = "trakt:show:12".into();
+        title.media.kind = MediaKind::Series;
+        let states = [
+            (Engine::Queued, Ui::Queued),
+            (Engine::Downloading, Ui::Downloading),
+            (Engine::Paused, Ui::Paused),
+            (Engine::WaitingForDestination, Ui::WaitingForDestination),
+            (
+                Engine::Failed(Failure::InsufficientSpace),
+                Ui::Failed("На диске недостаточно места.".into()),
+            ),
+            (Engine::Ready, Ui::Ready),
+            (Engine::Missing, Ui::Missing),
+        ];
+        let ids = [47, 46, 45, 44, 43, 42, 41];
+        title.items = states
+            .iter()
+            .zip(ids)
+            .map(|((state, _), id)| kadr_engine::DownloadItem {
+                id: kadr_engine::DownloadId::new(id).unwrap(),
+                episode: Some(kadr_engine::LibraryEpisode {
+                    season: 4,
+                    number: 2,
+                }),
+                state: *state,
+                verified_bytes: 64,
+                total_bytes: Some(128),
+                quality: Some("1080p".into()),
+                language: Some("ru".into()),
+            })
+            .collect();
+        let view = downloads(snapshot);
+        assert_eq!((view.used_bytes, view.free_bytes), (256, Some(8192)));
+        let title = &view.titles[0];
+        assert_eq!(title.media.attribution, "Метаданные: Trakt");
+        assert!(title.media.poster_url.is_none());
+        assert!(title.media.backdrop_url.is_none());
+        for (item, ((_, state), id)) in title.items.iter().zip(states.iter().zip(ids)) {
+            assert_eq!(item.id.as_i64(), id);
+            assert_eq!(&item.state, state);
+            assert_eq!(item.episode, Some((4, 2)));
+            assert_eq!((item.verified_bytes, item.total_bytes), (64, Some(128)));
+            assert_eq!(item.quality.as_deref(), Some("1080p"));
+            assert_eq!(item.language.as_deref(), Some("ru"));
+        }
+    }
 
     #[test]
     fn title_automatic_values_override_global_preferences() {

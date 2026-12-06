@@ -4,6 +4,8 @@ mod desktop;
     dead_code,
     reason = "The desktop controller will use this in the integration task"
 )]
+mod desktop_downloads;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod offline_artwork;
 mod posters;
 
@@ -11,6 +13,7 @@ use std::{
     cell::{Cell, RefCell},
     process::ExitCode,
     rc::Rc,
+    sync::Arc,
 };
 
 use gpui::{
@@ -96,11 +99,17 @@ fn main() -> ExitCode {
 
     let poster_policy = posters::PosterPolicy::default();
     let application = Application::new().with_assets(kadr_ui::IconAssets);
-    let application = match posters::Posters::new(poster_policy.clone()) {
-        Ok(client) => application.with_http_client(std::sync::Arc::new(client)),
-        Err(_) => application,
+    let posters = posters::Posters::new(poster_policy.clone())
+        .ok()
+        .map(Arc::new);
+    let application = match &posters {
+        Some(client) => application.with_http_client(client.clone()),
+        None => application,
     };
     application.run(move |cx: &mut App| {
+        if let Some(client) = posters {
+            cx.set_global(posters::SharedPosters(client));
+        }
         let quit_desktop = running_desktop.clone();
         cx.on_action(move |_: &Quit, cx| request_quit(&quit_desktop, cx));
         let settings_desktop = running_desktop.clone();
