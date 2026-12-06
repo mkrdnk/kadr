@@ -15,6 +15,7 @@ pub(super) fn decode(document: &DocumentMut) -> Result<UserSettings> {
     let catalog = Section::from_document(document, "catalog")?;
     let network = Section::from_document(document, "network")?;
     let cache = Section::from_document(document, "cache")?;
+    let downloads = Section::from_document(document, "downloads")?;
 
     settings.theme = appearance.read("theme", settings.theme, |item| match item.as_str()? {
         "system" => Some(ThemePreference::System),
@@ -69,6 +70,8 @@ pub(super) fn decode(document: &DocumentMut) -> Result<UserSettings> {
     })?;
     settings.cache_directory =
         cache.read("directory", None, |item| Some(Some(parse_path(item)?)))?;
+    settings.downloads_directory =
+        downloads.read("directory", None, |item| Some(Some(parse_path(item)?)))?;
 
     settings.validate().map_err(|error| match error {
         Error::InvalidInput(field) => Error::InvalidSettingsFile(field),
@@ -149,22 +152,30 @@ pub(super) fn encode(settings: &UserSettings) -> DocumentMut {
         },
     );
     if let Some(directory) = &settings.cache_directory {
-        let item = if let Some(path) = directory.to_str() {
-            value(path)
-        } else {
-            let mut hex = String::new();
-            for byte in encode_path(directory) {
-                write!(hex, "{byte:02x}").expect("write to string");
-            }
-            let mut native = InlineTable::new();
-            native.insert("native_hex", Value::from(hex));
-            value(native)
-        };
-        cache.insert("directory", item);
+        cache.insert("directory", path_item(directory));
     }
     document.insert("cache", Item::Table(cache));
 
+    let mut downloads = Table::new();
+    if let Some(directory) = &settings.downloads_directory {
+        downloads.insert("directory", path_item(directory));
+    }
+    document.insert("downloads", Item::Table(downloads));
+
     document
+}
+
+fn path_item(directory: &std::path::Path) -> Item {
+    if let Some(path) = directory.to_str() {
+        return value(path);
+    }
+    let mut hex = String::new();
+    for byte in encode_path(directory) {
+        write!(hex, "{byte:02x}").expect("write to string");
+    }
+    let mut native = InlineTable::new();
+    native.insert("native_hex", Value::from(hex));
+    value(native)
 }
 
 struct Section<'a>(Option<&'a dyn TableLike>);

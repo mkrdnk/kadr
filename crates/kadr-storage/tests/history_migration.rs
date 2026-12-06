@@ -1,3 +1,5 @@
+mod common;
+
 use kadr_storage::{
     EpisodeKey, Error, MediaId, PlaybackProgress, PlaybackTarget, ProgressOrigin, SCHEMA_VERSION,
     Settings, Storage, StoredSource,
@@ -49,6 +51,7 @@ fn version_three_migrates_only_recorded_media_opens_to_item_history() {
     store.save_settings(&settings).unwrap();
     drop(store);
     let raw = Connection::open(&path).unwrap();
+    common::drop_download_schema(&raw);
     raw.execute_batch(
         "DROP TABLE app_state;
          DROP TABLE source_cache;
@@ -90,6 +93,7 @@ fn failed_v3_upgrade_preserves_all_prior_rows_version_and_database_bytes() {
         .unwrap();
     drop(store);
     let raw = Connection::open(&path).unwrap();
+    common::drop_download_schema(&raw);
     raw.execute_batch(
         "DROP TABLE app_state;
          DROP TABLE source_cache;

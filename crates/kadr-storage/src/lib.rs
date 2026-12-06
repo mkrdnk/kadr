@@ -4,6 +4,15 @@
 //! from a GPUI render callback. IDs are stable opaque keys, not source URLs or
 //! file paths. No network, playback inference, or telemetry is performed here.
 //!
+//! # Managed downloads (schema v16)
+//!
+//! [`Storage::enqueue_downloads`] stores exact targets and replay descriptors,
+//! preserves batch order, and owns a Trakt snapshot for each referenced title.
+//! Unfinished jobs and ready copies have separate uniqueness constraints.
+//! Publication, cancellation and removal record delayed filesystem cleanup in
+//! the same transaction. The worker performs and acknowledges that cleanup.
+//! Clearing playback data leaves managed downloads and their snapshots intact.
+//!
 //! # Source resolver (schema v10)
 //!
 //! [`SourcePreferences`] is independent of [`Settings`]. RuTracker defaults to
@@ -59,6 +68,7 @@
 //! ```
 
 mod app_state;
+mod downloads;
 mod error;
 mod models;
 mod paths;
@@ -73,6 +83,10 @@ mod storage;
 mod user_settings;
 
 pub use app_state::{AppState, AppStatePatch, SettingsSection, WindowBounds};
+pub use downloads::{
+    DownloadCleanup, DownloadCleanupKind, DownloadCopy, DownloadFailure, DownloadId, DownloadJob,
+    DownloadLocation, DownloadProgress, DownloadStatus, NewDownload,
+};
 pub use error::{Error, Result};
 pub use models::{
     EpisodeKey, LibraryEntry, LibraryItem, MediaId, MediaKind, MediaRecord, PlaybackProgress,

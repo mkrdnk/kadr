@@ -1,3 +1,5 @@
+mod common;
+
 use std::{fs, path::PathBuf, sync::Barrier};
 
 use kadr_storage::{
@@ -90,6 +92,7 @@ fn migrated_profile_keeps_effective_values_and_never_uses_sqlite_again_after_del
     store.save_source_preferences(&sources).unwrap();
     drop(store);
     let raw = Connection::open(paths.database_path()).unwrap();
+    common::drop_download_schema(&raw);
     raw.execute_batch(
         "DROP TABLE app_state;
          UPDATE settings SET trakt_client_id = 'retired-id';
@@ -142,6 +145,7 @@ fn v14_profile_with_only_bootstrap_defaults_still_has_explicit_legacy_choices() 
     let (_root, paths, file) = profile();
     drop(Storage::open_default(&paths).unwrap());
     let raw = Connection::open(paths.database_path()).unwrap();
+    common::drop_download_schema(&raw);
     raw.execute_batch("DROP TABLE app_state; PRAGMA user_version = 14;")
         .unwrap();
     drop(raw);

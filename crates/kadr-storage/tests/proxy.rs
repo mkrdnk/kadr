@@ -1,3 +1,5 @@
+mod common;
+
 use kadr_storage::{Error, PlayerPreference, RateLimit, SCHEMA_VERSION, Settings, Storage};
 use rusqlite::Connection;
 
@@ -107,6 +109,7 @@ fn v5_migration_preserves_existing_settings_and_has_no_proxy() {
     store.save_settings(&settings).unwrap();
     drop(store);
     let raw = Connection::open(&path).unwrap();
+    common::drop_download_schema(&raw);
     raw.execute_batch(
         "DROP TABLE app_state;
          DROP TABLE source_cache;

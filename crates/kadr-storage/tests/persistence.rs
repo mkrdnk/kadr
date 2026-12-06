@@ -1,3 +1,5 @@
+mod common;
+
 use std::fs;
 
 use kadr_storage::{
@@ -48,6 +50,7 @@ fn schema_version(connection: &Connection) -> i64 {
 
 // Reconstruct the exact v2 schema, not just a lower version number.
 fn downgrade_to_v2(connection: &Connection) {
+    common::drop_download_schema(connection);
     connection
         .execute_batch(
             "DROP TABLE app_state;
@@ -82,6 +85,7 @@ fn desktop_profiles_upgrade_with_an_empty_trakt_id() {
         store.save_settings(&settings).unwrap();
         drop(store);
         let raw = Connection::open(&path).unwrap();
+        common::drop_download_schema(&raw);
         raw.execute_batch("DROP TABLE app_state; ALTER TABLE settings DROP COLUMN trakt_client_id")
             .unwrap();
         if version == 12 {

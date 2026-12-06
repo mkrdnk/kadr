@@ -1,3 +1,5 @@
+mod common;
+
 use kadr_storage::{
     EpisodeKey, Error, MediaId, PlaybackProgress, PlaybackTarget, PlayerPreference, ProgressOrigin,
     SCHEMA_VERSION, Settings, SourceId, SourcePreferences, Storage, TorznabConfig,
@@ -5,6 +7,7 @@ use kadr_storage::{
 use rusqlite::Connection;
 
 fn downgrade_to_v10(raw: &Connection) {
+    common::drop_download_schema(raw);
     raw.execute_batch(
         "DROP TABLE app_state;
          ALTER TABLE settings DROP COLUMN trakt_client_id;

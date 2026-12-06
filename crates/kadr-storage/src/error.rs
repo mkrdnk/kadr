@@ -9,6 +9,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     InvalidInput(&'static str),
     CorruptData(&'static str),
+    DownloadChanged,
     InvalidSettingsFile(&'static str),
     DirectoriesUnavailable,
     Io,
@@ -26,6 +27,7 @@ impl fmt::Display for Error {
         match self {
             Self::InvalidInput(field) => write!(f, "invalid {field}"),
             Self::CorruptData(field) => write!(f, "invalid stored {field}"),
+            Self::DownloadChanged => f.write_str("managed downloads changed"),
             Self::InvalidSettingsFile(field) => write!(f, "invalid settings.toml {field}"),
             Self::DirectoriesUnavailable => f.write_str("standard user directories unavailable"),
             Self::Io => f.write_str("storage filesystem operation failed"),

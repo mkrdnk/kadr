@@ -64,6 +64,11 @@ impl AppPaths {
         self.cache.join("app-cache")
     }
 
+    /// Default managed download destination. Discovery does not create it.
+    pub fn downloads_dir(&self) -> PathBuf {
+        self.data.join("downloads")
+    }
+
     pub fn database_path(&self) -> PathBuf {
         self.data.join("kadr.sqlite3")
     }
