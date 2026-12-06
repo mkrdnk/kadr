@@ -65,6 +65,7 @@ pub struct KadrView {
     settings: Option<SettingsValues>,
     catalog_available: bool,
     detail_open: bool,
+    detail_preview: Option<detail::DetailPreview>,
     detail_from: Section,
     detail_from_search: bool,
     modal_from: Option<Section>,
@@ -117,6 +118,7 @@ enum Command {
     FilterLibrary(screens::LibraryFilter),
     ScrollResume(i8),
     BackToResults,
+    RetryDetail,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -252,6 +254,7 @@ impl KadrView {
     }
 
     fn record_navigation(&mut self) {
+        self.detail_preview = None;
         self.navigation_revision = self.navigation_revision.wrapping_add(1);
     }
 
@@ -566,6 +569,30 @@ impl KadrView {
         cx.notify();
     }
 
+    pub fn has_detail_preview(&self) -> bool {
+        self.detail_preview.is_some()
+    }
+
+    pub fn loading_detail(&self, navigation: u64) -> Option<&str> {
+        self.detail_preview.as_ref().and_then(|preview| {
+            (self.navigation_revision == navigation && preview.error.is_none())
+                .then_some(preview.id.as_str())
+        })
+    }
+
+    pub fn set_detail_error(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        if let Some(preview) = &mut self.detail_preview {
+            preview.error = Some(message.into());
+            cx.notify();
+        }
+    }
+
+    pub fn finish_detail(&mut self, media: MediaCard, cx: &mut Context<Self>) {
+        self.detail_preview = None;
+        self.set_media_detail(Some(media), cx);
+        self.detail_open = true;
+    }
+
     pub fn set_media_favorite(&mut self, favorite: bool, cx: &mut Context<Self>) {
         self.model.media_favorite = favorite;
         cx.notify();
@@ -793,6 +820,14 @@ impl KadrView {
         );
         self.settings = Some(settings);
         if catalog_changed {
+            self.set_detail_error(
+                if self.catalog_enabled() {
+                    "Настройки каталога изменились. Повторите запрос."
+                } else {
+                    "Сетевой каталог отключён или недоступен."
+                },
+                cx,
+            );
             self.catalogs.reset();
             self.model.movies.clear();
             self.model.shows.clear();
@@ -946,6 +981,23 @@ impl KadrView {
                     | UiEvent::OpenLibrary(_)
                     | UiEvent::ResumeLibrary(_)
                     | UiEvent::OpenNextEpisode(_) => {
+                        let preview = if let UiEvent::OpenMedia(id) = event {
+                            self.model
+                                .results
+                                .iter()
+                                .chain(&self.model.movies)
+                                .chain(&self.model.shows)
+                                .chain(&self.model.media)
+                                .find(|media| media.id == *id)
+                                .or_else(|| self.catalogs.media(id))
+                                .map(|media| detail::DetailPreview {
+                                    id: id.clone(),
+                                    title: media.title.clone(),
+                                    error: None,
+                                })
+                        } else {
+                            None
+                        };
                         // Opening another card can keep the same section.
                         if self.model.section != Section::Sources || self.detail_open {
                             self.cancel_detail_sources(cx);
@@ -957,6 +1009,7 @@ impl KadrView {
                         self.detail_open = false;
                         self.model.media = None;
                         self.change_section(self.detail_from, cx);
+                        self.detail_preview = preview;
                     }
                     UiEvent::SelectEpisode { season, number } => {
                         self.model.movie_watch_pending = false;
@@ -1012,6 +1065,20 @@ impl KadrView {
                     self.run_command(&Command::OpenSearch, cx);
                 }
                 cx.notify();
+            }
+            Command::RetryDetail => {
+                if !self.model.playback_active
+                    && !self.model.preparing
+                    && let Some(mut preview) = self
+                        .detail_preview
+                        .take_if(|preview| preview.error.is_some())
+                {
+                    self.record_navigation();
+                    preview.error = None;
+                    cx.emit(UiEvent::OpenMedia(preview.id.clone()));
+                    self.detail_preview = Some(preview);
+                    cx.notify();
+                }
             }
         }
     }
@@ -1246,7 +1313,7 @@ impl Render for KadrView {
         let collapsed = self.sidebar_collapsed || width < 600.;
         let content_width = (width - navigation::sidebar_width(width, collapsed)).max(1.);
         let section = self.page();
-        let detail = self.detail_open && self.model.media.is_some();
+        let detail = self.detail_preview.is_some() || self.detail_open && self.model.media.is_some();
         if !modal_active && !detail {
             if self.model.resume_undo.is_none()
                 && self
@@ -1592,6 +1659,60 @@ mod shell_tests {
         view.catalogs.reset();
         assert!(!view.accepts(&open_movie));
         assert!(!view.accepts(&open_show));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn card_preview_keeps_search_results_and_retries_with_a_new_navigation() {
+        gpui::Application::headless().run(|cx| {
+            let view = cx.new(|_| KadrView::new());
+            let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let _subscription = cx.subscribe(&view, {
+                let events = events.clone();
+                move |_, event, _| events.borrow_mut().push(event.clone())
+            });
+            let card = MediaCard {
+                id: "trakt:movie:123".into(),
+                title: "Test film".into(),
+                ..MediaCard::default()
+            };
+            let open = UiEvent::OpenMedia(card.id.clone());
+            view.update(cx, |view, cx| {
+                view.set_search_results(vec![card.clone()], cx);
+                view.run_command(&Command::OpenSearch, cx);
+                view.run_command(&Command::Emit(open.clone()), cx);
+
+                let first = view.navigation_revision();
+                assert_eq!(view.loading_detail(first), Some(card.id.as_str()));
+                assert_eq!(view.detail_preview.as_ref().unwrap().title, card.title);
+                assert!(view.model.media.is_none());
+                assert!(!view.detail_visible());
+
+                view.set_detail_error("Network unavailable", cx);
+                assert!(view.loading_detail(first).is_none());
+                view.run_command(&Command::RetryDetail, cx);
+                let retry = view.navigation_revision();
+                assert_ne!(retry, first);
+                assert!(view.loading_detail(first).is_none());
+                assert_eq!(view.loading_detail(retry), Some(card.id.as_str()));
+
+                view.run_command(&Command::BackToResults, cx);
+                assert_eq!(view.model.section, Section::Search);
+                assert_eq!(view.model.results, [card.clone()]);
+                assert!(view.loading_detail(retry).is_none());
+
+                view.run_command(&Command::Emit(open.clone()), cx);
+                view.finish_detail(card, cx);
+                assert!(view.detail_visible());
+                assert!(!view.has_detail_preview());
+            });
+            assert_eq!(
+                events.borrow().as_slice(),
+                [open.clone(), open.clone(), open]
+            );
+            cx.spawn(async |cx| cx.update(|cx| cx.quit()).unwrap())
+                .detach();
+        });
     }
 
     fn source(index: usize, quality: Option<&str>, seeds: Option<u32>) -> SourceRow {
