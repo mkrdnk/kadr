@@ -1,8 +1,6 @@
 //! Server-ordered catalog pages. The desktop adapter owns IO and maps these DTOs.
 //!
-//! Keep this state on the root view, not on the detail page. Attach `scroll()` to
-//! the actual section scroller and dispatch `CheckScroll` after a scroll event.
-//! Setters never request data; dispatch returns the single request to emit.
+//! Each listing retains its filters and scroll position across navigation.
 
 #[cfg(test)]
 #[path = "catalog_page_tests.rs"]
@@ -10,13 +8,15 @@ mod tests;
 
 use std::collections::HashSet;
 
-use gpui::{Context, Div, ScrollHandle, div, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, ListAlignment, ListOffset, ListState, Pixels, div, list, prelude::*, px, rgb,
+};
 
 use super::{
     CATALOG_UNAVAILABLE, Command, KadrView, MUTED, MediaCard, MediaKind, Section, SettingsSection,
     TEXT, UiEvent,
     cinema::{Layout, page},
-    page_title, tonal_panel,
+    page_title, scroll_list_item, tonal_panel,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -75,7 +75,7 @@ pub enum CatalogAction {
     CloseFilters,
     LoadMore,
     Retry,
-    CheckScroll,
+    CheckScroll { near_end: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -101,8 +101,9 @@ pub struct CatalogListing {
     pending: Option<CatalogRequest>,
     error: Option<String>,
     loaded: bool,
-    scroll: ScrollHandle,
-    last_scroll_y: f32,
+    scroll: ListState,
+    columns: usize,
+    last_scroll: (usize, Pixels),
     menu: Option<FilterMenu>,
     genres: Vec<CatalogGenre>,
     genres_status: GenresStatus,
@@ -123,16 +124,13 @@ impl CatalogListing {
             pending: None,
             error: None,
             loaded: false,
-            scroll: ScrollHandle::new(),
-            last_scroll_y: 0.,
+            scroll: ListState::new(2, ListAlignment::Top, px(320.)),
+            columns: 0,
+            last_scroll: (0, px(0.)),
             menu: None,
             genres: Vec::new(),
             genres_status: GenresStatus::Unloaded,
         }
-    }
-
-    pub fn scroll(&self) -> &ScrollHandle {
-        &self.scroll
     }
 
     fn is_empty_result(&self) -> bool {
@@ -146,8 +144,8 @@ impl CatalogListing {
         self.pending = None;
         self.error = None;
         self.loaded = false;
-        self.scroll = ScrollHandle::new();
-        self.last_scroll_y = 0.;
+        self.scroll.reset(2);
+        self.last_scroll = (0, px(0.));
         self.menu = None;
     }
 }
@@ -302,12 +300,12 @@ impl CatalogState {
                     None
                 };
             }
-            CatalogAction::CheckScroll => {
-                let y = f32::from(listing.scroll.offset().y);
-                let down = y < listing.last_scroll_y;
-                listing.last_scroll_y = y;
-                let remaining = f32::from(listing.scroll.max_offset().height) + y;
-                return if down && remaining <= 400. && listing.loaded && listing.error.is_none() {
+            CatalogAction::CheckScroll { near_end } => {
+                let top = listing.scroll.logical_scroll_top();
+                let offset = (top.item_ix, top.offset_in_item);
+                let down = offset > listing.last_scroll;
+                listing.last_scroll = offset;
+                return if down && near_end && listing.loaded && listing.error.is_none() {
                     self.request(kind)
                 } else {
                     None
@@ -357,7 +355,7 @@ impl CatalogState {
 
 impl KadrView {
     pub(super) fn render_catalog_page(
-        &self,
+        &mut self,
         section: Section,
         width: f32,
         cx: &mut Context<Self>,
@@ -367,9 +365,104 @@ impl KadrView {
         } else {
             MediaKind::Movie
         };
-        let listing = self.catalogs.listing(kind);
         let layout = Layout::new(width);
         let enabled = self.catalog_enabled();
+        let listing = self.catalogs.listing_mut(kind);
+        let poster_rows = if enabled {
+            listing.items.len().div_ceil(layout.columns)
+        } else {
+            0
+        };
+        let count = poster_rows + 2;
+        if listing.columns != layout.columns {
+            let top = listing.scroll.logical_scroll_top();
+            let item_ix = if top.item_ix == 0 {
+                0
+            } else {
+                (top.item_ix - 1) * listing.columns / layout.columns + 1
+            };
+            listing.scroll.reset(count);
+            listing.scroll.scroll_to(ListOffset {
+                item_ix: item_ix.min(count - 1),
+                offset_in_item: top.offset_in_item,
+            });
+            let top = listing.scroll.logical_scroll_top();
+            listing.last_scroll = (top.item_ix, top.offset_in_item);
+            listing.columns = layout.columns;
+        } else if count > listing.scroll.item_count() {
+            let old_count = listing.scroll.item_count();
+            listing
+                .scroll
+                .splice(old_count - 1..old_count - 1, count - old_count);
+        }
+
+        let scroll = listing.scroll.clone();
+        let view = cx.weak_entity();
+        scroll.set_scroll_handler(move |event, _, cx| {
+            let near_end = event.visible_range.end + 2 >= event.count;
+            let view = view.clone();
+            cx.defer(move |cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.run_command(
+                        &Command::Catalog(kind, CatalogAction::CheckScroll { near_end }),
+                        cx,
+                    );
+                });
+            });
+        });
+        let scroll_for_row = scroll.clone();
+        let view = cx.weak_entity();
+        div().size_full().child(
+            list(scroll, move |index, _, cx| {
+                view.update(cx, |this, cx| {
+                    let row = if index == 0 {
+                        this.catalog_header(section, kind, enabled, cx)
+                            .pt(px(29.))
+                            .when(poster_rows > 0, |row| row.pb(px(24.)))
+                    } else if index <= poster_rows {
+                        let start = (index - 1) * layout.columns;
+                        div()
+                            .grid()
+                            .grid_cols(layout.columns as u16)
+                            .gap_x(px(14.))
+                            .when(index < poster_rows, |row| row.pb(px(24.)))
+                            .children(
+                                this.catalogs
+                                    .listing(kind)
+                                    .items
+                                    .iter()
+                                    .enumerate()
+                                    .skip(start)
+                                    .take(layout.columns)
+                                    .map(|(index, media)| {
+                                        this.cinema_card(media, index, layout.card_width(), false, cx)
+                                    }),
+                            )
+                    } else {
+                        this.catalog_feedback(kind, enabled, cx).pb(px(48.))
+                    };
+                    scroll_list_item(
+                        page(layout).pt_0().pb_0().child(row),
+                        index,
+                        &scroll_for_row,
+                        cx,
+                    )
+                    .into_any_element()
+                })
+                .unwrap_or_else(|_| div().into_any_element())
+            })
+            .size_full(),
+        )
+    }
+
+    fn catalog_header(
+        &self,
+        section: Section,
+        kind: MediaKind,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let listing = self.catalogs.listing(kind);
         let genre = listing
             .query
             .genre
@@ -423,7 +516,7 @@ impl KadrView {
                 ),
             );
 
-        page(layout)
+        div()
             .child(page_title(section.title()).mb_4())
             .child(
                 div()
@@ -438,20 +531,6 @@ impl KadrView {
             .when(enabled && listing.menu.is_some(), |page| {
                 page.child(self.catalog_filters(kind, cx))
             })
-            .when(enabled && !listing.items.is_empty(), |page| {
-                page.child(
-                    div()
-                        .grid()
-                        .grid_cols(layout.columns as u16)
-                        .gap_x(px(14.))
-                        .gap_y(px(24.))
-                        .mt_6()
-                        .children(listing.items.iter().enumerate().map(|(index, media)| {
-                            self.cinema_card(media, index, layout.card_width(), false, cx)
-                        })),
-                )
-            })
-            .child(self.catalog_feedback(kind, enabled, cx))
     }
 
     fn catalog_filters(&self, kind: MediaKind, cx: &mut Context<Self>) -> Div {

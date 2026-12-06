@@ -1,5 +1,4 @@
 use super::*;
-use gpui::point;
 
 const MOVIES: MediaKind = MediaKind::Movie;
 const SHOWS: MediaKind = MediaKind::Series;
@@ -195,10 +194,10 @@ fn unavailable_catalog_retries_the_selected_filters_and_recovers() {
 fn kinds_and_back_keep_independent_query_cards_and_scroll() {
     let mut state = CatalogState::default();
     loaded(&mut state);
-    state
-        .listing(MOVIES)
-        .scroll()
-        .set_offset(point(px(0.), px(-650.)));
+    state.listing(MOVIES).scroll.scroll_to(ListOffset {
+        item_ix: 1,
+        offset_in_item: px(100.),
+    });
     let shows = state.ensure(SHOWS).unwrap();
     state.apply_page(
         &shows,
@@ -208,11 +207,13 @@ fn kinds_and_back_keep_independent_query_cards_and_scroll() {
         },
     );
     assert!(state.ensure(MOVIES).is_none());
-    assert_eq!(state.listing(MOVIES).scroll().offset().y, px(-650.));
+    let restored = state.listing(MOVIES).scroll.logical_scroll_top();
+    assert_eq!(restored.item_ix, 1);
+    assert_eq!(restored.offset_in_item, px(100.));
     assert_eq!(state.listing(MOVIES).items.len(), 2);
     assert_eq!(state.listing(SHOWS).items[0].id, "show");
     state.dispatch(MOVIES, CatalogAction::Year(Some(2000)));
-    assert_eq!(state.listing(MOVIES).scroll().offset().y, px(0.));
+    assert_eq!(state.listing(MOVIES).scroll.logical_scroll_top().item_ix, 0);
     assert_eq!(state.listing(SHOWS).items[0].id, "show");
     assert_eq!(state.listing(SHOWS).query.year, None);
 }
@@ -221,17 +222,28 @@ fn kinds_and_back_keep_independent_query_cards_and_scroll() {
 fn scroll_requires_downward_motion_and_stops_at_inflight_and_errors() {
     let mut state = CatalogState::default();
     loaded(&mut state);
-    assert!(state.dispatch(MOVIES, CatalogAction::CheckScroll).is_none());
-    let scroll = state.listing(MOVIES).scroll().clone();
-    // Explicit offsets work without a window. Default max_offset is zero,
-    // placing these movements within the prefetch threshold.
-    scroll.set_offset(point(px(0.), px(-100.)));
-    let next = state.dispatch(MOVIES, CatalogAction::CheckScroll).unwrap();
-    scroll.set_offset(point(px(0.), px(-150.)));
-    assert!(state.dispatch(MOVIES, CatalogAction::CheckScroll).is_none());
+    let near_end = CatalogAction::CheckScroll { near_end: true };
+    assert!(state.dispatch(MOVIES, near_end.clone()).is_none());
+    let scroll = state.listing(MOVIES).scroll.clone();
+    let scroll_to = |offset| {
+        scroll.scroll_to(ListOffset {
+            item_ix: 1,
+            offset_in_item: px(offset),
+        });
+    };
+    scroll_to(60.);
+    assert!(
+        state
+            .dispatch(MOVIES, CatalogAction::CheckScroll { near_end: false })
+            .is_none()
+    );
+    scroll_to(100.);
+    let next = state.dispatch(MOVIES, near_end.clone()).unwrap();
+    scroll_to(150.);
+    assert!(state.dispatch(MOVIES, near_end.clone()).is_none());
     state.apply_failure(&next, "offline");
-    scroll.set_offset(point(px(0.), px(-200.)));
-    assert!(state.dispatch(MOVIES, CatalogAction::CheckScroll).is_none());
+    scroll_to(200.);
+    assert!(state.dispatch(MOVIES, near_end.clone()).is_none());
     let retry = state.dispatch(MOVIES, CatalogAction::Retry).unwrap();
     state.apply_page(
         &retry,
@@ -240,10 +252,10 @@ fn scroll_requires_downward_motion_and_stops_at_inflight_and_errors() {
             next_page: Some(3),
         },
     );
-    scroll.set_offset(point(px(0.), px(-100.)));
-    assert!(state.dispatch(MOVIES, CatalogAction::CheckScroll).is_none());
-    scroll.set_offset(point(px(0.), px(-110.)));
-    assert!(state.dispatch(MOVIES, CatalogAction::CheckScroll).is_some());
+    scroll_to(100.);
+    assert!(state.dispatch(MOVIES, near_end.clone()).is_none());
+    scroll_to(110.);
+    assert!(state.dispatch(MOVIES, near_end).is_some());
 }
 
 #[test]

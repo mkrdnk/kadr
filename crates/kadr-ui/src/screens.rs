@@ -1,7 +1,7 @@
 //! Screen composition and form validation. No application services or IO.
 use super::*;
 use crate::input::TextInput;
-use gpui::Entity;
+use gpui::{Entity, ListAlignment, ListState, list};
 
 pub(super) struct Inputs {
     pub(super) search: Entity<TextInput>,
@@ -202,19 +202,75 @@ impl KadrView {
             })
     }
 
-    pub(super) fn library(&self, cx: &mut Context<Self>) -> Div {
-        let history = self.model.section == Section::History;
-        let section = if history {
-            Section::History
-        } else {
-            Section::Library
-        };
-        let filter = if history {
+    pub(super) fn library(&mut self, section: Section, cx: &mut Context<Self>) -> Div {
+        let filter = if section == Section::History {
             LibraryFilter::History
         } else {
             self.library_filter
         };
-        let mut content = column().gap_5().when(!history, |content| {
+        let rows: Vec<_> = self
+            .model
+            .library
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| filter.matches(row).then_some(index))
+            .collect();
+        if rows.is_empty() {
+            return div().size_full().child(
+                div()
+                    .id(("library-content", section.index()))
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(utility_page(
+                        section,
+                        self.empty_or_resume_library(section, filter, cx),
+                    )),
+            );
+        }
+
+        let slot = usize::from(section == Section::History);
+        let count = rows.len() + 2;
+        let (previous_filter, scroll) = self.library_scroll[slot]
+            .get_or_insert_with(|| (filter, ListState::new(count, ListAlignment::Top, px(240.))));
+        if *previous_filter != filter || scroll.item_count() != count {
+            scroll.reset(count);
+            *previous_filter = filter;
+        }
+        let scroll = scroll.clone();
+        let scroll_for_row = scroll.clone();
+        let view = cx.weak_entity();
+        div().size_full().child(
+            list(scroll, move |index, _, cx| {
+                view.update(cx, |this, cx| {
+                    let row = if index == 0 {
+                        column()
+                            .gap(px(20.))
+                            .child(page_title(section.title()))
+                            .when(section == Section::Library, |header| {
+                                header.child(this.library_header(section, filter, cx))
+                            })
+                            .pt(px(28.))
+                            .pb(px(20.))
+                    } else if let Some(&row) = rows.get(index - 1) {
+                        this.library_row(row, cx).mb_3()
+                    } else {
+                        this.library_footer(section, cx)
+                    };
+                    super::scroll_list_item(row, index, &scroll_for_row, cx)
+                        .max_w(px(1400.))
+                        .mx_auto()
+                        .px(px(30.))
+                        .into_any_element()
+                })
+                .unwrap_or_else(|_| div().into_any_element())
+            })
+            .size_full(),
+        )
+    }
+
+    fn library_header(&self, section: Section, filter: LibraryFilter, cx: &mut Context<Self>) -> Div {
+        let history = section == Section::History;
+        column().gap_5().when(!history, |content| {
             content.child(
                 div().flex().flex_wrap().gap_2().children(
                     [
@@ -237,18 +293,18 @@ impl KadrView {
                     }),
                 ),
             )
-        });
-        let rows: Vec<_> = self
-            .model
-            .library
-            .iter()
-            .filter(|row| filter.matches(row))
-            .collect();
-        let empty = if filter == LibraryFilter::Resume {
-            self.model.resume.is_empty()
-        } else {
-            rows.is_empty()
-        };
+        })
+    }
+
+    fn empty_or_resume_library(
+        &self,
+        section: Section,
+        filter: LibraryFilter,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let history = section == Section::History;
+        let mut content = self.library_header(section, filter, cx);
+        let empty = filter != LibraryFilter::Resume || self.model.resume.is_empty();
         if filter == LibraryFilter::Resume
             && let Some(undo) = self.resume_undo(cx)
         {
@@ -316,109 +372,115 @@ impl KadrView {
                 ),
             );
         }
-        content = content.child(column().gap_3().children(rows.into_iter().enumerate().map(
-            |(index, row)| {
-                tonal_panel()
-                    .gap_2()
-                    .child(
-                        self.poster_action(
-                            ("library-card", index),
-                            Command::Emit(UiEvent::OpenLibrary(row.id.clone())),
-                            self.model.accepts(&UiEvent::OpenLibrary(row.id.clone())),
-                            cx,
-                        )
-                        .flex()
-                        .items_center()
-                        .gap_4()
-                        .child(self.poster_image(row.poster_url.as_deref(), MediaKind::Movie, 76.))
-                        .child(
-                            column()
-                                .gap_2()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(px(15.))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .child(row.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(MUTED))
-                                        .child(row.details.clone()),
-                                )
-                                .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(
-                                    if row.completed {
-                                        "Просмотр завершён".into()
-                                    } else {
-                                        match (row.position, row.duration) {
-                                            (Some(p), Some(d)) => {
-                                                format!("Позиция {} / {}", time(p), time(d))
-                                            }
-                                            (Some(p), None) => {
-                                                format!(
-                                                    "Позиция {} · длительность неизвестна",
-                                                    time(p)
-                                                )
-                                            }
-                                            _ => "Позиция просмотра неизвестна".into(),
-                                        }
-                                    },
-                                ))
-                                .when_some(
-                                    measured_fraction(row.position, row.duration),
-                                    |card, fraction| card.child(progress_track(fraction)),
-                                ),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .pl(px(92.))
-                            .pt_1()
-                            .child(self.button(
-                                ("open-library", index),
-                                if row.can_resume() {
-                                    "Продолжить / открыть"
-                                } else {
-                                    "Открыть"
-                                },
-                                Command::Emit(UiEvent::OpenLibrary(row.id.clone())),
-                                true,
-                                self.model.accepts(&UiEvent::OpenLibrary(row.id.clone())),
-                                cx,
-                            ))
-                            .child(self.button(
-                                ("favorite-library", index),
-                                if row.favorite {
-                                    "Убрать из избранного"
-                                } else {
-                                    "В избранное"
-                                },
-                                Command::Emit(UiEvent::SetFavorite {
-                                    id: row.id.clone(),
-                                    favorite: !row.favorite,
-                                }),
-                                false,
-                                self.model.accepts(&UiEvent::SetFavorite {
-                                    id: row.id.clone(),
-                                    favorite: !row.favorite,
-                                }),
-                                cx,
-                            )),
-                    )
-            },
-        )));
         if !matches!(state, SectionState::Empty(_)) {
             content = content.child(self.state_card(section, cx));
         }
-        content.when(!empty, |content| content.child(
-            div().text_size(px(10.)).text_color(rgb(MUTED))
-                .child("Точная позиция доступна при телеметрии mpv. Открытие в браузере не подтверждает просмотр."),
-        ))
+        content
+    }
+
+    fn library_footer(&self, section: Section, cx: &mut Context<Self>) -> Div {
+        column()
+            .pb(px(48.))
+            .when(
+                !matches!(self.model.states[section.index()], SectionState::Empty(_)),
+                |content| content.child(self.state_card(section, cx)),
+            )
+            .child(div().text_size(px(10.)).text_color(rgb(MUTED)).child(
+                "Точная позиция доступна при телеметрии mpv. Открытие в браузере не подтверждает просмотр.",
+            ))
+    }
+
+    fn library_row(&self, index: usize, cx: &mut Context<Self>) -> Div {
+        let row = &self.model.library[index];
+        tonal_panel()
+            .gap_2()
+            .child(
+                self.poster_action(
+                    ("library-card", index),
+                    Command::Emit(UiEvent::OpenLibrary(row.id.clone())),
+                    self.model.can_open_resume(),
+                    cx,
+                )
+                .flex()
+                .items_center()
+                .gap_4()
+                .child(self.poster_image(row.poster_url.as_deref(), MediaKind::Movie, 76.))
+                .child(
+                    column()
+                        .gap_2()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(row.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child(row.details.clone()),
+                        )
+                        .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(
+                            if row.completed {
+                                "Просмотр завершён".into()
+                            } else {
+                                match (row.position, row.duration) {
+                                    (Some(p), Some(d)) => {
+                                        format!("Позиция {} / {}", time(p), time(d))
+                                    }
+                                    (Some(p), None) => {
+                                        format!(
+                                            "Позиция {} · длительность неизвестна",
+                                            time(p)
+                                        )
+                                    }
+                                    _ => "Позиция просмотра неизвестна".into(),
+                                }
+                            },
+                        ))
+                        .when_some(
+                            measured_fraction(row.position, row.duration),
+                            |card, fraction| card.child(progress_track(fraction)),
+                        ),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .pl(px(92.))
+                    .pt_1()
+                    .child(self.button(
+                        ("open-library", index),
+                        if row.can_resume() {
+                            "Продолжить / открыть"
+                        } else {
+                            "Открыть"
+                        },
+                        Command::Emit(UiEvent::OpenLibrary(row.id.clone())),
+                        true,
+                        self.model.can_open_resume(),
+                        cx,
+                    ))
+                    .child(self.button(
+                        ("favorite-library", index),
+                        if row.favorite {
+                            "Убрать из избранного"
+                        } else {
+                            "В избранное"
+                        },
+                        Command::Emit(UiEvent::SetFavorite {
+                            id: row.id.clone(),
+                            favorite: !row.favorite,
+                        }),
+                        false,
+                        true,
+                        cx,
+                    )),
+            )
     }
 
     pub(super) fn transfers(&self, cx: &mut Context<Self>) -> Div {
