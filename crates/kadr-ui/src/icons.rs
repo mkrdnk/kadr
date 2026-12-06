@@ -38,6 +38,9 @@ impl AssetSource for IconAssets {
             "kadr/chevron.svg" => glyph!("m9 18 6-6-6-6"),
             "kadr/back.svg" => glyph!("m15 18-6-6 6-6"),
             "kadr/close.svg" => glyph!("m6 6 12 12M18 6 6 18"),
+            "kadr/minimize.svg" => glyph!("M6 17h12"),
+            "kadr/maximize.svg" => glyph!("M6 6h12v12H6z"),
+            "kadr/restore.svg" => glyph!("M9 5h10v10M5 9h10v10H5z"),
             "kadr/panel-left.svg" => glyph!(
                 "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm4 0v16"
             ),

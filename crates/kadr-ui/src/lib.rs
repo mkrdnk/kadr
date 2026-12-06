@@ -18,6 +18,7 @@ mod navigation;
 mod screens;
 pub mod settings_window;
 mod source_dialog;
+mod window_chrome;
 
 pub use catalog_page::{CatalogGenre, CatalogPage, CatalogRequest, CatalogSort};
 pub use detail::{DetailRating, EpisodeProgress, PlaybackProgress};
@@ -26,12 +27,16 @@ pub use model::*;
 
 use gpui::{
     Context, Div, ElementId, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ListState,
-    ScrollHandle, Stateful, Window, div, prelude::*, px, rgb, rgba,
+    ScrollHandle, Stateful, Window, actions, div, prelude::*, px, rgb, rgba,
 };
 use icons::icon;
 use model::ShellModel;
 
 use settings_window::{SettingsPlayer, SettingsSection, SettingsValues};
+
+actions!(kadr, [Quit]);
+
+pub const MAIN_WINDOW_TITLE: &str = "kadr";
 
 const CATALOG_UNAVAILABLE: &str =
     "В этой сборке каталог Trakt недоступен. Можно открыть свой источник или локальную библиотеку.";
@@ -1372,8 +1377,8 @@ impl Render for KadrView {
         } else {
             0.
         };
-        let overlay = self.overlay(width, f32::from(viewport.height), clearance, cx);
-        div()
+        let overlay = self.overlay(width, window_chrome::content_height(window), clearance, cx);
+        let content = div()
             .id("kadr-shell")
             .track_focus(self.focus.as_ref().expect("focus initialized above"))
             .tab_group()
@@ -1474,7 +1479,10 @@ impl Render for KadrView {
             .when_some(overlay, |root, layer| root.child(layer))
             .when(clearance > 0., |root| {
                 root.child(self.playback_panel(width, session_visible, next_episode, cx))
-            })
+            });
+        window_chrome::frame(window, MAIN_WINDOW_TITLE, content, |_, window, cx| {
+            window.dispatch_action(Box::new(Quit), cx);
+        })
     }
 }
 
