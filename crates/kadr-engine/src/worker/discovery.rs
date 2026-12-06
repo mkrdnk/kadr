@@ -21,7 +21,7 @@ pub(super) use recommendation::playback_preference_rank;
 mod tests;
 
 fn allows_disk_cache(id: &str) -> bool {
-    // Popcorn supplies complete magnet URIs, potentially with private parameters.
+    // Popcorn uses the app cache with its own sanitized records.
     !matches!(
         id,
         "manual-http"
@@ -47,6 +47,7 @@ struct SearchState {
     key: String,
     pending: usize,
     succeeded: usize,
+    cached_popcorn: bool,
     failures: BTreeMap<String, String>,
     notices: Vec<String>,
     batches: Vec<MediaSource>,
@@ -563,6 +564,7 @@ impl Worker {
             key,
             pending: 0,
             succeeded: 0,
+            cached_popcorn: false,
             failures: BTreeMap::new(),
             notices: popcorn_missing_id
                 .then(|| imdb_notice.to_owned())
@@ -585,6 +587,15 @@ impl Worker {
                     .movie_prefetch
                     .as_ref()
                     .is_some_and(|p| p.matches(&query));
+            if !force
+                && provider.id() == kadr_catalog::popcorn::ID
+                && provider.validate().is_ok()
+                && let Some(rows) = popcorn::cached_releases(&self.metadata, &query)
+            {
+                state.batches.extend(rows);
+                state.succeeded += 1;
+                state.cached_popcorn = true;
+            }
             if !force
                 && !uses_prefetch
                 && allows_disk_cache(provider.id())
@@ -674,12 +685,23 @@ impl Worker {
         state.pending -= 1;
         let mut cache_failed = false;
         let mut login = None;
+        let is_popcorn = answer.id == kadr_catalog::popcorn::ID;
+        let had_cached = is_popcorn && state.cached_popcorn;
         match answer.result {
             Ok(batch) => {
+                if is_popcorn {
+                    popcorn::save_releases(&self.metadata, &state.query, &batch.rows);
+                }
+                if had_cached {
+                    state.cached_popcorn = false;
+                    state.batches.retain(|row| row.provider != answer.id);
+                    state.succeeded -= 1;
+                }
                 cache_failed = state
                     .accept_live_batch(&answer.id, batch, &mut self.storage)
                     .is_err();
             }
+            Err(_) if had_cached => {}
             Err(error) => {
                 state
                     .failures

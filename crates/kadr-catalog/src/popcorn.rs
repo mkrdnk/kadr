@@ -1,7 +1,7 @@
 //! Independent Popcorn and YTS indexes with fixed, ordered mirror sets. Requests
 //! use an IMDb ID; the episode number is matched locally against show details.
-//! Offers and complete magnet URIs are memory-only: callers must not persist
-//! them, log them, or treat provider metadata as a rights grant.
+//! Complete provider magnet URIs are memory-only. Consumers can cache display
+//! metadata and a resume descriptor made from the hash and approved trackers.
 
 use std::{fmt, time::Duration};
 

@@ -37,6 +37,7 @@ fn discovery(query: MediaQuery, sources: Vec<MediaSource>, pending: usize) -> Di
             key: "fixture".into(),
             pending,
             succeeded: 1,
+            cached_popcorn: false,
             failures: BTreeMap::new(),
             notices: Vec::new(),
             batches: sources,
@@ -48,6 +49,18 @@ fn discovery(query: MediaQuery, sources: Vec<MediaSource>, pending: usize) -> Di
     };
     discovery.rank(&crate::SourcePreferences::default());
     discovery
+}
+
+#[test]
+fn cached_popcorn_offers_remain_visible_without_automatic_recommendation() {
+    let mut offer = source(1, Some(12));
+    offer.provider = kadr_catalog::popcorn::ID.into();
+    let mut discovery = discovery(query(), vec![offer], 0);
+    let handle = discovery.rows()[0].index;
+    assert_eq!(discovery.recommended_handle(), Some(handle));
+    discovery.current.as_mut().unwrap().cached_popcorn = true;
+    assert_eq!(discovery.rows()[0].index, handle);
+    assert_eq!(discovery.recommended_handle(), None);
 }
 
 #[test]
