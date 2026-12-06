@@ -1,7 +1,7 @@
 //! GPUI bridge. Only clipboard access and native dialogs happen on this thread.
 //! Media storage, cache, network and process work belongs to `Engine`.
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
 use futures_util::StreamExt;
 use gpui::{AnyWindowHandle, App, Context, Entity, PathPromptOptions, WeakEntity};
@@ -9,9 +9,12 @@ use kadr_engine::{
     AppStatePatch, AsyncState, Command, Engine, Event, Level, PlaybackOverrides, SettingsState,
     source::ManualSource,
 };
-use kadr_ui::{KadrView, Section, SectionState, SourceDiscovery, SourcePreview, UiEvent, UiStatus};
+use kadr_ui::{
+    DownloadAction, DownloadSourceState, KadrView, Section, SectionState, SourceDiscovery,
+    SourcePreview, UiEvent, UiStatus,
+};
 
-use crate::posters::PosterPolicy;
+use crate::{desktop_downloads::DesktopDownloads, posters::PosterPolicy};
 
 #[path = "desktop_models.rs"]
 mod models;
@@ -29,6 +32,8 @@ pub struct Desktop {
     quit_waiter: Option<tokio::sync::oneshot::Sender<()>>,
     active: bool,
     playable: bool,
+    playing_download: bool,
+    downloads: DesktopDownloads,
     preferences: settings::SettingsController,
     smoke_ui: bool,
     main: WeakEntity<KadrView>,
@@ -100,7 +105,7 @@ impl Desktop {
         view.set_playback_available(self.playback_available(), cx);
         if active {
             self.movie_choice = MovieChoice::Explicit;
-        } else {
+        } else if !view.has_active_export() {
             view.set_transfer(None, cx);
         }
     }
@@ -164,6 +169,17 @@ impl Desktop {
         if !discovery_enabled && self.sources.discovering() {
             self.invalidate_source(view, cx);
         }
+        if self.preferences.snapshot.as_ref().is_some_and(|old| {
+            catalog_changed
+                || old.settings.network != snapshot.settings.network
+                || old.settings.downloads_directory != snapshot.settings.downloads_directory
+        }) && view.dismiss_download_dialog(cx)
+        {
+            view.set_status(
+                UiStatus::info("Настройки изменились. Откройте подбор источников снова."),
+                cx,
+            );
+        }
         let values = settings::values(&snapshot.settings);
         kadr_ui::set_theme(values.theme, cx);
         view.set_settings(snapshot.catalog_available, values, cx);
@@ -183,7 +199,26 @@ impl Desktop {
     }
 
     fn playback_busy(&self, view: &KadrView) -> bool {
-        self.active || view.is_preparing() || view.is_session_stopping()
+        self.active || view.is_preparing() || view.is_session_stopping() || view.has_active_export()
+    }
+
+    fn download_action(
+        &mut self,
+        action: &DownloadAction,
+        view: &mut KadrView,
+        cx: &mut Context<KadrView>,
+    ) {
+        let Some(command) = models::download_command(action) else {
+            view.set_status(UiStatus::error("Эта загрузка недоступна."), cx);
+            return;
+        };
+        if matches!(command, Command::PlayDownload { .. }) {
+            if !self.playback_busy(view) {
+                self.start_player(command, view, cx);
+            }
+        } else if self.dispatch(command, view, cx) && matches!(action, DownloadAction::Refresh) {
+            self.downloads.retry_artwork(cx);
+        }
     }
 
     fn invalidate_source(&mut self, view: &mut KadrView, cx: &mut Context<KadrView>) {
@@ -287,6 +322,7 @@ impl Desktop {
             Command::WatchSourceWithOverrides { index, .. } => Some(*index),
             _ => None,
         };
+        let playing_download = matches!(&command, Command::PlayDownload { .. });
         // Stop must work during metadata resolution and process launch, not just
         // after PlaybackActive(true) eventually arrives from the worker.
         self.active = true;
@@ -295,6 +331,11 @@ impl Desktop {
             self.active = false;
             view.set_playback_active(false, cx);
             return false;
+        }
+        self.playing_download = playing_download;
+        if playing_download {
+            self.invalidate_source(view, cx);
+            self.sources.prepare();
         }
         view.begin_session_preparation("Подготовка видео…", release, cx);
         view.set_status(UiStatus::info("Подготавливаем видео…"), cx);
@@ -323,6 +364,7 @@ impl Desktop {
             return;
         }
         if accepted {
+            self.playing_download = false;
             self.invalidate_source(view, cx);
             self.watch_resume = false;
             self.sources.prepare();
@@ -419,6 +461,8 @@ pub fn attach(
         quit_waiter: None,
         active: false,
         playable: false,
+        playing_download: false,
+        downloads: DesktopDownloads::new(cx),
         preferences: settings::SettingsController::default(),
         smoke_ui,
         main: view.downgrade(),
@@ -505,8 +549,8 @@ pub fn attach(
                         }
                     }
                 }
-                UiEvent::OpenMedia(id) => {
-                    if state.active {
+                UiEvent::OpenMedia(id) | UiEvent::OpenDownloadedMedia(id) => {
+                    if state.playback_busy(view) {
                         view.set_detail_error("Сначала остановите текущую сессию.", cx);
                         return;
                     }
@@ -523,6 +567,73 @@ pub fn attach(
                         state.episode = None;
                     } else {
                         view.set_detail_error("Не удалось начать загрузку карточки.", cx);
+                    }
+                }
+                UiEvent::Download(action) => state.download_action(action, view, cx),
+                UiEvent::FindDownloadSources {
+                    request,
+                    media_id,
+                    selection,
+                } => {
+                    if !state.dispatch(
+                        Command::FindDownloadSources {
+                            request: *request,
+                            media_id: media_id.clone(),
+                            selection: models::download_selection(selection),
+                        },
+                        view,
+                        cx,
+                    ) {
+                        view.set_download_source_options(
+                            *request,
+                            DownloadSourceState::Error(
+                                "Не удалось начать поиск источников.".into(),
+                            ),
+                            cx,
+                        );
+                    }
+                }
+                UiEvent::CancelDownloadSources { request } => {
+                    // Closing a dialog invalidates discovery even if the worker queue is full.
+                    state
+                        .backend
+                        .dispatch(Command::CancelDownloadSources { request: *request });
+                }
+                UiEvent::PrepareDownload { request, choices } => {
+                    if !state.dispatch(
+                        Command::PrepareDownload {
+                            request: *request,
+                            choices: choices.clone(),
+                        },
+                        view,
+                        cx,
+                    ) {
+                        view.set_download_source_review(
+                            *request,
+                            DownloadSourceState::Error(
+                                "Не удалось начать проверку источников.".into(),
+                            ),
+                            cx,
+                        );
+                    }
+                }
+                UiEvent::ConfirmDownload {
+                    request,
+                    confirmation,
+                } => {
+                    if !state.dispatch(
+                        Command::ConfirmDownload {
+                            request: *request,
+                            confirmation: *confirmation,
+                        },
+                        view,
+                        cx,
+                    ) {
+                        view.set_download_enqueue_result(
+                            *request,
+                            Err("Не удалось добавить файлы в очередь.".into()),
+                            cx,
+                        );
                     }
                 }
                 UiEvent::OpenLibrary(id)
@@ -830,7 +941,7 @@ pub fn attach(
                             }
                         }
                     }
-                    Section::Transfers => state.launch(Command::Play { resume: true }, view, cx),
+                    Section::Transfers => state.download_action(&DownloadAction::Refresh, view, cx),
                     _ => view.set_status(
                         UiStatus::info("Повторите действие в соответствующем разделе."),
                         cx,
@@ -848,6 +959,30 @@ pub fn attach(
     })
     .detach();
 
+    let artwork_state = Rc::downgrade(&desktop);
+    let artwork_view = view.downgrade();
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_secs(60))
+                .await;
+            let Some(desktop) = artwork_state.upgrade() else {
+                break;
+            };
+            let desktop = desktop.borrow();
+            if desktop.closed || desktop.quitting {
+                break;
+            }
+            if artwork_view
+                .update(cx, |_, cx| desktop.downloads.retry_artwork(cx))
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
+
     let state = desktop.clone();
     let quit_poster_policy = poster_policy.clone();
     cx.on_app_quit(move |cx| {
@@ -861,15 +996,18 @@ pub fn attach(
     let view = view.downgrade();
     cx.spawn(async move |cx| {
         while let Some(event) = events.next().await {
-            // Apply confirmed catalogue policy before rendering new poster URLs.
-            poster_policy.apply_event(&event);
             if smoke_ui && matches!(&event, Event::Ready { .. }) {
                 eprintln!("kadr-ui-smoke: backend-ready");
             }
             let Ok(open_settings) = view.update(cx, |view, cx| {
                 let mut desktop = state.borrow_mut();
+                // Apply confirmed catalogue policy before rendering new poster URLs.
+                let policy_changed = !desktop.quitting && poster_policy.apply_event(&event);
                 let app_state_event = matches!(event, Event::AppState(_));
                 apply_event(&mut desktop, view, event, cx);
+                if policy_changed {
+                    desktop.downloads.retry_artwork(cx);
+                }
                 let busy = desktop.playback_busy(view);
                 desktop.preferences.refresh(busy, cx);
                 if !desktop.preferences.has_pending_writes()
@@ -894,16 +1032,19 @@ pub fn attach(
         poster_policy.set_enabled(false);
         // EOF is terminal: never leave usable launch controls after a worker
         // panic, failed initialization or orderly shutdown.
-        let mut state = state.borrow_mut();
-        state.closed = true;
-        state.ready = false;
-        state.active = false;
-        state.playable = false;
-        state.quit_waiter.take();
-        state.sources.clear();
-        state.source_requests.begin();
+        {
+            let mut state = state.borrow_mut();
+            state.closed = true;
+            state.ready = false;
+            state.active = false;
+            state.playable = false;
+            state.quit_waiter.take();
+            state.sources.clear();
+            state.source_requests.begin();
+        }
         let _ = view.update(cx, |view, cx| {
-            state.preferences.disconnect(cx);
+            state.borrow_mut().preferences.disconnect(cx);
+            view.dismiss_download_dialog(cx);
             view.set_detail_error("Медиаядро завершило работу. Перезапустите приложение.", cx);
             view.set_source_discovery(None, cx);
             view.set_movie_watch_pending(false, cx);
@@ -979,6 +1120,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
         }
         Event::PlaybackStopped => {
             state.next_episode = NextEpisodeTransition::Idle;
+            state.playing_download = false;
             view.set_next_episode(None, cx);
             state.set_playback_active(false, view, cx);
         }
@@ -987,6 +1129,10 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             state.acknowledge_next_episode(&id, accepted, view, cx);
         }
         Event::PlaybackFailed(_) if view.is_session_stopping() => {}
+        Event::PlaybackFailed(message) if state.playing_download => {
+            state.playing_download = false;
+            view.set_status(UiStatus::error(message), cx);
+        }
         Event::PlaybackFailed(message) => {
             state.movie_choice = MovieChoice::Explicit;
             view.set_playback_error(message, cx);
@@ -1089,7 +1235,11 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             match result {
                 Ok(opened) if opened.media.id == id => {
                     let is_series = opened.media.kind == kadr_engine::catalog::MediaKind::Series;
-                    let card = models::media_card(*opened.media);
+                    let card = if view.download_title(id).is_some() {
+                        models::managed_media_card(*opened.media)
+                    } else {
+                        models::media_card(*opened.media)
+                    };
                     state.set_media_target(Some(card.id.clone()), None);
                     view.finish_detail(card, cx);
                     view.set_media_favorite(opened.favorite, cx);
@@ -1114,7 +1264,16 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 return;
             }
             state.set_media_target(media.as_ref().map(|media| media.id.clone()), episode);
-            view.set_media_detail(media.map(|media| models::media_card(*media)), cx);
+            view.set_media_detail(
+                media.map(|media| {
+                    if view.download_title(&media.id).is_some() {
+                        models::managed_media_card(*media)
+                    } else {
+                        models::media_card(*media)
+                    }
+                }),
+                cx,
+            );
             view.set_catalog_episode(episode, cx);
             if matches!(state.next_episode, NextEpisodeTransition::Switching { .. }) {
                 view.remember_selected_episode();
@@ -1348,32 +1507,62 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             view.set_resume_hidden(media_id, hidden, cx);
         }
         Event::Transfer(transfer) => {
-            let active = transfer.is_some();
-            if active || !matches!(state.next_episode, NextEpisodeTransition::Switching { .. }) {
+            if transfer.is_some()
+                || !matches!(state.next_episode, NextEpisodeTransition::Switching { .. })
+            {
                 view.set_transfer(transfer.map(models::transfer_view), cx);
             }
-            view.set_section_state(
-                Section::Transfers,
-                SectionState::Empty(
-                    if active {
-                        "Текущая сессия"
-                    } else {
-                        "Нет активных передач."
-                    }
-                    .into(),
-                ),
-                cx,
-            );
         }
         Event::CacheUsage(usage) => state.preferences.cache = Some(usage),
         Event::Downloads(downloads) => {
-            state.preferences.default_downloads_directory = Some(downloads.default_directory);
+            state.preferences.default_downloads_directory =
+                Some(downloads.default_directory.clone());
+            state
+                .downloads
+                .update_artwork(&downloads, downloads.queue_owner, view, cx);
+            view.set_downloads(models::downloads(downloads), cx);
+        }
+        Event::DownloadSourceOptions {
+            request,
+            stamp,
+            state,
+        } if stamp.is_current() => {
+            view.set_download_source_options(
+                request,
+                models::download_source_state(state, models::download_source_options),
+                cx,
+            );
+        }
+        Event::DownloadSourceReview {
+            request,
+            stamp,
+            state,
+        } if stamp.is_current() => {
+            view.set_download_source_review(
+                request,
+                models::download_source_state(state, models::download_source_review),
+                cx,
+            );
+        }
+        Event::DownloadSourceOptions { .. } | Event::DownloadSourceReview { .. } => {}
+        Event::DownloadEnqueueResult { request, result } => {
+            view.set_download_enqueue_result(
+                request,
+                result.map(|ids| {
+                    ids.into_iter()
+                        .map(|id| kadr_ui::DownloadId::new(id.as_i64()))
+                        .collect()
+                }),
+                cx,
+            );
         }
         Event::DownloadClearPreview(result) => {
             state.preferences.finish_download_clear_preview(result, cx);
         }
         Event::DownloadClearResult(result) => state.preferences.finish_download_clear(result, cx),
-        Event::DownloadAction(_) | Event::DownloadMediaRemoved(_) => {}
+        Event::DownloadAction(Err(message)) => view.set_status(UiStatus::error(message), cx),
+        Event::DownloadAction(Ok(())) => {}
+        Event::DownloadMediaRemoved(ids) => state.downloads.remove_artwork(ids, view, cx),
     }
 }
 

@@ -476,6 +476,7 @@ pub(crate) mod tests {
             directory: root.join("selected-download-destination"),
             default_directory: root.join("default-download-destination"),
             data_directory: root,
+            queue_owner: true,
             used_bytes: 256,
             free_bytes: Some(8192),
         }

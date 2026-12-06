@@ -409,16 +409,21 @@ impl KadrView {
                         cx,
                     ))
                 })
-                .child(self.button(
-                    "detail-download",
-                    "Скачать",
-                    Command::DownloadDialog(
-                        super::download_source_dialog::DownloadDialogCommand::Open,
-                    ),
-                    false,
-                    self.can_open_download_dialog(media),
-                    cx,
-                ))
+                .when(
+                    super::download_source_dialog::is_downloadable_title(media),
+                    |actions| {
+                        actions.child(self.button(
+                            "detail-download",
+                            "Скачать",
+                            Command::DownloadDialog(
+                                super::download_source_dialog::DownloadDialogCommand::Open,
+                            ),
+                            false,
+                            self.can_open_download_dialog(media),
+                            cx,
+                        ))
+                    },
+                )
                 .when(media.kind == MediaKind::Movie && ready, |actions| {
                     actions.child(
                         div()

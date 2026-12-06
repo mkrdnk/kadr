@@ -666,7 +666,7 @@ impl ShellModel {
                     .is_none_or(|transfer| transfer.viewing))
     }
 
-    fn export_active(&self) -> bool {
+    pub(super) fn export_active(&self) -> bool {
         self.transfer
             .as_ref()
             .is_some_and(|transfer| transfer.export.is_some())

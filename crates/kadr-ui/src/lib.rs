@@ -856,6 +856,10 @@ impl KadrView {
         cx.notify();
     }
 
+    pub fn has_active_export(&self) -> bool {
+        self.model.export_active()
+    }
+
     fn catalog_enabled(&self) -> bool {
         self.catalog_available
             && self
@@ -885,14 +889,20 @@ impl KadrView {
         );
         self.settings = Some(settings);
         if catalog_changed {
-            self.set_detail_error(
-                if self.catalog_enabled() {
-                    "Настройки каталога изменились. Повторите запрос."
-                } else {
-                    "Сетевой каталог отключён или недоступен."
-                },
-                cx,
-            );
+            if self
+                .detail_preview
+                .as_ref()
+                .is_some_and(|preview| !preview.downloaded)
+            {
+                self.set_detail_error(
+                    if self.catalog_enabled() {
+                        "Настройки каталога изменились. Повторите запрос."
+                    } else {
+                        "Сетевой каталог отключён или недоступен."
+                    },
+                    cx,
+                );
+            }
             self.catalogs.reset();
             self.model.movies.clear();
             self.model.shows.clear();
