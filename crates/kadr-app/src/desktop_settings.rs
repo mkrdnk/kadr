@@ -706,12 +706,17 @@ fn run_action(desktop: &mut Desktop, action: SettingsAction, cx: &mut App) {
             let files = cx.background_executor().spawn(async {
                 let executable = std::env::current_exe().ok()?;
                 let bin = executable.parent()?;
-                [
-                    bin.join("../share/licenses/kadr/third-party"),
-                    bin.join("../Resources/licenses/third-party"),
-                ]
-                .into_iter()
-                .find(|path| path.is_dir())
+                // The AppImage invokes the dynamic loader as its executable.
+                let appimage_notices = std::env::var_os("APPDIR")
+                    .map(|dir| PathBuf::from(dir).join("usr/share/licenses/kadr/third-party"));
+                appimage_notices
+                    .into_iter()
+                    .chain([
+                        bin.join("../share/licenses/kadr/third-party"),
+                        bin.join("../share/doc/kadr/third-party"),
+                        bin.join("../Resources/licenses/third-party"),
+                    ])
+                    .find(|path| path.is_dir())
             });
             cx.spawn(async move |cx| {
                 let found = files.await;

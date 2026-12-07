@@ -1,0 +1,15 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Kadr
+Source: https://github.com/mkrdnk/kadr
+
+Files: *
+Copyright: Kadr contributors
+License: GPL-3.0-only
+ See /usr/share/doc/kadr/LICENSE for the license text and
+ /usr/share/doc/kadr/third-party/manifest.json for dependency notices.
+
+Files: packaging/dev.kadr.Kadr.metainfo.xml
+Copyright: Kadr contributors
+License: CC0-1.0
+ See https://creativecommons.org/publicdomain/zero/1.0/legalcode for the
+ public domain dedication.

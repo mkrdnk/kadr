@@ -5,12 +5,22 @@ ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT"
 # shellcheck disable=SC2034 # Used by the scripts sourcing this shared setup.
 VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
+python3 - "$VERSION" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+release = ET.parse("packaging/dev.kadr.Kadr.metainfo.xml").find("releases/release")
+if release is None or release.get("version") != sys.argv[1]:
+    sys.exit("AppStream release version does not match Cargo workspace")
+PY
 BINARY=
 if [[ ${1:-} == --binary && $# == 2 ]]; then
   BINARY=$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$2")
 elif [[ $# != 0 ]]; then
   echo "Usage: $0 [--binary path/to/kadr-app]" >&2; exit 2
 fi
+export TMPDIR=${TMPDIR:-"$ROOT/target/build-tmp"}
+mkdir -p -- "$TMPDIR"
 if [[ -z "$BINARY" ]]; then
   export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}
   cargo build --locked --release -p kadr-app

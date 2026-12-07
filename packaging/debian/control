@@ -1,0 +1,12 @@
+Source: kadr
+Section: video
+Priority: optional
+Maintainer: Kadr contributors <mkrdnk@users.noreply.github.com>
+Homepage: https://github.com/mkrdnk/kadr
+
+Package: kadr
+Architecture: amd64
+Depends: ${shlibs:Depends}, libfontconfig1, libx11-6, libx11-xcb1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libvulkan1, fonts-dejavu-core
+Description: Desktop video application for user-provided sources
+ Browse video metadata, manage a local library and play video with a
+ separately installed mpv or VLC.
