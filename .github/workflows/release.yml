@@ -11,7 +11,7 @@ on:
   workflow_call:
     inputs:
       retain_artifacts:
-        description: Retain unsigned candidates only after the caller's platform checks
+        description: Retain unsigned packages after the packaging checks pass
         type: boolean
         required: true
 
