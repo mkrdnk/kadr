@@ -8,12 +8,11 @@ Project code, desktop assets and icon are GPL-3.0-only; AppStream metadata is
 CC0-1.0. Rust dependency notices and GPUI provenance accompany every format;
 the AppImage also carries the bundled native-library notices.
 
-These are **unsigned release candidates**, not production-signed releases.
-The reusable/manual `release.yml` workflow builds candidates but does not create
-GitHub releases, push refs, publish packages, or run on tags. Workflow artifact
-retention is off by default. Dispatching **Build and test** with
+The reusable/manual `release.yml` workflow builds unsigned packages.
+Workflow artifact retention is off by default for manual runs.
+Dispatching **Build and test** with
 `retain_artifacts=true` first requires both platform test jobs to pass, then
-builds optimized AppImage/Flatpak and arm64 DMG candidates and retains them for
+builds five optimized Linux packages and an arm64 DMG and retains them for
 seven days. Artifact names include the exact Git SHA; package filenames contain
 the workspace version, target and unsigned status. Checksums and dependency/
 notice requirements accompany each package. The same authorized run retains
@@ -21,11 +20,66 @@ only the smoke harnesses' own empty application-window screenshots for visual
 review, never a desktop capture or a real user's browsing/player session.
 
 ```sh
-gh workflow run ci.yml --ref mvp/full-desktop -f retain_artifacts=true
+gh workflow run ci.yml --ref <branch> -f retain_artifacts=true
 ```
 
 This works on a feature branch without merging it into the default branch.
 Ordinary pushes and pull requests run validation but do not upload candidates.
+
+## Publishing packages to GitHub Releases
+
+Publishing a GitHub Release or prerelease starts **Publish release packages**
+on its tagged commit. Use the Cargo workspace version as the tag, for example
+`v0.1.0-beta01` or `0.1.0-beta01`. The workflow runs the existing Linux and
+macOS packaging checks, then attaches the six unsigned packages and their
+SHA-256 and `.requirements.txt` files to the published release.
+[GitHub release events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release).
+
+If publishing assets fails partway through, rerun the failed job to reuse
+the previously built packages. The workflow skips files with matching hashes
+and stops if a release already has a file with the same name and different
+contents. This workflow requires a release that accepts assets after
+publication. GitHub requires assets for immutable releases to be attached to a
+draft. [GitHub release settings](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository).
+
+## Build commands
+
+Run these commands from the workspace root with stable Rust, GNU Make and
+Python 3.11 or later. Platform prerequisites are listed below.
+
+| Command | Output |
+| --- | --- |
+| `make` or `make build` | Development executable in `target/debug/kadr-app` |
+| `make run` | Build and run the development executable |
+| `make release` | Optimized executable in `target/release/kadr-app` |
+| `make rpm`, `make deb` | Native packages with system-installed desktop entry, icon and AppStream metadata |
+| `make appimage`, `make flatpak` | AppImage and Flatpak bundles |
+| `make bin` | `tar.gz` with `bin/kadr`, desktop files, notices and manual install instructions |
+| `make macos` | Apple Silicon DMG containing `kadr.app` compiled for macOS 13.0 |
+| `make packages` | All five Linux packages on x86_64 or the DMG on Apple Silicon |
+
+Linux packaging targets in the same Make invocation share one optimized
+executable. Each artifact in `target/dist/` has a SHA-256 checksum and a
+`.requirements.txt` sidecar. Every package embeds Rust license notices.
+`make release` and the package scripts default to `target/build-tmp/` for
+temporary files so the compiler and packaging tools can build on systems
+with a small `/tmp` quota. Set `TMPDIR` to use a different directory.
+DEB uses `dpkg-shlibdeps` and RPM uses `rpmbuild` to generate ELF dependencies.
+Both also declare GPUI's runtime-loaded graphics and input libraries. The
+archive uses host libraries and lists its ELF dependencies in the sidecar.
+
+The release version is `0.1.0-beta01` in Cargo, the application and AppStream.
+DEB and RPM use `0.1.0~beta01-1` so their version comparators prefer the final
+`0.1.0`. The app bundle uses marketing version `0.1.0` and build number `1`.
+The DMG filename carries the full Cargo version.
+[Debian version ordering](https://www.debian.org/doc/debian-policy/ch-controlfields.html#version),
+[RPM spec format](https://rpm.org/docs/latest/manual/spec.html),
+[Apple bundle versions](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleversion).
+
+For development checks, run `make fmt check clippy test` with the rustfmt and
+Clippy components installed. `python3 scripts/check-architecture.py` checks
+the engine and presentation boundary. See [desktop](desktop.md) for runtime
+scenarios, and [acceptance evidence](acceptance.md) for player and engine tests.
 
 ## Trakt в релизных и локальных сборках
 
@@ -53,9 +107,10 @@ Variables**, нажмите **New repository variable** и создайте пе
 
 | Format | Target | Minimum / evidence |
 | --- | --- | --- |
+| DEB, RPM and archive | Native Linux x86_64, little-endian ELF64 | CI builds on Ubuntu 22.04. The DEB is installed and removed on Ubuntu 22.04 and the RPM on Fedora 44. The archive uses the host's shared libraries. |
 | AppImage | Native Linux x86_64, little-endian ELF64 | Intended baseline glibc 2.35 (Ubuntu 22.04 build runner). Actual candidate's complete GLIBC symbol list and bundled package versions are emitted in `.requirements.txt`; a newer build host can raise this floor. Tested locally on Debian 12/glibc 2.36, not on every glibc 2.35 distribution. |
 | Flatpak | Native Linux x86_64 | Flatpak 1.14+ tooling tested; Freedesktop Platform/SDK **25.08**. Runtime supplies userspace ABI and GPU extension; host must support Flatpak, graphics and its required kernel features. No host glibc floor is inferred from the AppImage. |
-| DMG | Native macOS arm64 (Apple Silicon) | **macOS 13.0** deployment target and `LSMinimumSystemVersion`. Script verifies Mach-O arm64, `vtool` minos ≤13.0, and rejects non-system dylibs. This is a declared minimum, **not a macOS 13 runtime test result**; CI uses macOS 15 arm64. Intel/universal DMGs are not supported by these scripts. |
+| DMG | Native macOS arm64 (Apple Silicon) | **macOS 13.0** deployment target and `LSMinimumSystemVersion`. Script verifies Mach-O arm64, `vtool` minos 13.0, and rejects non-system dylibs. This is a declared minimum, **not a macOS 13 runtime test result**; CI uses macOS 15 arm64. Intel/universal DMGs are not supported by these scripts. |
 
 Linux GPUI uses Vulkan, not a bundled browser engine. Blade 0.7.1's adapter
 inspection requires Vulkan ≥1.1 **and its required device extensions/features**;
@@ -65,7 +120,7 @@ configuration, fonts, and an X11 or Wayland graphical session. Fontconfig,
 Wayland client/cursor/EGL, X11/XCB and XKB libraries are bundled into the AppImage;
 glibc, Vulkan loader/ICDs and graphics drivers are deliberately not bundled.
 Flatpak provides these libraries and driver extensions through its runtime.
-mpv/VLC are **not bundled in either format** and must be installed on the host.
+Install mpv or VLC on the host for playback in every format.
 
 Do not build with `-C target-cpu=native` when making portable candidates.
 The scripts refuse the wrong OS/architecture; they do not cross-compile or
@@ -92,27 +147,27 @@ sudo apt-get install -y --no-install-recommends \
   libxcb-composite0-dev libxcb-damage0-dev libxcb-present-dev \
   libvulkan1 mesa-vulkan-drivers fonts-dejavu-core \
   libwayland-cursor0 libwayland-egl1 \
-  flatpak flatpak-builder ostree elfutils appstream-util desktop-file-utils \
-  patchelf squashfs-tools curl xvfb openbox xdotool wmctrl mpv vlc dbus-x11
+  flatpak flatpak-builder ostree elfutils appstream-util desktop-file-utils dpkg-dev rpm \
+  squashfs-tools curl file xvfb openbox xdotool wmctrl mpv vlc dbus-x11
 
 flatpak --user remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 flatpak --user install -y --noninteractive flathub \
   org.freedesktop.Platform//25.08 org.freedesktop.Sdk//25.08
 
-cargo build --locked --release -p kadr-app
-scripts/package-appimage.sh --binary target/release/kadr-app
-scripts/package-flatpak.sh --binary target/release/kadr-app
+cargo fetch --locked --target x86_64-unknown-linux-gnu
+make packages
 ```
 
-Without `--binary`, either packaging script first performs the exact release
-build above. Flatpak packaging installs an already-built local ELF into the
-runtime; it is not a remote-source Flathub submission recipe. Use the SDK
+The AppImage and DEB packaging tools use a Debian/Ubuntu build host. The
+RPM and archive can also be built on other supported Linux hosts with the
+corresponding packaging tools. To package a supplied executable for QA, run
+the relevant script from the Makefile with `--binary`. Flatpak packaging
+installs an already-built local ELF into the runtime. Use the SDK
 matching the manifest runtime. Its modern `appstreamcli compose` is invoked
 explicitly, so Debian 12's older flatpak-builder does not require the removed
 `appstream-compose` program.
 
-Both Linux formats emit `.sha256` and `.requirements.txt` sidecars, including
-the input ELF hash. The Flatpak requirements record its runtime/SDK commits
+The Flatpak requirements record its input ELF hash, runtime/SDK commits
 and final exported permissions; those runtime branches receive signed updates
 from the configured remote rather than being silently treated as immutable.
 
@@ -123,16 +178,19 @@ mutable: a changed asset fails closed; review and replace its checksum
 deliberately, never bypass verification. No FUSE daemon is needed to package.
 The tool itself runs in extract-and-run mode.
 
-The AppImage uses ELF RPATH, not exported `LD_LIBRARY_PATH`, so its libraries do
-not contaminate host mpv/VLC. It includes Debian/Ubuntu dependency copyright
-files and a package/version inventory. Before public redistribution, review all
+The AppImage launcher gives the host's glibc loader a library search path
+for Kadr. System libraries come first so host Vulkan drivers can use their
+matching graphics libraries. Bundled libraries cover missing host libraries.
+Host mpv and VLC inherit the normal environment. The AppImage includes
+Debian/Ubuntu dependency copyright files and a package/version inventory.
+Before public redistribution, review all
 third-party notices and fulfill corresponding-source/relinking obligations
 (including any LGPL dependencies); generating an unsigned candidate is not a
 license-compliance sign-off.
 
 ### Rust, vendored GPUI and native notices
 
-All three packagers run `scripts/package-licenses.py` against
+All packagers run `scripts/package-licenses.py` against
 `cargo metadata --offline --locked --format-version 1`, filtered to the native
 Rust target. Cargo and already-cached dependency sources are required even with
 `--binary`; declared-standard cases also require their cached `.crate`
@@ -261,24 +319,37 @@ of those conclusions.
 
 ## Install and smoke-test Linux candidates
 
+After `make packages`, run `bash scripts/test-linux-packages.sh` on a host with
+Docker access to verify checksums, extract the archive, and install and remove
+both native candidates in fresh Ubuntu and Fedora containers. The checks
+include package-manager version ordering and ELF dependency resolution.
+[Ubuntu image](https://hub.docker.com/_/ubuntu), [Fedora image](https://hub.docker.com/_/fedora/).
+
+In a development build, `python3 scripts/smoke-x11.py target/debug/kadr-app
+--usage-policy` drives first launch, dismissal, acceptance, restart and retry
+after a failed write. The ordinary X11, Wayland and macOS harnesses seed
+consent in their temporary profiles. Update tests in `kadr-app` serve fixture
+responses on loopback and exercise an unavailable endpoint and a timeout.
+
+
 In a real desktop session with system/session D-Bus, fonts, graphics, host
 mpv/VLC and canonical `XDG_RUNTIME_DIR=/run/user/$(id -u)`:
 
 ```sh
-(cd target/dist && sha256sum -c kadr-0.1.0-linux-x86_64-unsigned.AppImage.sha256)
-chmod +x target/dist/kadr-0.1.0-linux-x86_64-unsigned.AppImage
-target/dist/kadr-0.1.0-linux-x86_64-unsigned.AppImage
+(cd target/dist && sha256sum -c kadr-0.1.0-beta01-linux-x86_64-unsigned.AppImage.sha256)
+chmod +x target/dist/kadr-0.1.0-beta01-linux-x86_64-unsigned.AppImage
+target/dist/kadr-0.1.0-beta01-linux-x86_64-unsigned.AppImage
 # On machines without usable FUSE:
-APPIMAGE_EXTRACT_AND_RUN=1 target/dist/kadr-0.1.0-linux-x86_64-unsigned.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 target/dist/kadr-0.1.0-beta01-linux-x86_64-unsigned.AppImage
 
-flatpak --user install -y target/dist/kadr-0.1.0-linux-x86_64-unsigned.flatpak
+flatpak --user install -y target/dist/kadr-0.1.0-beta01-linux-x86_64-unsigned.flatpak
 flatpak run dev.kadr.Kadr
 flatpak --user info --show-permissions dev.kadr.Kadr
 
 APPIMAGE_EXTRACT_AND_RUN=1 python3 scripts/smoke-x11.py \
-  target/dist/kadr-0.1.0-linux-x86_64-unsigned.AppImage
+  target/dist/kadr-0.1.0-beta01-linux-x86_64-unsigned.AppImage
 cargo test --locked -p kadr-media --test flatpak_player --test players
-scripts/package-test-flatpak.sh target/dist/kadr-0.1.0-linux-x86_64-unsigned.flatpak
+scripts/package-test-flatpak.sh target/dist/kadr-0.1.0-beta01-linux-x86_64-unsigned.flatpak
 ```
 
 Substitute the generated version if it changes. The final script installs the
@@ -385,10 +456,9 @@ Retina sizes and assembles the icon with macOS `iconutil`.
 sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
 xcrun --find metal
 brew install librsvg
-export MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_BUILD_JOBS=2
-cargo build --locked --release -p kadr-app
-scripts/package-dmg.sh --binary target/release/kadr-app
-hdiutil attach target/dist/kadr-0.1.0-macos-arm64-unsigned.dmg -nobrowse -readonly
+cargo fetch --locked --target aarch64-apple-darwin
+make macos
+hdiutil attach target/dist/kadr-0.1.0-beta01-macos-arm64-unsigned.dmg -nobrowse -readonly
 open /Volumes/kadr/kadr.app
 # After quitting the app:
 hdiutil detach /Volumes/kadr
@@ -485,7 +555,7 @@ No signing/notarization was performed during Linux implementation.
   missing runtime and overlong paths. Existing direct-player tests also pass.
 - Actual native GTK open/save dialogs, visible decoded mpv video, Firefox
   local-stream playback/history, and permanent-save survival after GUI cache
-  clearing are recorded separately in `docs/acceptance.md` and `DONE.md`.
+  clearing are recorded in [acceptance evidence](acceptance.md).
 - **Not claimed:** Apple signing/notarization, hardware GPU matrix,
   package manager/store publication, native macOS dialog/browser acceptance.
 - Final [CI run 43561951626](https://github.com/mkrdnk/kadr/actions/runs/43561951626)

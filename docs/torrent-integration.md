@@ -1,7 +1,7 @@
 # P0: local-only librqbit integration
 
-**Status:** runnable Linux experiment, not a production torrent engine or an
-approved replacement for the requirements in [SPEC](../SPEC.md#33-bittorrent-и-локальный-потоковый-сервер).
+**Status:** runnable Linux experiment. See [torrent engine](torrent-engine.md)
+for the production implementation.
 This implements part of the experiment proposed in
 [bittorrent-spike.md](bittorrent-spike.md); that document's original research
 status is not a claim about the code now present in `crates/kadr-torrent`.
@@ -243,7 +243,7 @@ integration ran in a disposable workspace seeded from the repository lockfile,
 with the GPUI app included in dependency resolution but not built.
 `libc=0.2.186` and `mio=1.2.4` were retained. That initial isolated run did not
 change the repository root or build GPUI. The subsequent workspace integration
-and additional privacy/network regressions are recorded in `DONE.md`.
+and privacy/network checks are described in [torrent engine](torrent-engine.md#validation).
 
 Checks actually run:
 
@@ -265,7 +265,7 @@ The Cargo commands above were run with
 debug-zero/jobs-two environment. That disposable copy contained the app
 workspace member for resolution, plus current media and torrent sources.
 Those initial commands are distinct from the root workspace checks subsequently
-run after integration; see `DONE.md` for the latter's exact commands/results.
+run after integration. See [acceptance evidence](acceptance.md) for platform results.
 
 ### Observed Linux timing sample
 

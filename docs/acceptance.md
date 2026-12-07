@@ -4,9 +4,8 @@ For the current Trakt-based Source Resolver and AC-01–15, see
 [Source Resolver acceptance](source-resolver-acceptance.md). The Archive/TVmaze
 and macOS results below are historical and do not validate this revision.
 
-This is an evidence index, not a declaration that every target platform or a
-publicly signed release has passed. `DONE.md` records exact final commands and
-platform results; historical P0 evidence is not substituted for runtime tests.
+The matrix below records the outcomes of the linked historical CI run.
+See [distribution](distribution.md) for the current candidate workflow.
 
 Final automated platform/package matrix:
 [successful CI run 43561951626](https://github.com/mkrdnk/kadr/actions/runs/43561951626),
@@ -14,7 +13,7 @@ code `d78b61b`. Both optimized target packages were retained; downloaded SHA-256
 sidecars were checked. Separate manual Mac picker/browser and hardware-matrix
 claims remain excluded below.
 
-| SPEC §10 | Linux evidence | macOS evidence |
+| MVP acceptance case | Linux evidence | macOS evidence |
 |---|---|---|
 | 1. Search/details/errors | Real Archive and TVmaze requests; native Xorg search, cards, posters, Sherlock seasons/episodes; fixture/cancellation tests | Provider/worker tests and native Sources-screen pixels passed; native interactive search not claimed |
 | 2. Permitted source search | Archive rights re-fetch and allowlist, exact video `206` probe; actual catalogue → source → decoded mpv frame | Shared adapter fixture tests passed; no separate live Mac catalogue/UI claim |
