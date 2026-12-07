@@ -16,6 +16,22 @@ mod settings;
 mod tests;
 mod worker;
 
+/// Startup operations for the desktop controller. These may run before the worker starts.
+pub mod usage_policy {
+    use kadr_storage::{AppPaths, Result, usage_policy};
+
+    // Increment when the usage-policy text changes.
+    const REVISION: u32 = 1;
+
+    pub fn has_accepted() -> Result<bool> {
+        usage_policy::has_accepted(&AppPaths::discover()?, REVISION)
+    }
+
+    pub fn accept() -> Result<()> {
+        usage_policy::accept(&AppPaths::discover()?, REVISION)
+    }
+}
+
 pub use downloads::{
     DownloadFailure, DownloadId, DownloadItem, DownloadRemoval, DownloadSelection,
     DownloadSourceIssue, DownloadSourceOptions, DownloadSourceReview, DownloadSourceTarget,

@@ -21,6 +21,7 @@ mod palette;
 mod screens;
 pub mod settings_window;
 mod source_dialog;
+pub mod usage_policy;
 mod window_chrome;
 
 pub use catalog_page::{CatalogGenre, CatalogPage, CatalogRequest, CatalogSort};
@@ -44,7 +45,7 @@ use palette::Palette;
 
 use settings_window::{SettingsPlayer, SettingsSection, SettingsValues};
 
-actions!(kadr, [Quit]);
+actions!(kadr, [Quit, OpenRelease]);
 
 pub const MAIN_WINDOW_TITLE: &str = "kadr";
 
@@ -78,6 +79,7 @@ pub struct KadrView {
     source_dialog: source_dialog::SourceDialogState,
     playback_error: Option<String>,
     sidebar_collapsed: bool,
+    available_release: Option<String>,
     catalogs: catalog_page::CatalogState,
     detail: detail::DetailState,
     remembered_episodes: std::collections::HashMap<String, (u16, u16)>,
@@ -134,6 +136,8 @@ enum Command {
     ConfirmRemoveDownload,
     DownloadDialog(download_source_dialog::DownloadDialogCommand),
     ToggleSessionDetails,
+    OpenRelease,
+    DismissRelease,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -192,6 +196,44 @@ impl SourceGroup {
 }
 
 impl KadrView {
+    pub fn show_release(&mut self, version: String, cx: &mut Context<Self>) {
+        self.available_release = Some(version);
+        cx.notify();
+    }
+
+    fn release_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let version = self.available_release.as_ref()?;
+        let palette = self.palette;
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(22.))
+                .py(px(6.))
+                .border_b_1()
+                .border_color(rgb(palette.border))
+                .bg(rgb(palette.sidebar))
+                .child(div().flex_1().child(format!("Доступна версия {version}")))
+                .child(self.button(
+                    "open-release",
+                    "Открыть релиз",
+                    Command::OpenRelease,
+                    false,
+                    true,
+                    cx,
+                ))
+                .child(self.button(
+                    "dismiss-release",
+                    "Закрыть",
+                    Command::DismissRelease,
+                    false,
+                    true,
+                    cx,
+                )),
+        )
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -935,6 +977,11 @@ impl KadrView {
 
     fn run_command(&mut self, command: &Command, cx: &mut Context<Self>) {
         match command {
+            Command::OpenRelease => cx.defer(|cx| cx.dispatch_action(&OpenRelease)),
+            Command::DismissRelease => {
+                self.available_release = None;
+                cx.notify();
+            }
             Command::HomeSearch => {
                 self.run_command(&Command::OpenSearch, cx);
                 if self
@@ -1598,6 +1645,7 @@ impl Render for KadrView {
                             .flex_1()
                             .min_w_0()
                             .pb(px(clearance))
+                            .children(self.release_notice(cx))
                             .child(
                                 div()
                                     .id((

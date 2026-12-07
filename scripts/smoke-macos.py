@@ -18,6 +18,8 @@ import sys
 import tempfile
 import time
 
+from smoke_profile import seed_policy
+
 
 FRAME_MARKER = "kadr-ui-smoke: frame"
 BACKEND_MARKER = "kadr-ui-smoke: backend-ready"
@@ -125,6 +127,7 @@ def exercise(binary, artifacts, private, timeout, screenshot):
     for key, directory in directories.items():
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         env[key] = str(directory)
+    seed_policy(env)
     helper = private / "macos-window"
     source = Path(__file__).resolve().with_name("macos-window.swift")
     # Compile before the app's short auto-quit timer starts. Cache/build files,

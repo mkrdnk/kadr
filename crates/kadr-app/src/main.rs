@@ -4,6 +4,7 @@ mod desktop_downloads;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod offline_artwork;
 mod posters;
+mod updates;
 
 use std::{
     cell::{Cell, RefCell},
@@ -16,7 +17,11 @@ use gpui::{
     App, AppContext, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions,
     WindowBounds, WindowDecorations, WindowOptions, actions, px, size,
 };
-use kadr_ui::{KadrView, MAIN_WINDOW_TITLE, Quit, UiStatus};
+use kadr_engine::usage_policy;
+use kadr_ui::{
+    KadrView, MAIN_WINDOW_TITLE, Quit, UiStatus,
+    usage_policy::{AgreeToUsagePolicy, USAGE_POLICY_TITLE, UsagePolicyView},
+};
 
 actions!(kadr, [OpenSettings]);
 
@@ -34,7 +39,9 @@ fn desktop_window_options(cx: &App, title: &'static str) -> WindowOptions {
     }
 }
 
-fn request_quit(desktop: &RefCell<Option<Rc<RefCell<desktop::Desktop>>>>, cx: &App) {
+type RunningDesktop = Rc<RefCell<Option<Rc<RefCell<desktop::Desktop>>>>>;
+
+fn request_quit(desktop: &RunningDesktop, cx: &App) {
     if let Some(desktop) = desktop.borrow().clone() {
         desktop::request_quit(desktop, cx);
         return;
@@ -88,9 +95,10 @@ fn main() -> ExitCode {
     // An unattended platform smoke still creates the real window/renderer.
     // It never opens a source or sends a catalogue query.
     let smoke_ui = std::env::args_os().any(|argument| argument == "--smoke-ui");
+    let policy_accepted = usage_policy::has_accepted().unwrap_or(false);
     let exit_code = Rc::new(Cell::new(ExitCode::SUCCESS));
     let startup_exit_code = Rc::clone(&exit_code);
-    let desktop = Rc::new(RefCell::new(None::<Rc<RefCell<desktop::Desktop>>>));
+    let desktop = RunningDesktop::default();
     let running_desktop = desktop.clone();
 
     let poster_policy = posters::PosterPolicy::default();
@@ -135,6 +143,96 @@ fn main() -> ExitCode {
         })
         .detach();
 
+        let startup = Startup {
+            desktop: running_desktop,
+            exit_code: startup_exit_code,
+            poster_policy,
+            smoke_ui,
+        };
+        if policy_accepted {
+            startup.open_main(cx);
+        } else {
+            startup.open_policy(cx);
+        }
+    });
+
+    // GPUI allows only 100ms for quit observers; reap players and flush SQLite
+    // after the event loop, without blocking render or abandoning owned children.
+    if let Some(desktop) = desktop.borrow_mut().take()
+        && !desktop.borrow_mut().join()
+    {
+        eprintln!("Фоновый поток kadr завершился с ошибкой.");
+        exit_code.set(ExitCode::FAILURE);
+    }
+    exit_code.get()
+}
+
+#[derive(Clone)]
+struct Startup {
+    desktop: RunningDesktop,
+    exit_code: Rc<Cell<ExitCode>>,
+    poster_policy: posters::PosterPolicy,
+    smoke_ui: bool,
+}
+
+impl Startup {
+    fn open_policy(self, cx: &mut App) {
+        let bounds = Bounds::centered(None, size(px(490.), px(225.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(bounds.size),
+            is_resizable: false,
+            ..desktop_window_options(cx, USAGE_POLICY_TITLE)
+        };
+        if let Err(error) = cx.open_window(options, |window, cx| {
+            window.set_window_title(USAGE_POLICY_TITLE);
+            let desktop = self.desktop.clone();
+            window.on_window_should_close(cx, move |_, cx| {
+                request_quit(&desktop, cx);
+                false
+            });
+            if self.smoke_ui {
+                window.on_next_frame(|_, _| eprintln!("kadr-ui-smoke: policy-frame"));
+            }
+            let handle = window.window_handle();
+            let view = cx.new(|cx| UsagePolicyView::new(window, cx));
+            let startup = self.clone();
+            cx.subscribe(&view, move |view, _: &AgreeToUsagePolicy, cx| {
+                let view = view.downgrade();
+                let startup = startup.clone();
+                let write = cx
+                    .background_executor()
+                    .spawn(async { usage_policy::accept() });
+                cx.spawn(async move |cx| {
+                    let result = write.await;
+                    let _ = cx.update(|cx| {
+                        if result.is_err() {
+                            if startup.smoke_ui {
+                                eprintln!("kadr-ui-smoke: policy-write-error");
+                            }
+                            let _ = view.update(cx, UsagePolicyView::show_write_error);
+                        } else if handle.update(cx, |_, _, _| ()).is_ok() {
+                            // Open the main window first so the last-window quit
+                            // observer does not fire during the transition.
+                            startup.open_main(cx);
+                            let _ = handle.update(cx, |_, window, _| window.remove_window());
+                        }
+                    });
+                })
+                .detach();
+            })
+            .detach();
+            view
+        }) {
+            self.startup_error(error, cx);
+        } else {
+            cx.activate(true);
+        }
+    }
+
+    fn open_main(&self, cx: &mut App) {
+        let smoke_ui = self.smoke_ui;
+        let running_desktop = &self.desktop;
         let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -142,7 +240,7 @@ fn main() -> ExitCode {
             ..desktop_window_options(cx, MAIN_WINDOW_TITLE)
         };
 
-        if let Err(error) = cx.open_window(options, |window, cx| {
+        match cx.open_window(options, |window, cx| {
             window.set_window_title(MAIN_WINDOW_TITLE);
             let quit_desktop = running_desktop.clone();
             window.on_window_should_close(cx, move |_, cx| {
@@ -156,7 +254,7 @@ fn main() -> ExitCode {
             match desktop::attach(
                 &view,
                 window.window_handle(),
-                poster_policy.clone(),
+                self.poster_policy.clone(),
                 smoke_ui,
                 cx,
             ) {
@@ -183,22 +281,19 @@ fn main() -> ExitCode {
             }
             view
         }) {
-            eprintln!("Не удалось открыть окно kadr: {error:#}");
-            startup_exit_code.set(ExitCode::FAILURE);
-            request_quit(&running_desktop, cx);
-            return;
+            Ok(window) => {
+                cx.activate(true);
+                if !smoke_ui {
+                    let _ = window.update(cx, |_, _, cx| updates::check(cx.weak_entity(), cx));
+                }
+            }
+            Err(error) => self.startup_error(error, cx),
         }
-
-        cx.activate(true);
-    });
-
-    // GPUI allows only 100ms for quit observers; reap players and flush SQLite
-    // after the event loop, without blocking render or abandoning owned children.
-    if let Some(desktop) = desktop.borrow_mut().take()
-        && !desktop.borrow_mut().join()
-    {
-        eprintln!("Фоновый поток kadr завершился с ошибкой.");
-        exit_code.set(ExitCode::FAILURE);
     }
-    exit_code.get()
+
+    fn startup_error(&self, error: impl std::fmt::Display, cx: &App) {
+        eprintln!("Не удалось открыть окно kadr: {error:#}");
+        self.exit_code.set(ExitCode::FAILURE);
+        request_quit(&self.desktop, cx);
+    }
 }

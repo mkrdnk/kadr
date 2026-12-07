@@ -59,6 +59,7 @@ jobs:
           test -d /Applications/Xcode.app/Contents/Developer
           sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
           xcrun --find metal
+          echo 'MACOSX_DEPLOYMENT_TARGET=13.0' >> "$GITHUB_ENV"
       - name: Install macOS packaging tools and test players
         if: runner.os == 'macOS'
         env:
@@ -109,7 +110,7 @@ jobs:
         run: python3 scripts/diagnose-vlc.py
       - name: Native X11 lifecycle smoke
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
-        run: python3 scripts/smoke-x11.py target/debug/kadr-app
+        run: python3 scripts/smoke-x11.py target/debug/kadr-app --usage-policy
       - name: Native Wayland lifecycle in nested Weston
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         run: python3 scripts/smoke-wayland.py --binary target/debug/kadr-app --timeout 30
