@@ -24,23 +24,30 @@ gh workflow run ci.yml --ref <branch> -f retain_artifacts=true
 ```
 
 This works on a feature branch without merging it into the default branch.
-Ordinary pushes and pull requests run validation but do not upload candidates.
+Branch pushes and pull requests run validation without uploading candidates.
 
 ## Publishing packages to GitHub Releases
 
-Publishing a GitHub Release or prerelease starts **Publish release packages**
-on its tagged commit. Use the Cargo workspace version as the tag, for example
-`v0.1.0-beta01` or `0.1.0-beta01`. The workflow runs the existing Linux and
-macOS packaging checks, then attaches the six unsigned packages and their
-SHA-256 and `.requirements.txt` files to the published release.
-[GitHub release events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release).
+1. On the release commit, create and push a tag matching the Cargo workspace
+   version with a `v` prefix. For example:
 
-If publishing assets fails partway through, rerun the failed job to reuse
-the previously built packages. The workflow skips files with matching hashes
-and stops if a release already has a file with the same name and different
-contents. This workflow requires a release that accepts assets after
-publication. GitHub requires assets for immutable releases to be attached to a
-draft. [GitHub release settings](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository).
+   ```sh
+   git tag -a v0.1.0-beta01 -m "Kadr 0.1.0-beta01"
+   git push origin refs/tags/v0.1.0-beta01
+   ```
+
+2. Wait for **Prepare release draft** to succeed. It validates the tag, runs
+   the Linux and macOS packaging checks, and creates a GitHub Release draft
+   with generated release notes, six unsigned packages, and their SHA-256 and
+   `.requirements.txt` files. Versions such as `0.1.0-beta01` are marked as
+   prereleases automatically.
+3. Open the draft from the workflow summary, review the notes and attachments,
+   then click **Publish release**. The assets are already in place, including
+   when GitHub's immutable releases setting is enabled.
+
+If the attachment job fails, rerun the failed job to reuse the previously built
+packages. It reuses the draft and skips files with matching hashes. If a draft
+already has a file with the same name and different contents, the job stops.
 
 ## Build commands
 

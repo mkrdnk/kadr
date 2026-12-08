@@ -1,22 +1,26 @@
-name: Publish release packages
+name: Prepare release draft
 
 on:
-  release:
-    types: [published]
+  push:
+    tags:
+      - 'v*'
 
 permissions:
   contents: read
 
 concurrency:
-  group: publish-release-${{ github.event.release.id }}
+  group: release-draft-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   version:
+    if: ${{ !github.event.deleted }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      commit: ${{ steps.version.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,12 +29,12 @@ jobs:
       - name: Check release tag against the Cargo version
         id: version
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          RELEASE_IMMUTABLE: ${{ github.event.release.immutable }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           python3 - <<'PY'
           import os
           import re
+          import subprocess
           import tomllib
           from pathlib import Path
 
@@ -38,12 +42,14 @@ jobs:
           tag = os.environ["RELEASE_TAG"]
           if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", version):
               raise SystemExit("Expected a SemVer Cargo workspace version")
-          if tag not in (version, f"v{version}"):
+          if tag != f"v{version}":
               raise SystemExit(f"Release tag {tag!r} must match Cargo version {version!r}")
-          if os.environ["RELEASE_IMMUTABLE"] == "true":
-              raise SystemExit("GitHub requires assets for immutable releases to be attached before publication")
+          prerelease = "-" in version.split("+", 1)[0]
+          commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write(f"version={version}\n")
+              output.write(f"prerelease={str(prerelease).lower()}\n")
+              output.write(f"commit={commit}\n")
           PY
 
   packages:
@@ -67,13 +73,14 @@ jobs:
         with:
           name: kadr-${{ github.sha }}-macos-arm64-unsigned
           path: dist/macos
-      - name: Verify and attach packages and sidecars
+      - name: Verify packages and prepare the release draft
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_ID: ${{ github.event.release.id }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_COMMIT: ${{ needs.version.outputs.commit }}
+          RELEASE_PRERELEASE: ${{ needs.version.outputs.prerelease }}
           KADR_VERSION: ${{ needs.version.outputs.version }}
         run: |
           linux="dist/linux/kadr-$KADR_VERSION-linux-x86_64-unsigned"
@@ -95,23 +102,40 @@ jobs:
             fi
           done
 
-          release="repos/$GH_REPO/releases/$RELEASE_ID"
-          tag=$(gh api "$release" --jq 'select(.draft == false and .immutable != true) | .tag_name')
-          if [[ "$tag" != "$RELEASE_TAG" ]]; then
-            echo "::error::Expected a published release accepting assets for $RELEASE_TAG"
+          remote_commit=$(gh api "repos/$GH_REPO/commits/tags/$RELEASE_TAG" --jq .sha)
+          if [[ "$remote_commit" != "$RELEASE_COMMIT" ]]; then
+            echo "::error::Tag $RELEASE_TAG no longer points to the built commit $RELEASE_COMMIT"
             exit 1
           fi
-          existing=$(gh api "$release/assets" --paginate --jq '.[] | [.name, .state, (.digest // "")] | @tsv')
+
+          releases="repos/$GH_REPO/releases"
+          release=$(gh api --paginate "$releases?per_page=100" | jq -sc --arg tag "$RELEASE_TAG" '
+            [.[][] | select(.tag_name == $tag)]
+            | if length > 1 then error("Multiple releases for tag " + $tag) else .[0] end
+          ')
+          if [[ "$release" == null ]]; then
+            release=$(gh api --method POST "$releases" \
+              -f "tag_name=$RELEASE_TAG" -f "target_commitish=$RELEASE_COMMIT" \
+              -f "name=Kadr $KADR_VERSION" -F draft=true \
+              -F "prerelease=$RELEASE_PRERELEASE" -F generate_release_notes=true)
+          fi
+          if [[ $(jq -r '.draft' <<< "$release") != true ]]; then
+            echo "Release $RELEASE_TAG is already published."
+            exit 0
+          fi
+
+          release_id=$(jq -er '.id' <<< "$release")
+          existing=$(gh api "$releases/$release_id/assets" --paginate --jq '.[] | [.name, .state, (.digest // "")] | @tsv')
           missing=()
           for file in "${assets[@]}"; do
             name=${file##*/}
-            published=$(awk -F '\t' -v name="$name" '$1 == name {print $2 " " $3}' <<< "$existing")
-            if [[ -z "$published" ]]; then
+            attached=$(awk -F '\t' -v name="$name" '$1 == name {print $2 " " $3}' <<< "$existing")
+            if [[ -z "$attached" ]]; then
               missing+=("$file")
             else
               hash=$(sha256sum < "$file")
-              if [[ "$published" != "uploaded sha256:${hash%% *}" ]]; then
-                echo "::error::Release already contains a different asset named $name"
+              if [[ "$attached" != "uploaded sha256:${hash%% *}" ]]; then
+                echo "::error::Draft already contains a different asset named $name"
                 exit 1
               fi
             fi
@@ -119,6 +143,8 @@ jobs:
 
           if (( ${#missing[@]} )); then
             gh release upload "$RELEASE_TAG" "${missing[@]}"
-          else
-            echo "All release assets are already attached."
           fi
+
+          draft_url=$(jq -er '.html_url' <<< "$release")
+          printf 'Release draft ready for review at %s\n' "$draft_url"
+          printf '[Review release draft](%s)\n' "$draft_url" >> "$GITHUB_STEP_SUMMARY"
