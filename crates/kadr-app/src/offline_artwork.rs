@@ -702,6 +702,8 @@ mod tests {
                 Err(error) => panic!("proxy accept failed: {error}"),
             }
         };
+        // macOS can inherit nonblocking mode from the listener.
+        connection.set_nonblocking(false).unwrap();
         connection
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();

@@ -21,15 +21,15 @@ xcrun vtool -show-build "$BINARY" > "$STAGE/build-version.txt"
 python3 - "$STAGE/build-version.txt" <<'PY'
 import re, sys
 versions = re.findall(r"minos\s+([0-9.]+)", open(sys.argv[1]).read())
-if not versions or any(tuple(map(int, v.split("."))) > (13, 0, 0) for v in versions):
-    sys.exit("Binary has unknown or newer-than-macOS-13 deployment target")
+if not versions or any(v not in ("13.0", "13.0.0") for v in versions):
+    sys.exit("Expected a macOS 13.0 deployment target")
 PY
 APP="$STAGE/image/kadr.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 install -m755 "$BINARY" "$APP/Contents/MacOS/kadr"
 cp packaging/macos/Info.plist "$APP/Contents/"
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION%%-*}" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion 1" "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
 ICON=packaging/dev.kadr.Kadr.svg
 ICONSET="$STAGE/kadr.iconset"

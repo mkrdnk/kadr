@@ -92,6 +92,11 @@ contains the user-editable `settings.toml`. Sidebar state, Settings window
 bounds and its last section are persisted through `AppState` in SQLite.
 Video payload and its cache index live in the cache directory.
 
+The configuration directory also stores the accepted usage-policy revision in
+`usage-policy`. The desktop controller checks it before starting the media
+worker. Storage publishes acceptance with a synced temporary file and atomic
+replacement. Resetting `settings.toml` preserves this file.
+
 Discovery does not create directories. `Storage::open_default(&paths)` creates
 the app directories and opens the DB. `Storage::open(&absolute_path)` opens a
 specific DB but requires its parent to exist.

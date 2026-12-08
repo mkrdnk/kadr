@@ -72,6 +72,7 @@ mod downloads;
 mod error;
 mod models;
 mod paths;
+mod private_file;
 mod resume;
 pub mod rutracker_credentials;
 mod settings;
@@ -80,6 +81,7 @@ mod settings_toml;
 mod snapshots;
 mod source_resolver;
 mod storage;
+pub mod usage_policy;
 mod user_settings;
 
 pub use app_state::{AppState, AppStatePatch, SettingsSection, WindowBounds};

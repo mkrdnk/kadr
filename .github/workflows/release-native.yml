@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       retain_artifacts:
-        description: Retain unsigned candidates only after the caller's platform checks
+        description: Retain unsigned packages after the packaging checks pass
         type: boolean
         required: true
     secrets:
@@ -72,8 +72,8 @@ jobs:
             libxcb-composite0-dev libxcb-damage0-dev libxcb-present-dev \
             libvulkan1 mesa-vulkan-drivers fonts-dejavu-core \
             libwayland-cursor0 libwayland-egl1 \
-            flatpak flatpak-builder elfutils appstream-util desktop-file-utils \
-            patchelf squashfs-tools curl xvfb openbox xdotool wmctrl mpv vlc
+            flatpak flatpak-builder ostree elfutils appstream-util desktop-file-utils dpkg-dev rpm \
+            squashfs-tools curl file xvfb openbox xdotool wmctrl mpv vlc
       - name: Install verified Flatpak runtime and SDK
         run: |
           flatpak --user remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
@@ -82,15 +82,14 @@ jobs:
       - name: Fetch complete locked metadata source graph
         run: cargo fetch --locked --target x86_64-unknown-linux-gnu
       - run: cargo test --locked -p kadr-media --test flatpak_player --test players
-      - name: Собрать приложение со встроенным Trakt Client ID
+      - name: Build unsigned Linux candidates with the built-in Trakt Client ID
         env:
           KADR_TRAKT_CLIENT_ID: ${{ secrets.KADR_TRAKT_CLIENT_ID }}
-        run: cargo build --locked --release -p kadr-app
-      - name: Package unsigned Linux candidates
         run: |
           rm -rf target/dist
-          KADR_ALLOW_INCOMPLETE_NOTICES=0 scripts/package-appimage.sh --binary target/release/kadr-app
-          KADR_ALLOW_INCOMPLETE_NOTICES=0 scripts/package-flatpak.sh --binary target/release/kadr-app
+          make packages
+      - name: Extract the archive and install and remove DEB and RPM in clean containers
+        run: bash scripts/test-linux-packages.sh
       - name: AppImage X11 lifecycle
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
@@ -112,7 +111,7 @@ jobs:
             grep -Fx 'NOTICE_STATUS: texts-collected-not-audit' "$requirements"
             if grep -Fq 'NOTICE_STATUS: needs-review' "$requirements"; then exit 1; fi
           done
-      - name: Retain candidates only on explicit dispatch authorization
+      - name: Retain checked Linux packages
         if: ${{ inputs.retain_artifacts }}
         uses: actions/upload-artifact@v4
         with:
@@ -149,23 +148,39 @@ jobs:
         run: brew install librsvg
       - name: Fetch complete locked metadata source graph
         run: cargo fetch --locked --target aarch64-apple-darwin
-      - name: Собрать приложение со встроенным Trakt Client ID
+      - name: Build unsigned macOS candidate with the built-in Trakt Client ID
         env:
           KADR_TRAKT_CLIENT_ID: ${{ secrets.KADR_TRAKT_CLIENT_ID }}
-        run: cargo build --locked --release -p kadr-app
-      - name: Package unsigned macOS candidate
         run: |
           rm -rf target/dist
-          KADR_ALLOW_INCOMPLETE_NOTICES=0 scripts/package-dmg.sh --binary target/release/kadr-app
+          make packages
       - name: Verify mount and app structure
         run: |
+          (cd target/dist && shasum -a 256 -c kadr-*-unsigned.dmg.sha256)
+          test -s target/dist/kadr-*-unsigned.dmg.requirements.txt
           mkdir -p "$RUNNER_TEMP/kadr-dmg"
           hdiutil attach target/dist/kadr-*-unsigned.dmg -mountpoint "$RUNNER_TEMP/kadr-dmg" -nobrowse -readonly
           trap 'hdiutil detach "$RUNNER_TEMP/kadr-dmg"' EXIT
-          test -x "$RUNNER_TEMP/kadr-dmg/kadr.app/Contents/MacOS/kadr"
-          codesign --verify --strict --verbose=2 "$RUNNER_TEMP/kadr-dmg/kadr.app"
-          plutil -lint "$RUNNER_TEMP/kadr-dmg/kadr.app/Contents/Info.plist"
-          python3 scripts/smoke-macos.py --binary "$RUNNER_TEMP/kadr-dmg/kadr.app/Contents/MacOS/kadr" --artifacts "$RUNNER_TEMP/smoke-release-macos" --screenshot
+          app="$RUNNER_TEMP/kadr-dmg/kadr.app"
+          test -x "$app/Contents/MacOS/kadr"
+          codesign --verify --strict --verbose=2 "$app"
+          plutil -lint "$app/Contents/Info.plist"
+          python3 - "$app" <<'PY'
+          import plistlib, sys, tomllib
+          from pathlib import Path
+
+          contents = Path(sys.argv[1]) / "Contents"
+          root = tomllib.loads(Path("Cargo.toml").read_text())
+          version = root["workspace"]["package"]["version"]
+          plist = plistlib.loads((contents / "Info.plist").read_bytes())
+          assert plist["CFBundleIdentifier"] == "dev.kadr.Kadr"
+          assert plist["CFBundleShortVersionString"] == version.split("-")[0]
+          assert plist["CFBundleVersion"] == "1"
+          assert plist["LSMinimumSystemVersion"] == "13.0"
+          icon = contents / "Resources" / (plist["CFBundleIconFile"] + ".icns")
+          assert icon.read_bytes().startswith(b"icns")
+          PY
+          python3 scripts/smoke-macos.py --binary "$app/Contents/MacOS/kadr" --artifacts "$RUNNER_TEMP/smoke-release-macos" --screenshot
           hdiutil detach "$RUNNER_TEMP/kadr-dmg"
           trap - EXIT
       - name: Reject incomplete notices before any authorized upload
@@ -175,7 +190,7 @@ jobs:
             grep -Fx 'NOTICE_STATUS: texts-collected-not-audit' "$requirements"
             if grep -Fq 'NOTICE_STATUS: needs-review' "$requirements"; then exit 1; fi
           done
-      - name: Retain candidates only on explicit dispatch authorization
+      - name: Retain checked macOS package
         if: ${{ inputs.retain_artifacts }}
         uses: actions/upload-artifact@v4
         with:

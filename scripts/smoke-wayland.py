@@ -18,6 +18,8 @@ import sys
 import tempfile
 import time
 
+from smoke_profile import seed_policy
+
 
 class SmokeError(Exception):
     pass
@@ -243,6 +245,7 @@ def main():
                 path.mkdir(mode=0o700)
                 env[variable] = str(path)
 
+            seed_policy(env)
             display_read, display_write = os.pipe()
             try:
                 xvfb = processes.start(

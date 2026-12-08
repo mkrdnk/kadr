@@ -18,6 +18,8 @@ import sys
 import tempfile
 import time
 
+from smoke_profile import seed_policy
+
 
 CONFIG = """Section "ServerFlags"
  Option "AutoAddDevices" "off"
@@ -227,6 +229,7 @@ def main():
                     path = sandbox / directory
                     path.mkdir(mode=0o700)
                     env[key] = str(path)
+                seed_policy(env)
                 config = sandbox / "xorg.conf"
                 config.write_text(CONFIG)
                 (artifacts / "xorg.conf").write_text(CONFIG)

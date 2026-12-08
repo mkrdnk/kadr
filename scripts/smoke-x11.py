@@ -15,6 +15,8 @@ import subprocess
 import tempfile
 import time
 
+from smoke_profile import policy_file, seed_policy
+
 
 def run(*args, env):
     return subprocess.check_output(args, env=env, text=True, timeout=5).strip()
@@ -80,10 +82,94 @@ def exercise(binary, env, close, logs, screenshot):
             stop(app)
 
 
+def exercise_policy(binary, env, logs):
+    policy_title = "Политика использования"
+    env = dict(env)
+    for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+        env[key] = str(Path(env[key]) / "first-run")
+    marker = policy_file(env)
+    database = Path(env["XDG_DATA_HOME"]) / "kadr" / "kadr.sqlite3"
+
+    def launch(case, exercise):
+        logfile = logs / f"policy-{case}.log"
+        with logfile.open("wb") as log:
+            app = subprocess.Popen([str(binary), "--smoke-ui"], env=env, stdout=log, stderr=log)
+            try:
+                exercise(app, logfile)
+                assert app.wait(timeout=15) == 0
+            except Exception:
+                print(logfile.read_text(errors="replace"))
+                raise
+            finally:
+                stop(app)
+
+    def find(app, title):
+        if app.poll() is not None:
+            raise RuntimeError(f"App exited early ({app.returncode})")
+        for line in run("wmctrl", "-lp", env=env).splitlines():
+            fields = line.split(maxsplit=4)
+            if len(fields) == 5 and fields[2] == str(app.pid) and fields[4] == title:
+                return str(int(fields[0], 16))
+        return None
+
+    def policy_window(app, logfile):
+        window = wait_for(lambda: find(app, policy_title), "usage policy window")
+        wait_for(lambda: "kadr-ui-smoke: policy-frame" in logfile.read_text(), "policy frame")
+        assert not database.exists()
+        assert not find(app, "kadr")
+        return window
+
+    def click_agree(window):
+        run("xdotool", "windowactivate", "--sync", window, env=env)
+        geometry = dict(line.split("=", 1) for line in
+                        run("xdotool", "getwindowgeometry", "--shell", window, env=env).splitlines())
+        # The button is inset by 26 px from the lower-right client corner.
+        run("xdotool", "mousemove", "--window", window, str(int(geometry["WIDTH"]) - 60),
+            str(int(geometry["HEIGHT"]) - 40), "click", "1", env=env)
+
+    def close_without_agreeing(app, logfile):
+        window = policy_window(app, logfile)
+        run("wmctrl", "-i", "-c", hex(int(window)), env=env)
+
+    def main_window(app, logfile):
+        window = wait_for(lambda: find(app, "kadr"), "main window after consent")
+        wait_for(lambda: not find(app, policy_title), "policy window to close")
+        wait_for(lambda: "kadr-ui-smoke: backend-ready" in logfile.read_text(), "media engine")
+        assert marker.read_text() == "1\n"
+        run("wmctrl", "-i", "-c", hex(int(window)), env=env)
+
+    def agree(app, logfile):
+        click_agree(policy_window(app, logfile))
+        main_window(app, logfile)
+
+    def retry(app, logfile):
+        window = policy_window(app, logfile)
+        click_agree(window)
+        wait_for(lambda: "kadr-ui-smoke: policy-write-error" in logfile.read_text(), "consent error")
+        assert find(app, policy_title) == window
+        assert not database.exists()
+        marker.rmdir()
+        click_agree(window)
+        main_window(app, logfile)
+
+    launch("close", close_without_agreeing)
+    assert not marker.exists() and not database.exists()
+    launch("agree", agree)
+    launch("restart", main_window)
+    env["XDG_CONFIG_HOME"] += "-retry"
+    env["XDG_DATA_HOME"] += "-retry"
+    marker = policy_file(env)
+    marker.mkdir(parents=True)
+    database = Path(env["XDG_DATA_HOME"]) / "kadr" / "kadr.sqlite3"
+    launch("retry", retry)
+    print("PASS: policy close, acceptance, restart, and retry after a write error")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--screenshot", type=Path)
+    parser.add_argument("--usage-policy", action="store_true")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     for command in ("Xvfb", "openbox", "xdotool", "wmctrl"):
@@ -108,6 +194,7 @@ def main():
             XDG_STATE_HOME=str(logs / "state"),
             XDG_RUNTIME_DIR=str(runtime),
         )
+        seed_policy(env)
         read_fd, write_fd = os.pipe()
         xvfb = wm = None
         try:
@@ -132,8 +219,15 @@ def main():
                     ).returncode == 0
 
                 wait_for(wm_ready, "window manager", timeout=10)
+                if args.usage_policy:
+                    exercise_policy(binary, env, logs)
                 exercise(binary, env, "wm-delete", logs, screenshot)
                 exercise(binary, env, "ctrl-q", logs, None)
+        except Exception:
+            for name in ("xvfb.log", "wm.log"):
+                tail = (logs / name).read_text(errors="replace").splitlines()[-12:]
+                print("\n".join(tail))
+            raise
         finally:
             stop(wm)
             stop(xvfb)

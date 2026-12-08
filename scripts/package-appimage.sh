@@ -5,7 +5,7 @@ set -euo pipefail
 }
 # shellcheck source=scripts/package-common.sh
 source "$(dirname -- "$0")/package-common.sh"
-for tool in patchelf desktop-file-validate appstream-util curl sha256sum mksquashfs; do
+for tool in desktop-file-validate appstream-util curl sha256sum mksquashfs file; do
   command -v "$tool" >/dev/null
 done
 desktop-file-validate packaging/dev.kadr.Kadr.desktop
@@ -21,10 +21,6 @@ cp -R "$LICENSES/." "$APPDIR/usr/share/licenses/kadr/"
 # Bundle the non-driver runtime closure, including GPUI's dlopen dependencies.
 # Keep glibc, Vulkan loader/ICDs and graphics drivers on the target host.
 python3 scripts/package-linux-libs.py "$APPDIR"
-patchelf --set-rpath "\$ORIGIN/../lib" "$APPDIR/usr/bin/kadr"
-for library in "$APPDIR"/usr/lib/*.so*; do
-  patchelf --set-rpath "\$ORIGIN" "$library"
-done
 TOOLS="$ROOT/target/packaging/tools"
 mkdir -p "$TOOLS"
 download() {

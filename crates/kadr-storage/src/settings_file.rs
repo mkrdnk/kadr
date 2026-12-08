@@ -1,16 +1,15 @@
 use std::{
     fmt,
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
 use rusqlite::{Connection, TransactionBehavior};
-use tempfile::NamedTempFile;
 use toml_edit::{DocumentMut, Item};
 
 use crate::{
-    AppPaths, Error, Result, SettingsPatch, Storage, UserSettings,
+    AppPaths, Error, Result, SettingsPatch, Storage, UserSettings, private_file,
     settings_toml::{decode, encode},
 };
 
@@ -157,19 +156,7 @@ impl SettingsFile {
     /// False means another writer changed the file while the update was prepared.
     fn write(&self, document: &DocumentMut, publish: Publish<'_>) -> Result<bool> {
         let directory = self.path.parent().expect("settings path has a parent");
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(directory).map_err(|_| Error::Io)?;
-        let mut temporary = NamedTempFile::new_in(directory).map_err(|_| Error::Io)?;
-        temporary
-            .write_all(document.to_string().as_bytes())
-            .and_then(|_| temporary.as_file().sync_all())
-            .map_err(|_| Error::Io)?;
+        let temporary = private_file::prepare(directory, document.to_string().as_bytes())?;
         match publish {
             Publish::Create => match temporary.persist_noclobber(&self.path) {
                 Ok(_) => {}
@@ -193,10 +180,7 @@ impl SettingsFile {
                 temporary.persist(&self.path).map_err(|_| Error::Io)?;
             }
         }
-        #[cfg(unix)]
-        File::open(directory)
-            .and_then(|directory| directory.sync_all())
-            .map_err(|_| Error::Io)?;
+        private_file::sync_directory(directory)?;
         Ok(true)
     }
 }

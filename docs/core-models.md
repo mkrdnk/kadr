@@ -195,7 +195,7 @@ Final checks (both Cargo commands also used `CARGO_PROFILE_DEV_DEBUG=0`,
 | `rustfmt --edition 2024 --check crates/kadr-core/src/*.rs crates/kadr-core/tests/*.rs` | Pass on original worktree files |
 
 Whole-workspace tests/builds and `cargo fmt --all` subsequently passed after
-integration; see [DONE.md](../DONE.md) for exact final commands/results.
+integration. See [acceptance evidence](acceptance.md) for platform results.
 The isolated core checks above did not exercise macOS, actual bencoded files,
 network requests or external-player runtime. IO evidence belongs to the
 media/torrent/desktop checks, not these pure model tests.

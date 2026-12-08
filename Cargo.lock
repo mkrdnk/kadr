@@ -3654,7 +3654,7 @@ dependencies = [
 
 [[package]]
 name = "kadr-app"
-version = "0.1.0"
+version = "0.1.0-beta01"
 dependencies = [
  "futures-util",
  "gpui",
@@ -3664,12 +3664,14 @@ dependencies = [
  "objc2-app-kit",
  "raw-window-handle",
  "reqwest",
+ "semver",
+ "serde",
  "tokio",
 ]
 
 [[package]]
 name = "kadr-cache"
-version = "0.1.0"
+version = "0.1.0-beta01"
 dependencies = [
  "bytes",
  "cap-std",
@@ -3686,7 +3688,7 @@ dependencies = [
 
 [[package]]
 name = "kadr-catalog"
-version = "0.1.0"
+version = "0.1.0-beta01"
 dependencies = [
  "chrono",
  "kadr-core",
@@ -3702,7 +3704,7 @@ dependencies = [
 
 [[package]]
 name = "kadr-core"
-version = "0.1.0"
+version = "0.1.0-beta01"
 dependencies = [
  "regex",
  "serde",
@@ -3712,7 +3714,7 @@ dependencies = [
 
 [[package]]
 name = "kadr-engine"
-version = "0.1.0"
+version = "0.1.0-beta01"
 dependencies = [
  "futures-channel",
  "futures-util",
@@ -3737,7 +3739,7 @@ dependencies = [
 
 [[package]]
 name = "kadr-media"
-version = "0.1.0"
+version = "0.1.0-beta01"
 dependencies = [
  "bytes",
  "futures-util",
@@ -3758,7 +3760,7 @@ dependencies = [
 
 [[package]]
 name = "kadr-storage"
-version = "0.1.0"
+version = "0.1.0-beta01"
 dependencies = [
  "directories",
  "kadr-core",
@@ -3773,7 +3775,7 @@ dependencies = [
 
 [[package]]
 name = "kadr-torrent"
-version = "0.1.0"
+version = "0.1.0-beta01"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3791,7 +3793,7 @@ dependencies = [
 
 [[package]]
 name = "kadr-ui"
-version = "0.1.0"
+version = "0.1.0-beta01"
 dependencies = [
  "gpui",
  "unicode-segmentation",
