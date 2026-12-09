@@ -159,8 +159,10 @@ jobs:
             | if length > 1 then error("Multiple releases for tag " + $tag) else .[0] end
           ')
           if [[ "$release" == null ]]; then
+            # The verified tag already exists. Supplying its SHA separately
+            # can require workflow-write permissions if master has moved.
             release=$(gh api --method POST "$releases" \
-              -f "tag_name=$RELEASE_TAG" -f "target_commitish=$RELEASE_COMMIT" \
+              -f "tag_name=$RELEASE_TAG" \
               -f "name=Kadr $KADR_VERSION" -F draft=true \
               -F "prerelease=$RELEASE_PRERELEASE" -F generate_release_notes=true)
           fi
