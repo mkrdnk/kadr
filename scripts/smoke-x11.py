@@ -106,7 +106,16 @@ def exercise_policy(binary, env, logs):
     def find(app, title):
         if app.poll() is not None:
             raise RuntimeError(f"App exited early ({app.returncode})")
-        for line in run("wmctrl", "-lp", env=env).splitlines():
+        clients = subprocess.run(
+            ["wmctrl", "-lp"], env=env, capture_output=True, text=True, timeout=5,
+        )
+        # Openbox can respond to wmctrl -m before it publishes its client list.
+        if clients.returncode == 1 and clients.stderr.startswith(
+            "Cannot get client list properties."
+        ):
+            return None
+        clients.check_returncode()
+        for line in clients.stdout.splitlines():
             fields = line.split(maxsplit=4)
             if len(fields) == 5 and fields[2] == str(app.pid) and fields[4] == title:
                 return str(int(fields[0], 16))
