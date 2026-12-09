@@ -4,12 +4,22 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag
+        type: string
+        required: true
+      source_run_id:
+        description: Completed tag run with checked packaging artifacts
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-draft-${{ github.ref }}
+  group: release-draft-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -17,19 +27,41 @@ jobs:
     if: ${{ !github.event.deleted }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     outputs:
+      tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       commit: ${{ steps.version.outputs.commit }}
     steps:
+      - name: Identify the existing packaging run
+        id: source
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+        run: |
+          [[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$RELEASE_TAG" == v* ]]
+          run=$(gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN_ID")
+          commit=$(jq -er --arg repo "$GH_REPO" --arg tag "$RELEASE_TAG" '
+            select(.event == "push" and .path == ".github/workflows/publish-release.yml"
+              and .head_repository.full_name == $repo and .head_branch == $tag
+              and .status == "completed") | .head_sha
+          ' <<< "$run")
+          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ steps.source.outputs.commit || github.sha }}
           persist-credentials: false
       - name: Check release tag against the Cargo version
         id: version
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           python3 - <<'PY'
           import os
@@ -47,6 +79,7 @@ jobs:
           prerelease = "-" in version.split("+", 1)[0]
           commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"tag={tag}\n")
               output.write(f"version={version}\n")
               output.write(f"prerelease={str(prerelease).lower()}\n")
               output.write(f"commit={commit}\n")
@@ -54,31 +87,38 @@ jobs:
 
   packages:
     needs: version
+    if: github.event_name == 'push'
     uses: ./.github/workflows/release.yml
     with:
       retain_artifacts: true
 
   attach:
     needs: [version, packages]
+    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.packages.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.packages.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: kadr-${{ github.sha }}-linux-x86_64-unsigned
+          name: kadr-${{ needs.version.outputs.commit }}-linux-x86_64-unsigned
           path: dist/linux
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run_id || github.run_id }}
       - uses: actions/download-artifact@v4
         with:
-          name: kadr-${{ github.sha }}-macos-arm64-unsigned
+          name: kadr-${{ needs.version.outputs.commit }}-macos-arm64-unsigned
           path: dist/macos
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run_id || github.run_id }}
       - name: Verify packages and prepare the release draft
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
           RELEASE_COMMIT: ${{ needs.version.outputs.commit }}
           RELEASE_PRERELEASE: ${{ needs.version.outputs.prerelease }}
           KADR_VERSION: ${{ needs.version.outputs.version }}

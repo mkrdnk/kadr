@@ -48,6 +48,8 @@ Branch pushes and pull requests run validation without uploading candidates.
 If the attachment job fails, rerun the failed job to reuse the previously built
 packages. It reuses the draft and skips files with matching hashes. If a draft
 already has a file with the same name and different contents, the job stops.
+To attach packages from an earlier tag run using the current workflow, dispatch
+`publish-release.yml` with that tag and the completed run ID.
 
 ## Build commands
 
