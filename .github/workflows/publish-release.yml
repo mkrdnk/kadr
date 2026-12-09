@@ -102,7 +102,12 @@ jobs:
             fi
           done
 
-          remote_commit=$(gh api "repos/$GH_REPO/commits/tags/$RELEASE_TAG" --jq .sha)
+          target=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object)
+          while [[ $(jq -er '.type' <<< "$target") == tag ]]; do
+            tag_sha=$(jq -er '.sha' <<< "$target")
+            target=$(gh api "repos/$GH_REPO/git/tags/$tag_sha" --jq .object)
+          done
+          remote_commit=$(jq -er 'select(.type == "commit") | .sha' <<< "$target")
           if [[ "$remote_commit" != "$RELEASE_COMMIT" ]]; then
             echo "::error::Tag $RELEASE_TAG no longer points to the built commit $RELEASE_COMMIT"
             exit 1
