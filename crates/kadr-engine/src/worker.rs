@@ -190,7 +190,7 @@ enum CatalogAnswer {
     CachedPage(u64, catalog::CatalogPage),
     Page(u64, Result<catalog::CatalogPage, String>),
     Genres(MediaKind, Result<Vec<catalog::Genre>, String>),
-    Search(Result<Vec<Media>, String>),
+    Search(Option<u64>, Result<Vec<Media>, String>),
     Details(Option<u64>, Result<Box<MediaDetails>, String>),
     LibraryDetails(Box<MediaDetails>),
     Sources(crate::resolver::ProviderResult),
@@ -575,19 +575,11 @@ impl Worker {
                     },
                 );
             }
-            Command::Search(query) => {
-                self.send(Event::SearchState(AsyncState::Loading));
-                self.refresh_catalog(
-                    format!("trakt:search:{}", query.trim()),
-                    cancel,
-                    move |client, cancel, previous: Option<Vec<Media>>| async move {
-                        client
-                            .refresh_search(&query, previous.unwrap_or_default(), &cancel)
-                            .await
-                    },
-                    |update| update.result().map(CatalogAnswer::Search),
-                );
+            Command::Search(query) => self.search_titles(None, query, cancel),
+            Command::SearchTitles { request, query } => {
+                self.search_titles(Some(request), query, cancel);
             }
+            Command::CancelTitleSearch { .. } => {}
             Command::CancelSearch => {
                 self.send(Event::SearchState(AsyncState::Ready(Vec::new())));
             }
@@ -1083,6 +1075,26 @@ impl Worker {
         }
     }
 
+    fn search_titles(&mut self, request: Option<u64>, query: String, cancel: CancellationToken) {
+        if request.is_none() {
+            self.send(Event::SearchState(AsyncState::Loading));
+        }
+        self.refresh_catalog(
+            format!("trakt:search:{}", query.trim()),
+            cancel,
+            move |client, cancel, previous: Option<Vec<Media>>| async move {
+                client
+                    .refresh_search(&query, previous.unwrap_or_default(), &cancel)
+                    .await
+            },
+            move |update| {
+                update
+                    .result()
+                    .map(|result| CatalogAnswer::Search(request, result))
+            },
+        );
+    }
+
     fn open_media(&mut self, id: String, request: Option<u64>, cancel: CancellationToken) {
         if !self.idle() {
             if let Some(request) = request {
@@ -1169,7 +1181,10 @@ impl Worker {
                     });
                 }
             }
-            CatalogAnswer::Search(result) => self.send(Event::SearchState(match result {
+            CatalogAnswer::Search(Some(request), result) => {
+                self.send(Event::TitleSearch { request, result });
+            }
+            CatalogAnswer::Search(None, result) => self.send(Event::SearchState(match result {
                 Ok(media) => AsyncState::Ready(media),
                 Err(message) => AsyncState::Error(message),
             })),

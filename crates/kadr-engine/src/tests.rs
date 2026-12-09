@@ -243,7 +243,7 @@ fn assert_public_feedback_is_private(event: &Event) {
 }
 
 #[test]
-fn browse_cancellation_is_independent_from_search_and_source_discovery() {
+fn catalog_operation_cancellation_is_scoped() {
     // Inspect queue tokens without running requests or contacting providers.
     let (commands, mut receiver) = mpsc::channel(32);
     let shutdown = CancellationToken::new();
@@ -253,6 +253,7 @@ fn browse_cancellation_is_independent_from_search_and_source_discovery() {
         browse_stop: shutdown.child_token(),
         catalog_pages: [shutdown.child_token(), shutdown.child_token()],
         genre_stop: shutdown.child_token(),
+        title_search: None,
         movie_prefetch_stop: catalog_stop.child_token(),
         catalog_stop,
         download_source_request: None,
@@ -340,10 +341,38 @@ fn browse_cancellation_is_independent_from_search_and_source_discovery() {
         assert!(!playback.is_cancelled());
         receiver.try_recv().unwrap();
     }
+    assert!(engine.dispatch(Command::OpenMediaDetails {
+        id: "trakt:movie:1".into(),
+        request: 17,
+    }));
+    let detail = receiver.try_recv().unwrap().cancel;
+    assert!(engine.dispatch(Command::SearchTitles {
+        request: 30,
+        query: "first".into(),
+    }));
+    let search = receiver.try_recv().unwrap().cancel;
+    assert!(engine.dispatch(Command::SearchTitles {
+        request: 31,
+        query: "second".into(),
+    }));
+    let current = receiver.try_recv().unwrap().cancel;
+    assert!(search.is_cancelled());
+    assert!(!detail.is_cancelled());
+    assert!(engine.dispatch(Command::CancelTitleSearch { request: 30 }));
+    assert!(!current.is_cancelled());
+    assert!(engine.dispatch(Command::CancelTitleSearch { request: 31 }));
+    assert!(current.is_cancelled());
+    assert!(!detail.is_cancelled());
+    assert!(
+        receiver.try_recv().is_err(),
+        "search cancellation bypasses the queue"
+    );
+
     assert!(engine.dispatch(Command::Browse));
     let browse = receiver.try_recv().unwrap().cancel;
     engine.cancel();
     assert!(browse.is_cancelled(), "shutdown cancels Browse too");
+    assert!(detail.is_cancelled());
 }
 
 #[test]

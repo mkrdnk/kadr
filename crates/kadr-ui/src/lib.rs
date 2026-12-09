@@ -19,6 +19,7 @@ mod model;
 mod navigation;
 mod palette;
 mod screens;
+mod search;
 pub mod settings_window;
 mod source_dialog;
 pub mod usage_policy;
@@ -35,9 +36,8 @@ pub use model::*;
 pub use palette::set_theme;
 
 use gpui::{
-    Context, Div, ElementId, EventEmitter, FocusHandle, Focusable, ImageSource, KeyDownEvent,
-    ListState, ScrollHandle, Stateful, Subscription, Window, actions, div, prelude::*, px, rgb,
-    rgba,
+    Context, Div, ElementId, EventEmitter, FocusHandle, ImageSource, KeyDownEvent, ListState,
+    ScrollHandle, Stateful, Subscription, Window, actions, div, prelude::*, px, rgb, rgba,
 };
 use icons::icon;
 use model::ShellModel;
@@ -64,6 +64,7 @@ pub struct KadrView {
     keyboard_focus: bool,
     appearance_subscription: Option<Subscription>,
     focus: Option<FocusHandle>,
+    search_shortcut_subscription: Option<Subscription>,
     inputs: Option<screens::Inputs>,
     library_filter: screens::LibraryFilter,
     library_scroll: [Option<(screens::LibraryFilter, ListState)>; 2],
@@ -73,7 +74,6 @@ pub struct KadrView {
     detail_open: bool,
     detail_preview: Option<detail::DetailPreview>,
     detail_from: Section,
-    detail_from_search: bool,
     modal_from: Option<Section>,
     modal_focus: modal::ModalFocus,
     source_dialog: source_dialog::SourceDialogState,
@@ -83,10 +83,7 @@ pub struct KadrView {
     catalogs: catalog_page::CatalogState,
     detail: detail::DetailState,
     remembered_episodes: std::collections::HashMap<String, (u16, u16)>,
-    search_focus: bool,
-    search_last: String,
-    search_cursor: usize,
-    search_scroll: ScrollHandle,
+    search: search::Search,
     resume_scroll: ScrollHandle,
     resume_focus: std::collections::HashMap<String, (FocusHandle, FocusHandle)>,
     resume_focused: Option<usize>,
@@ -109,6 +106,7 @@ enum Command {
     Navigate(Section),
     Emit(UiEvent),
     Search,
+    RetrySearch,
     OpenSearch,
     HomeSearch,
     OpenSource,
@@ -259,7 +257,8 @@ impl KadrView {
     }
 
     fn modal_active(&self) -> bool {
-        self.modal_from.is_some()
+        self.search.quick_open
+            || self.modal_from.is_some()
             || self.download_removal.is_some()
             || self.download_dialog.is_some()
     }
@@ -496,15 +495,20 @@ impl KadrView {
     }
 
     pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
-        self.dismiss_download_dialog(cx);
-        self.download_removal = None;
-        if section == Section::Search {
-            self.run_command(&Command::OpenSearch, cx);
+        if (section == Section::Search || catalog_kind(section).is_some())
+            && !self.catalog_enabled()
+        {
             return;
         }
+        self.dismiss_download_dialog(cx);
+        self.download_removal = None;
         if section == Section::Sources {
             self.run_command(&Command::OpenSource, cx);
             return;
+        }
+        self.close_quick_search(cx);
+        if self.page() == Section::Search && section != Section::Search {
+            self.leave_search_page(cx);
         }
         if self.model.section == section {
             if self.detail_open {
@@ -517,6 +521,9 @@ impl KadrView {
         self.modal_from = None;
         self.change_section(section, cx);
         self.detail_open = false;
+        if section == Section::Search {
+            self.show_search_page(cx);
+        }
         if section == Section::Transfers {
             cx.emit(UiEvent::Download(DownloadAction::Refresh));
         }
@@ -582,6 +589,7 @@ impl KadrView {
     }
 
     fn show_overlay(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.dismiss_quick_search(cx);
         self.dismiss_download_dialog(cx);
         self.download_removal = None;
         if self.opens_overlay(section) {
@@ -625,6 +633,9 @@ impl KadrView {
     }
 
     fn dismiss_overlay(&mut self, cx: &mut Context<Self>) {
+        if self.close_quick_search(cx) {
+            return;
+        }
         if let Some(section) = self.modal_from.take() {
             if self.keep_sources_on_dismiss() {
                 // Closing the table is not leaving the movie. Keep its finished
@@ -632,14 +643,6 @@ impl KadrView {
                 self.record_section_change(section);
                 cx.notify();
                 return;
-            }
-            if self.model.section == Section::Search
-                && matches!(
-                    self.model.states[Section::Search.index()],
-                    SectionState::Loading(_)
-                )
-            {
-                cx.emit(UiEvent::Cancel(Section::Search));
             }
             self.change_section(section, cx);
         }
@@ -649,12 +652,6 @@ impl KadrView {
         self.model.section == Section::Sources
             && !self.source_work_active()
             && !self.model.preparing
-    }
-
-    pub fn set_search_results(&mut self, rows: Vec<MediaCard>, cx: &mut Context<Self>) {
-        self.model.results = rows;
-        self.search_cursor = 0;
-        cx.notify();
     }
 
     pub fn set_media_detail(&mut self, media: Option<MediaCard>, cx: &mut Context<Self>) {
@@ -948,7 +945,7 @@ impl KadrView {
             self.catalogs.reset();
             self.model.movies.clear();
             self.model.shows.clear();
-            self.model.results.clear();
+            self.search_settings_changed(cx);
             self.model.browse_state = if !catalog_available {
                 SectionState::Unavailable(CATALOG_UNAVAILABLE.into())
             } else if self.catalog_enabled() {
@@ -956,9 +953,16 @@ impl KadrView {
             } else {
                 SectionState::Unavailable("Сетевой каталог отключён.".into())
             };
-            if self.catalog_enabled()
-                && let Some(kind) = catalog_kind(self.page())
-            {
+            if !self.catalog_enabled() {
+                if self.page() == Section::Search || catalog_kind(self.page()).is_some() {
+                    if self.modal_from.is_some() {
+                        self.modal_from = Some(Section::Home);
+                        self.detail_from = Section::Home;
+                    } else {
+                        self.show_section(Section::Home, cx);
+                    }
+                }
+            } else if let Some(kind) = catalog_kind(self.page()) {
                 if let Some(request) = self.catalogs.ensure(kind) {
                     cx.emit(UiEvent::CatalogPage(request));
                 }
@@ -970,7 +974,10 @@ impl KadrView {
 
     fn accepts(&self, event: &UiEvent) -> bool {
         match event {
-            UiEvent::OpenMedia(id) => self.model.can_open_media(id, || self.catalogs.contains(id)),
+            UiEvent::Browse => self.catalog_enabled() && self.model.accepts(event),
+            UiEvent::OpenMedia(id) => self.model.can_open_media(id, || {
+                self.search.media(id).is_some() || self.catalogs.contains(id)
+            }),
             _ => self.model.accepts(event),
         }
     }
@@ -982,21 +989,8 @@ impl KadrView {
                 self.available_release = None;
                 cx.notify();
             }
-            Command::HomeSearch => {
-                self.run_command(&Command::OpenSearch, cx);
-                if self
-                    .inputs
-                    .as_ref()
-                    .is_some_and(|inputs| !inputs.search.read(cx).value().trim().is_empty())
-                {
-                    self.run_search(false, cx);
-                }
-            }
-            Command::Navigate(Section::Search) | Command::OpenSearch => {
-                self.show_overlay(Section::Search, cx);
-                self.search_focus = true;
-                cx.notify();
-            }
+            Command::HomeSearch => self.submit_home_search(cx),
+            Command::OpenSearch => self.open_search(cx),
             Command::Navigate(section) => {
                 self.show_section(*section, cx);
                 if self.catalog_enabled()
@@ -1015,6 +1009,9 @@ impl KadrView {
                 cx.emit(UiEvent::SetSidebarCollapsed(!self.sidebar_collapsed))
             }
             Command::CloseOverlay => {
+                if self.dismiss_quick_search(cx) {
+                    return;
+                }
                 if self.dismiss_download_dialog(cx) {
                     return;
                 }
@@ -1148,13 +1145,16 @@ impl KadrView {
                         self.dismiss_download_dialog(cx);
                         let media = match event {
                             UiEvent::OpenMedia(id) => self
-                                .model
-                                .results
-                                .iter()
-                                .chain(&self.model.movies)
-                                .chain(&self.model.shows)
-                                .chain(&self.model.media)
-                                .find(|media| media.id == *id)
+                                .search
+                                .media(id)
+                                .or_else(|| {
+                                    self.model
+                                        .movies
+                                        .iter()
+                                        .chain(&self.model.shows)
+                                        .chain(&self.model.media)
+                                        .find(|media| media.id == *id)
+                                })
                                 .or_else(|| self.catalogs.media(id)),
                             UiEvent::OpenDownloadedMedia(id) => {
                                 self.download_title(id).map(|title| &title.media)
@@ -1172,8 +1172,14 @@ impl KadrView {
                             self.cancel_detail_sources(cx);
                         }
                         self.record_navigation();
-                        self.detail_from_search = self.model.section == Section::Search;
-                        self.detail_from = self.page();
+                        self.detail_from =
+                            if self.search.quick_open && matches!(event, UiEvent::OpenMedia(_)) {
+                                self.promote_quick_search(cx);
+                                Section::Search
+                            } else {
+                                self.close_quick_search(cx);
+                                self.page()
+                            };
                         self.modal_from = None;
                         self.detail_open = false;
                         self.model.media = None;
@@ -1215,7 +1221,8 @@ impl KadrView {
                 cx.emit(event.clone());
             }
             Command::Emit(_) => {}
-            Command::Search => self.run_search(false, cx),
+            Command::Search => self.submit_search(cx),
+            Command::RetrySearch => self.retry_search(cx),
             Command::AssignEpisode => self.submit_episode(cx),
             Command::FilterLibrary(filter) => {
                 self.library_filter = *filter;
@@ -1235,9 +1242,6 @@ impl KadrView {
                 self.cancel_detail_sources(cx);
                 self.record_navigation();
                 self.detail_open = false;
-                if self.detail_from_search {
-                    self.run_command(&Command::OpenSearch, cx);
-                }
                 cx.notify();
             }
             Command::RetryDetail => {
@@ -1480,36 +1484,17 @@ impl Render for KadrView {
             cx.observe_window_appearance(window, |_, window, _| window.refresh())
         });
         if self.inputs.is_none() {
-            input::init(cx);
-            self.inputs = Some(screens::Inputs::new(cx));
+            self.init_inputs(cx);
         }
-        // Establish the root keyboard focus once. Subsequent renders preserve
-        // the user's focused control. This is GPUI state, not platform IO.
         if self.focus.is_none() {
             let focus = cx.focus_handle();
             window.focus(&focus);
+            self.search_shortcut_subscription = Some(self.observe_search_shortcut(window, cx));
             self.focus = Some(focus);
         }
         self.sync_source_dialog();
         let modal_active = self.modal_active();
         self.modal_focus.update(modal_active, window, cx);
-        if self.search_focus && self.model.section == Section::Search {
-            if let Some(inputs) = &self.inputs {
-                cx.focus_view(&inputs.search, window);
-            }
-            self.search_focus = false;
-        } else if !modal_active
-            && (self.detail_open || self.model.section != Section::Home)
-            && self.inputs.as_ref().is_some_and(|inputs| {
-                inputs
-                    .search
-                    .read(cx)
-                    .focus_handle(cx)
-                    .contains_focused(window, cx)
-            })
-        {
-            window.focus(self.focus.as_ref().expect("focus initialized above"));
-        }
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width);
         let collapsed = self.sidebar_collapsed || navigation::sidebar_is_automatic(width);
@@ -1517,6 +1502,9 @@ impl Render for KadrView {
         let section = self.page();
         let detail =
             self.detail_preview.is_some() || self.detail_open && self.model.media.is_some();
+        if self.search.focus {
+            self.focus_search(window, cx);
+        }
         if !modal_active && !detail {
             if self.model.resume_undo.is_none()
                 && self
@@ -1526,7 +1514,7 @@ impl Render for KadrView {
             {
                 window.focus(self.focus.as_ref().expect("focus initialized above"));
             }
-            if matches!(section, Section::Home | Section::Search | Section::Sources) {
+            if matches!(section, Section::Home | Section::Sources) {
                 self.reveal_resume_focus(window);
             }
             if (section == Section::Home
@@ -1543,7 +1531,8 @@ impl Render for KadrView {
             self.detail_page(content_width, cx)
         } else {
             match section {
-                Section::Home | Section::Search | Section::Sources => self.home(content_width, cx),
+                Section::Home | Section::Sources => self.home(content_width, cx),
+                Section::Search => self.search_page(content_width, cx),
                 Section::Movies | Section::Shows => {
                     self.render_catalog_page(section, content_width, cx)
                 }
@@ -1607,16 +1596,12 @@ impl Render for KadrView {
                     && !event.is_held
                 {
                     this.run_command(&Command::OpenSource, cx);
-                } else if key == "k" && event.keystroke.modifiers.secondary() {
-                    this.run_command(&Command::OpenSearch, cx);
                 } else if key == "escape" && this.model.preparing {
                     this.run_command(&Command::Emit(UiEvent::Stop), cx);
-                } else if this.model.section == Section::Search {
+                } else if this.search.quick_open {
                     match key {
                         "up" | "down" => this.move_search_cursor(key == "down", cx),
-                        "enter" if !event.is_held => this.run_search(true, cx),
-                        "tab" if event.keystroke.modifiers.shift => window.focus_prev(),
-                        "tab" => window.focus_next(),
+                        "enter" if !event.is_held => this.submit_quick_search(cx),
                         _ => return,
                     }
                 } else if key == "tab" && event.keystroke.modifiers.shift {
@@ -1659,7 +1644,8 @@ impl Render for KadrView {
                                         detail
                                             || !matches!(
                                                 section,
-                                                Section::Library
+                                                Section::Search
+                                                    | Section::Library
                                                     | Section::History
                                                     | Section::Movies
                                                     | Section::Shows
@@ -1859,6 +1845,7 @@ mod shell_tests {
                 move |_, event, _| events.borrow_mut().push(event.clone())
             });
             view.update(cx, |view, cx| {
+                view.set_settings(true, SettingsValues::default(), cx);
                 view.show_source_overlay(cx);
                 view.set_sources(vec![source(7, Some("1080p"), Some(17))], cx);
                 view.set_playback_active(true, cx);
@@ -1883,7 +1870,7 @@ mod shell_tests {
                 );
                 view.show_section(Section::Movies, cx);
                 view.run_command(&Command::OpenSearch, cx);
-                view.set_section_state(Section::Search, SectionState::Loading("Поиск".into()), cx);
+                assert!(view.search.quick_open);
                 view.run_command(&Command::CloseOverlay, cx);
                 assert_eq!(view.page(), Section::Movies);
                 assert!(view.model.session_visible());
@@ -1896,10 +1883,7 @@ mod shell_tests {
                 assert!(!view.model.session_visible());
                 assert!(!view.model.accepts(&UiEvent::Stop));
             });
-            assert_eq!(
-                events.borrow().as_slice(),
-                [UiEvent::Cancel(Section::Search), UiEvent::Stop]
-            );
+            assert_eq!(events.borrow().as_slice(), [UiEvent::Stop]);
             cx.spawn(async |cx| cx.update(|cx| cx.quit()).unwrap())
                 .detach();
         });
@@ -1943,53 +1927,42 @@ mod shell_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn card_preview_keeps_search_results_and_retries_with_a_new_navigation() {
+    fn catalog_navigation_tracks_settings_and_preserves_a_manual_source_overlay() {
         gpui::Application::headless().run(|cx| {
             let view = cx.new(|_| KadrView::new());
-            let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-            let _subscription = cx.subscribe(&view, {
-                let events = events.clone();
-                move |_, event, _| events.borrow_mut().push(event.clone())
-            });
-            let card = MediaCard {
-                id: "trakt:movie:123".into(),
-                title: "Test film".into(),
-                ..MediaCard::default()
-            };
-            let open = UiEvent::OpenMedia(card.id.clone());
             view.update(cx, |view, cx| {
-                view.set_search_results(vec![card.clone()], cx);
+                let settings = SettingsValues::default();
+                view.set_settings(false, settings.clone(), cx);
+                view.show_section(Section::Movies, cx);
                 view.run_command(&Command::OpenSearch, cx);
-                view.run_command(&Command::Emit(open.clone()), cx);
+                assert_eq!(view.model.section, Section::Home);
 
-                let first = view.navigation_revision();
-                assert_eq!(view.loading_detail(first), Some(card.id.as_str()));
-                assert_eq!(view.detail_preview.as_ref().unwrap().title, card.title);
-                assert!(view.model.media.is_none());
-                assert!(!view.detail_visible());
+                view.set_settings(true, settings.clone(), cx);
+                view.set_browse_state(SectionState::Error("Превышено время ожидания".into()), cx);
+                view.show_section(Section::Movies, cx);
+                view.run_command(&Command::OpenSearch, cx);
+                assert!(view.search.quick_open);
+                assert_eq!(view.model.section, Section::Movies);
+                assert_eq!(view.page(), Section::Movies);
 
-                view.set_detail_error("Network unavailable", cx);
-                assert!(view.loading_detail(first).is_none());
-                view.run_command(&Command::RetryDetail, cx);
-                let retry = view.navigation_revision();
-                assert_ne!(retry, first);
-                assert!(view.loading_detail(first).is_none());
-                assert_eq!(view.loading_detail(retry), Some(card.id.as_str()));
+                let disabled = SettingsValues {
+                    catalog_enabled: false,
+                    ..settings.clone()
+                };
+                view.set_settings(true, disabled.clone(), cx);
+                assert_eq!(view.model.section, Section::Home);
+                assert!(!view.search.quick_open);
+                assert!(view.modal_from.is_none());
 
-                view.run_command(&Command::BackToResults, cx);
-                assert_eq!(view.model.section, Section::Search);
-                assert_eq!(view.model.results.as_slice(), std::slice::from_ref(&card));
-                assert!(view.loading_detail(retry).is_none());
-
-                view.run_command(&Command::Emit(open.clone()), cx);
-                view.finish_detail(card, cx);
-                assert!(view.detail_visible());
-                assert!(!view.has_detail_preview());
+                view.set_settings(true, settings, cx);
+                view.show_section(Section::Shows, cx);
+                view.run_command(&Command::OpenSource, cx);
+                view.set_settings(true, disabled, cx);
+                assert_eq!(view.model.section, Section::Sources);
+                assert_eq!(view.page(), Section::Home);
+                view.run_command(&Command::CloseOverlay, cx);
+                assert_eq!(view.model.section, Section::Home);
             });
-            assert_eq!(
-                events.borrow().as_slice(),
-                [open.clone(), open.clone(), open]
-            );
             cx.spawn(async |cx| cx.update(|cx| cx.quit()).unwrap())
                 .detach();
         });

@@ -315,6 +315,17 @@ fn catalog_proxy_and_build_availability_are_reported_without_persisting_an_id() 
     assert!(
         matches!(response, Event::SearchState(AsyncState::Error(message)) if message.contains(expected))
     );
+    assert!(engine.dispatch(Command::SearchTitles {
+        request: 18,
+        query: String::new(),
+    }));
+    assert!(matches!(
+        wait(&mut events, |event| {
+            assert!(!matches!(event, Event::SearchState(_)));
+            matches!(event, Event::TitleSearch { .. })
+        }),
+        Event::TitleSearch { request: 18, result: Err(message) } if message.contains(expected)
+    ));
 
     let proxy = Some("socks5h://127.0.0.1:1080".into());
     let saved = patch(

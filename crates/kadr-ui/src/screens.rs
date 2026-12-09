@@ -4,7 +4,9 @@ use crate::input::TextInput;
 use gpui::{Entity, ListAlignment, ListState, list};
 
 pub(super) struct Inputs {
-    pub(super) search: Entity<TextInput>,
+    pub home_search: Entity<TextInput>,
+    pub quick_search: Entity<TextInput>,
+    pub page_search: Entity<TextInput>,
     pub season: Entity<TextInput>,
     pub episode: Entity<TextInput>,
 }
@@ -12,7 +14,9 @@ pub(super) struct Inputs {
 impl Inputs {
     pub fn new(cx: &mut Context<KadrView>) -> Self {
         Self {
-            search: cx.new(|cx| TextInput::new("", "Найти фильм или сериал", cx)),
+            home_search: cx.new(|cx| TextInput::new("", "Найти фильм или сериал", cx)),
+            quick_search: cx.new(|cx| TextInput::new("", "Найти фильм или сериал", cx)),
+            page_search: cx.new(|cx| TextInput::new("", "Найти фильм или сериал", cx)),
             season: cx.new(|cx| TextInput::new("", "Сезон", cx)),
             episode: cx.new(|cx| TextInput::new("", "Эпизод", cx)),
         }
@@ -57,21 +61,6 @@ impl KadrView {
             ));
         }
         None
-    }
-
-    pub(super) fn show_state(&self, section: Section, has_data: bool) -> bool {
-        !has_data || !matches!(self.model.states[section.index()], SectionState::Empty(_))
-    }
-
-    pub(super) fn submit_search(&mut self, cx: &mut Context<Self>) {
-        if let Some(inputs) = &self.inputs {
-            let query = inputs.search.read(cx).value().trim().to_string();
-            if query.is_empty() {
-                self.set_status(UiStatus::info("Введите название для поиска."), cx);
-            } else {
-                cx.emit(UiEvent::Search(query));
-            }
-        }
     }
 
     pub(super) fn submit_episode(&mut self, cx: &mut Context<Self>) {
@@ -372,14 +361,16 @@ impl KadrView {
                             .text_center()
                             .child(message),
                     )
-                    .child(div().pt_3().child(self.button(
-                        "library-browse",
-                        "Открыть каталог",
-                        Command::Navigate(Section::Search),
-                        true,
-                        true,
-                        cx,
-                    ))),
+                    .when(self.catalog_enabled(), |content| {
+                        content.child(div().pt_3().child(self.button(
+                            "library-browse",
+                            "Открыть каталог",
+                            Command::OpenSearch,
+                            true,
+                            true,
+                            cx,
+                        )))
+                    }),
             );
         }
         if filter == LibraryFilter::Resume {

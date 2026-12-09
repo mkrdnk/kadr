@@ -18,6 +18,7 @@ impl KadrView {
     pub(super) fn navigation(&self, width: f32, collapsed: bool, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let page = self.page();
+        let catalog_enabled = self.catalog_enabled();
         div()
             .flex()
             .flex_col()
@@ -28,33 +29,36 @@ impl KadrView {
             .pb(px(12.))
             .bg(rgb(palette.sidebar))
             .child(self.navigation_header(collapsed, sidebar_is_automatic(width), cx))
-            .child(with_tooltip(
-                self.action("open-search", Command::OpenSearch, true, cx)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(36.))
-                    .px(px(if collapsed { 0. } else { 8. }))
-                    .mb(px(14.))
-                    .bg(rgb(palette.elevated))
-                    .text_color(rgb(palette.muted))
-                    .text_size(px(12.))
-                    .when(collapsed, |item| item.justify_center())
-                    .child(icon("search", 17., palette.muted))
-                    .when(!collapsed, |item| {
-                        item.child(div().flex_1().min_w_0().child("Поиск")).child(
-                            div()
-                                .text_size(px(10.))
-                                .text_color(rgb(palette.muted))
-                                .child(shortcut("K")),
-                        )
-                    })
-                    .hover(move |item| item.bg(rgb(palette.hover))),
-                format!("Поиск · {}", shortcut("K")),
-            ))
+            .when(catalog_enabled, |sidebar| {
+                sidebar.child(with_tooltip(
+                    self.action("open-search", Command::OpenSearch, true, cx)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .h(px(36.))
+                        .px(px(if collapsed { 0. } else { 8. }))
+                        .mb(px(14.))
+                        .bg(rgb(palette.elevated))
+                        .text_color(rgb(palette.muted))
+                        .text_size(px(12.))
+                        .when(collapsed, |item| item.justify_center())
+                        .child(icon("search", 17., palette.muted))
+                        .when(!collapsed, |item| {
+                            item.child(div().flex_1().min_w_0().child("Поиск")).child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(palette.muted))
+                                    .child(shortcut("K")),
+                            )
+                        })
+                        .hover(move |item| item.bg(rgb(palette.hover))),
+                    format!("Поиск · {}", shortcut("K")),
+                ))
+            })
             .children(
                 [Section::Home, Section::Movies, Section::Shows]
                     .into_iter()
+                    .filter(|&section| section == Section::Home || catalog_enabled)
                     .map(|section| self.navigation_item(section, page == section, collapsed, cx)),
             )
             .child(

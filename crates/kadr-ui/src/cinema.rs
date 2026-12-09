@@ -6,9 +6,8 @@ use gpui::{
 };
 
 use super::{
-    Command, KadrView, MediaCard, MediaKind, Palette, ResumeAction, ResumeRow, Section,
-    SectionState, SettingsSection, UiEvent, body, cards::poster_title, icon, section_heading,
-    tonal_panel,
+    Command, DownloadState, KadrView, MediaCard, MediaKind, Palette, ResumeAction, ResumeRow,
+    Section, SectionState, UiEvent, body, cards::poster_title, icon, section_heading, tonal_panel,
 };
 
 pub(super) const RESUME_CARD_WIDTH: f32 = 144.;
@@ -19,7 +18,9 @@ impl KadrView {
         let layout = Layout::new(width);
         let resume = &self.model.resume;
         let mut home = page(palette, layout);
-        if self.modal_from.is_none()
+        if self.catalog_enabled()
+            && self.modal_from.is_none()
+            && !self.search.quick_open
             && let Some(inputs) = &self.inputs
         {
             home = home.child(
@@ -27,7 +28,7 @@ impl KadrView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().child(inputs.search.clone()))
+                    .child(div().flex_1().min_w_0().child(inputs.home_search.clone()))
                     .child(self.button("home-search", "Найти", Command::HomeSearch, true, true, cx))
                     .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                         if event.keystroke.key == "enter" && !event.is_held {
@@ -37,14 +38,20 @@ impl KadrView {
                     })),
             );
         }
-        home.when_some(resume.first(), |home, row| {
-            home.child(self.cinema_hero(layout.inner, row, cx))
-        })
-        .when_some(self.resume_undo(cx), |home, undo| home.child(undo))
-        .when(resume.len() > 1, |home| {
-            home.child(self.resume_rail(&resume[1..], layout.inner, cx))
-        })
-        .when(!self.model.movies.is_empty(), |home| {
+        let home = home
+            .when_some(resume.first(), |home, row| {
+                home.child(self.cinema_hero(layout.inner, row, cx))
+            })
+            .when_some(self.resume_undo(cx), |home, undo| home.child(undo))
+            .when(resume.len() > 1, |home| {
+                home.child(self.resume_rail(&resume[1..], layout.inner, cx))
+            });
+        if !self.catalog_enabled() {
+            return home
+                .child(self.local_home_actions(cx))
+                .children(self.home_downloads(layout, cx));
+        }
+        home.when(!self.model.movies.is_empty(), |home| {
             home.child(self.cinema_row("Фильмы", Section::Movies, &self.model.movies, layout, cx))
         })
         .when(!self.model.shows.is_empty(), |home| {
@@ -53,6 +60,88 @@ impl KadrView {
         .when(
             self.model.movies.is_empty() && self.model.shows.is_empty(),
             |page| page.child(self.cinema_browse_state(cx)),
+        )
+    }
+
+    fn local_home_actions(&self, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
+        tonal_panel(palette)
+            .when(self.model.resume.is_empty(), |panel| {
+                panel
+                    .child(section_heading("Откройте видео"))
+                    .child(body(palette, "Вставьте ссылку или выберите файл .torrent."))
+            })
+            .when(!self.model.resume.is_empty(), |panel| panel.mt_6())
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(self.button(
+                        "home-open-source",
+                        "Открыть источник…",
+                        Command::OpenSource,
+                        true,
+                        true,
+                        cx,
+                    ))
+                    .child(self.button(
+                        "home-library",
+                        Section::Library.title(),
+                        Command::Navigate(Section::Library),
+                        false,
+                        true,
+                        cx,
+                    ))
+                    .child(self.button(
+                        "home-downloads",
+                        Section::Transfers.title(),
+                        Command::Navigate(Section::Transfers),
+                        false,
+                        true,
+                        cx,
+                    )),
+            )
+    }
+
+    fn home_downloads(&self, layout: Layout, cx: &mut Context<Self>) -> Option<Div> {
+        let downloads = self.model.downloads.as_ref()?;
+        let mut titles = downloads
+            .titles
+            .iter()
+            .filter(|title| {
+                title
+                    .items
+                    .iter()
+                    .any(|item| item.state == DownloadState::Ready)
+            })
+            .peekable();
+        titles.peek()?;
+        Some(
+            div()
+                .mt(px(27.))
+                .child(section_heading("Скачано").mb_3())
+                .child(
+                    div()
+                        .grid()
+                        .grid_cols(layout.columns as u16)
+                        .gap(px(14.))
+                        .children(
+                            titles
+                                .take(layout.columns)
+                                .enumerate()
+                                .map(|(index, title)| {
+                                    self.cinema_card(
+                                        &title.media,
+                                        index,
+                                        layout.card_width(),
+                                        true,
+                                        UiEvent::OpenDownloadedMedia(title.media.id.clone()),
+                                        cx,
+                                    )
+                                }),
+                        ),
+                ),
         )
     }
 
@@ -404,6 +493,7 @@ impl KadrView {
                                     index,
                                     layout.card_width(),
                                     true,
+                                    UiEvent::OpenMedia(media.id.clone()),
                                     cx,
                                 ))
                             },
@@ -427,10 +517,10 @@ impl KadrView {
         index: usize,
         width: f32,
         show_kind: bool,
+        event: UiEvent,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let palette = self.palette;
-        let event = UiEvent::OpenMedia(media.id.clone());
         let enabled = self.accepts(&event);
         self.poster_action(("cinema-card", index), Command::Emit(event), enabled, cx)
             .child(self.cinema_poster(media, width))
@@ -465,31 +555,16 @@ impl KadrView {
                     .gap_2()
                     .child(self.button(
                         "cinema-load",
-                        if loading {
-                            "Загрузка…"
-                        } else {
-                            "Загрузить каталог"
+                        match self.model.browse_state {
+                            SectionState::Loading(_) => "Загрузка…",
+                            SectionState::Error(_) => "Повторить",
+                            _ => "Загрузить каталог",
                         },
                         Command::Emit(UiEvent::Browse),
                         true,
-                        !loading && self.catalog_enabled(),
+                        !loading,
                         cx,
                     ))
-                    .when(
-                        self.catalog_available && !self.catalog_enabled(),
-                        |actions| {
-                            actions.child(self.button(
-                                "cinema-catalog-settings",
-                                "Настройки каталога",
-                                Command::Emit(UiEvent::OpenSettings(Some(
-                                    SettingsSection::Catalog,
-                                ))),
-                                false,
-                                true,
-                                cx,
-                            ))
-                        },
-                    )
                     .child(self.button(
                         "cinema-search",
                         "Поиск",
@@ -566,7 +641,7 @@ fn kind_label(kind: MediaKind) -> &'static str {
     }
 }
 
-fn metadata(media: &MediaCard) -> String {
+pub(super) fn metadata(media: &MediaCard) -> String {
     match media.year {
         Some(year) => format!("{year} · {}", kind_label(media.kind)),
         None => kind_label(media.kind).into(),

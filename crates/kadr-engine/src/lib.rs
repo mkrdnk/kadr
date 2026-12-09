@@ -203,6 +203,10 @@ pub enum Event {
         result: Result<Vec<catalog::Genre>, String>,
     },
     SearchState(AsyncState<Vec<Media>>),
+    TitleSearch {
+        request: u64,
+        result: Result<Vec<Media>, String>,
+    },
     MediaDetails {
         request: u64,
         result: Result<OpenedMedia, String>,
@@ -293,6 +297,14 @@ pub enum Command {
     CatalogGenres(catalog::MediaKind),
     Search(String),
     CancelSearch,
+    /// Search titles independently of media detail and source selection work.
+    SearchTitles {
+        request: u64,
+        query: String,
+    },
+    CancelTitleSearch {
+        request: u64,
+    },
     /// Supply a local Trakt card to command-boundary tests without API credentials.
     #[cfg(test)]
     OpenFixtureMovie(Box<kadr_core::catalog::Media>),
@@ -453,6 +465,7 @@ pub struct Engine {
     browse_stop: CancellationToken,
     catalog_pages: [CancellationToken; 2],
     genre_stop: CancellationToken,
+    title_search: Option<(u64, CancellationToken)>,
     catalog_stop: CancellationToken,
     download_source_request: Option<DownloadSourceRequest>,
     movie_prefetch_stop: CancellationToken,
@@ -542,6 +555,7 @@ impl Engine {
                 browse_stop: shutdown.child_token(),
                 catalog_pages: std::array::from_fn(|_| shutdown.child_token()),
                 genre_stop: shutdown.child_token(),
+                title_search: None,
                 movie_prefetch_stop: catalog_stop.child_token(),
                 catalog_stop,
                 download_source_request: None,
@@ -648,6 +662,25 @@ impl Engine {
                     self.genre_stop = self.shutdown.child_token();
                 }
                 self.genre_stop.child_token()
+            }
+            Command::SearchTitles { request, .. } => {
+                if let Some((_, previous)) = self.title_search.take() {
+                    previous.cancel();
+                }
+                let cancel = self.shutdown.child_token();
+                self.title_search = Some((*request, cancel.clone()));
+                cancel
+            }
+            Command::CancelTitleSearch { request } => {
+                if self
+                    .title_search
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == request)
+                    && let Some((_, cancel)) = self.title_search.take()
+                {
+                    cancel.cancel();
+                }
+                return !self.commands.is_closed();
             }
             Command::FindSources | Command::FindPopcornSources { .. } | Command::DiscoverOnOpen => {
                 // The worker coalesces repeated clicks for the current target.

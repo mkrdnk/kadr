@@ -473,6 +473,7 @@ impl KadrView {
                                             index,
                                             layout.card_width(),
                                             false,
+                                            UiEvent::OpenMedia(media.id.clone()),
                                             cx,
                                         )
                                     }),

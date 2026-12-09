@@ -40,7 +40,6 @@ pub struct Desktop {
     main_window: AnyWindowHandle,
     source_requests: SourceRequests,
     suggested_filename: String,
-    last_search: String,
     media_id: Option<String>,
     library_intent: Option<u64>,
     episode: Option<(u16, u16)>,
@@ -469,7 +468,6 @@ pub fn attach(
         main_window,
         source_requests: SourceRequests::default(),
         suggested_filename: String::new(),
-        last_search: String::new(),
         media_id: None,
         library_intent: None,
         episode: None,
@@ -506,9 +504,27 @@ pub fn attach(
         _ => view.update(cx, |view, cx| {
             let mut state = state.borrow_mut();
             match event {
-                UiEvent::Search(query) => {
-                    state.last_search = query.clone();
-                    state.dispatch(Command::Search(query.clone()), view, cx);
+                UiEvent::Search { request, query } => {
+                    if !(state.ready
+                        && !state.closed
+                        && !state.quitting
+                        && state.catalog_enabled()
+                        && state.backend.dispatch(Command::SearchTitles {
+                            request: *request,
+                            query: query.clone(),
+                        }))
+                    {
+                        view.set_search_results(
+                            *request,
+                            Err("Не удалось начать поиск. Попробуйте снова.".into()),
+                            cx,
+                        );
+                    }
+                }
+                UiEvent::CancelSearch { request } => {
+                    state
+                        .backend
+                        .dispatch(Command::CancelTitleSearch { request: *request });
                 }
                 UiEvent::Browse => {
                     if state.catalog_enabled() && state.dispatch(Command::Browse, view, cx) {
@@ -848,10 +864,6 @@ pub fn attach(
                     }
                 }
                 UiEvent::Cancel(section) => {
-                    if *section == Section::Search {
-                        state.dispatch(Command::CancelSearch, view, cx);
-                        return;
-                    }
                     if state.active || view.is_preparing() {
                         return;
                     }
@@ -917,10 +929,6 @@ pub fn attach(
                     }
                 }
                 UiEvent::Retry(section) => match section {
-                    Section::Search => {
-                        let query = state.last_search.clone();
-                        state.dispatch(Command::Search(query), view, cx);
-                    }
                     Section::Sources if !state.active => {
                         if state.source_input_invalid && state.media_id.is_none() {
                             view.set_status(
@@ -1146,34 +1154,12 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 view.show_source_overlay(cx);
             }
         }
-        Event::SearchState(_) if view.has_detail_preview() => {}
-        Event::SearchState(result) => match result {
-            AsyncState::Loading => {
-                view.set_search_results(Vec::new(), cx);
-                view.set_section_state(Section::Search, SectionState::Loading("Поиск…".into()), cx);
-            }
-            AsyncState::Ready(media) => {
-                let empty = media.is_empty();
-                view.set_search_results(media.into_iter().map(models::media_card).collect(), cx);
-                view.set_section_state(
-                    Section::Search,
-                    SectionState::Empty(
-                        if empty {
-                            "Ничего не найдено."
-                        } else {
-                            "Результаты поиска"
-                        }
-                        .into(),
-                    ),
-                    cx,
-                );
-            }
-            AsyncState::Error(message) => {
-                view.set_search_results(Vec::new(), cx);
-                view.set_status(UiStatus::error(message.clone()), cx);
-                view.set_section_state(Section::Search, SectionState::Error(message), cx);
-            }
-        },
+        Event::TitleSearch { request, result } => view.set_search_results(
+            request,
+            result.map(|media| media.into_iter().map(models::media_card).collect()),
+            cx,
+        ),
+        Event::SearchState(_) => {}
         Event::BrowseState(result) => match result {
             AsyncState::Loading => {
                 view.set_browse_state(SectionState::Loading("Загружаем каталог…".into()), cx);

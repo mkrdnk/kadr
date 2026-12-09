@@ -33,7 +33,7 @@ impl Section {
             Self::Home => "Главная",
             Self::Movies => "Фильмы",
             Self::Shows => "Сериалы",
-            Self::Search => "Поиск",
+            Self::Search => "Результаты поиска",
             Self::Library => "Моя библиотека",
             Self::History => "История",
             Self::Sources => "Источники",
@@ -194,7 +194,13 @@ pub enum UiEvent {
     Cancel(Section),
     /// Stop quiet card warming without discarding an explicit source choice.
     CancelMoviePrefetch,
-    Search(String),
+    Search {
+        request: u64,
+        query: String,
+    },
+    CancelSearch {
+        request: u64,
+    },
     Browse,
     CatalogPage(crate::CatalogRequest),
     CatalogGenres(MediaKind),
@@ -563,7 +569,6 @@ pub(crate) struct ShellModel {
     pub preparing: bool,
     pub session_stopping: bool,
     pub status: UiStatus,
-    pub results: Vec<MediaCard>,
     pub movies: Vec<MediaCard>,
     pub shows: Vec<MediaCard>,
     pub browse_state: SectionState,
@@ -612,7 +617,6 @@ impl Default for ShellModel {
             preparing: false,
             session_stopping: false,
             status: UiStatus::info("Откройте источник или найдите фильм в каталоге."),
-            results: Vec::new(),
             movies: Vec::new(),
             shows: Vec::new(),
             browse_state: SectionState::Empty("Каталог ещё не загружен.".into()),
@@ -687,9 +691,8 @@ impl ShellModel {
         !self.playback_active
             && !self.preparing
             && (self
-                .results
+                .movies
                 .iter()
-                .chain(&self.movies)
                 .chain(&self.shows)
                 .chain(&self.media)
                 .any(|media| media.id == id)
@@ -812,7 +815,7 @@ impl ShellModel {
             UiEvent::Save => {
                 self.accepts(&UiEvent::OpenIn(self.default_player)) && !self.export_active()
             }
-            UiEvent::Search(query) => !query.trim().is_empty(),
+            UiEvent::Search { query, .. } => !query.trim().is_empty(),
             _ => true,
         }
     }
