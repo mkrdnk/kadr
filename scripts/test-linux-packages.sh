@@ -6,7 +6,7 @@ cd "$ROOT"
 VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
 NAME="kadr-$VERSION-linux-x86_64"
 DIST="$ROOT/target/dist"
-for extension in deb rpm tar.gz AppImage flatpak; do
+for extension in deb rpm tar.gz AppImage; do
   artifact="$NAME-unsigned.$extension"
   (cd "$DIST"; sha256sum -c "$artifact.sha256")
   test -s "$DIST/$artifact.requirements.txt"

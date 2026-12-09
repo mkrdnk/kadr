@@ -4,8 +4,6 @@
 //! do not log requests. Child stdout/stderr are discarded for the same reason.
 //! Use `stop().await` before shutting down the Tokio runtime. Drop kills the
 //! direct child (Tokio reaps it while the runtime lives), but cannot join it.
-//! In Flatpak the direct child is flatpak-spawn: --watch-bus requests host
-//! SIGINT on bridge exit, not guaranteed SIGKILL of a hostile host executable.
 
 use std::{
     ffi::{OsStr, OsString},
@@ -91,22 +89,16 @@ impl PlayerOptions {
     /// remains a startup error for that player.
     pub async fn discover(cancel: &CancellationToken) -> io::Result<PlayerKind> {
         let path = std::env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
-        Self::discover_with_path(&path, is_flatpak(), cancel).await
+        Self::discover_with_path(&path, cancel)
     }
 
-    async fn discover_with_path(
-        path: &OsStr,
-        flatpak: bool,
-        cancel: &CancellationToken,
-    ) -> io::Result<PlayerKind> {
+    fn discover_with_path(path: &OsStr, cancel: &CancellationToken) -> io::Result<PlayerKind> {
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
         for kind in [PlayerKind::Mpv, PlayerKind::Vlc] {
             let options = Self::for_player(kind);
-            let found = if flatpak {
-                host_player_exists(&options.executable, cancel).await?
-            } else if options.executable.is_absolute() {
+            let found = if options.executable.is_absolute() {
                 player_file_exists(&options.executable)?
             } else {
                 let mut found = false;
@@ -149,10 +141,6 @@ fn macos_executable(kind: PlayerKind) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-fn is_flatpak() -> bool {
-    cfg!(target_os = "linux") && std::env::var_os("FLATPAK_ID").is_some()
-}
-
 fn player_file_exists(path: &Path) -> io::Result<bool> {
     match std::fs::metadata(path) {
         Ok(metadata) => Ok(metadata.is_file()),
@@ -166,28 +154,6 @@ fn player_file_exists(path: &Path) -> io::Result<bool> {
         }
         Err(error) => Err(redacted(error, "cannot inspect player executable")),
     }
-}
-
-async fn host_player_exists(name: &Path, cancel: &CancellationToken) -> io::Result<bool> {
-    // The sandbox PATH is unrelated to the host PATH. env uses status 127
-    // for a missing program and 126 when it exists but cannot be executed.
-    let mut command = Command::new("flatpak-spawn");
-    command
-        .args(["--host", "--watch-bus", "/usr/bin/env", "--"])
-        .arg(name)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let status = tokio::select! {
-        biased;
-        () = cancel.cancelled() => return Err(cancelled()),
-        result = timeout(Duration::from_secs(2), command.status()) => result
-            .map_err(|_| timed_out("host player discovery timed out"))?
-            .map_err(|error| redacted(error, "cannot inspect host player executable"))?,
-    };
-    Ok(status.code() != Some(127))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -285,35 +251,21 @@ impl PlayerSession {
                 "player timeouts must be positive",
             ));
         }
-        // Flatpak's /tmp is private; the host player must see the same endpoint.
-        // Native builds retain the short base needed by macOS sockaddr_un.
-        let flatpak = is_flatpak();
-        let base = if flatpak {
-            shared_player_directory()?
-        } else {
-            PathBuf::from("/tmp")
-        };
+        // Use a short base directory to fit macOS sockaddr_un.
         let directory = tempfile::Builder::new()
             .prefix("kadr-player-")
             .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir_in(base)
+            .tempdir_in("/tmp")
             .map_err(|e| redacted(e, "cannot create private player directory"))?;
         let socket_path = directory.path().join(IPC_SOCKET_NAME);
-        // Do not silently truncate a Unix socket path or fall back to /tmp.
+        // Do not silently truncate a Unix socket path.
         if socket_path.as_os_str().len() >= 104 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "player IPC path is too long",
             ));
         }
-        let mut command = if flatpak {
-            let mut host = Command::new("flatpak-spawn");
-            host.args(["--host", "--watch-bus"])
-                .arg(&options.executable);
-            host
-        } else {
-            Command::new(&options.executable)
-        };
+        let mut command = Command::new(&options.executable);
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -662,40 +614,6 @@ impl PlayerSession {
     }
 }
 
-/// The manifest exposes only this runtime subdirectory, not all host /tmp.
-/// Never accept a symlink, another user's directory, or a writable shared parent.
-fn shared_player_directory() -> io::Result<PathBuf> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .ok_or_else(|| io::Error::other("Flatpak requires absolute XDG_RUNTIME_DIR"))?;
-    let path = runtime.join("kadr");
-    match std::fs::DirBuilder::new().mode(0o700).create(&path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(redacted(error, "cannot create shared player directory")),
-    }
-    let directory = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-        .open(&path)
-        .map_err(|error| redacted(error, "unsafe shared player directory"))?;
-    let metadata = directory.metadata()?;
-    // SAFETY: geteuid has no preconditions.
-    if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o022 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "shared player directory must be owned by this user and not group/world writable",
-        ));
-    }
-    // Flatpak's :create permission pre-creates this directory as 0755. Tighten
-    // through the no-follow descriptor before placing any private IPC in it.
-    directory.set_permissions(std::fs::Permissions::from_mode(0o700))?;
-    Ok(path)
-}
-
 /// Aggregate cap, not merely a per-line cap: an inherited socket or queued
 /// event flood cannot consume unbounded input after exit. The caller also
 /// applies its deadline and discards the stream, including on future drop.
@@ -757,22 +675,19 @@ mod tests {
     use super::*;
 
     #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn automatic_selection_uses_vlc_only_when_mpv_is_missing() {
+    #[test]
+    fn automatic_selection_uses_vlc_only_when_mpv_is_missing() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().as_os_str();
         let cancel = CancellationToken::new();
-        let discover = || PlayerOptions::discover_with_path(path, false, &cancel);
+        let discover = || PlayerOptions::discover_with_path(path, &cancel);
 
-        assert_eq!(
-            discover().await.unwrap_err().kind(),
-            io::ErrorKind::NotFound
-        );
+        assert_eq!(discover().unwrap_err().kind(), io::ErrorKind::NotFound);
         std::fs::write(directory.path().join("vlc"), b"fixture").unwrap();
-        assert_eq!(discover().await.unwrap(), PlayerKind::Vlc);
+        assert_eq!(discover().unwrap(), PlayerKind::Vlc);
         // Even a broken installation is reported by launch as an mpv error.
         std::fs::write(directory.path().join("mpv"), b"fixture").unwrap();
-        assert_eq!(discover().await.unwrap(), PlayerKind::Mpv);
+        assert_eq!(discover().unwrap(), PlayerKind::Mpv);
     }
 
     #[tokio::test]

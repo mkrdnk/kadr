@@ -48,19 +48,6 @@ chmod +x kadr-0.1.0-beta01-linux-x86_64-unsigned.AppImage
 Если FUSE недоступен, запустите файл с
 `APPIMAGE_EXTRACT_AND_RUN=1` перед командой запуска.
 
-**Flatpak**
-
-```sh
-flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-flatpak install --user flathub org.freedesktop.Platform//25.08
-flatpak install --user ./kadr-0.1.0-beta01-linux-x86_64-unsigned.flatpak
-flatpak run dev.kadr.Kadr
-```
-
-Flatpak запускает mpv или VLC, установленные в основной системе, через
-`flatpak-spawn --host`. Пакет имеет доступ к домашнему каталогу для сохранения видео.
-Для удаления выполните `flatpak uninstall --user dev.kadr.Kadr`.
-
 **Архив с бинарником**
 
 ```sh

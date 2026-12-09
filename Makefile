@@ -3,7 +3,7 @@
 CARGO ?= cargo
 RELEASE_BINARY = $(or $(CARGO_TARGET_DIR),target)/release/kadr-app
 HOST = $(shell uname -s)-$(shell uname -m)
-LINUX_PACKAGES = rpm deb appimage flatpak bin
+LINUX_PACKAGES = rpm deb appimage bin
 
 .PHONY: build release run check test fmt clippy packages linux-release $(LINUX_PACKAGES) macos
 
@@ -31,7 +31,7 @@ linux-release:
 rpm deb bin: linux-release
 	bash scripts/package-linux.sh $@ --binary "$(RELEASE_BINARY)"
 
-appimage flatpak: linux-release
+appimage: linux-release
 	scripts/package-$@.sh --binary "$(RELEASE_BINARY)"
 
 macos:

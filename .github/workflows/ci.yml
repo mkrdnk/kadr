@@ -79,9 +79,6 @@ jobs:
         run: cargo test --locked -p kadr-engine
       - name: Notice collector regressions
         run: python3 scripts/package-licenses-test.py
-      - name: Private packaging-session teardown regressions
-        if: runner.os == 'Linux'
-        run: python3 scripts/package-private-bus-test.py
       - run: cargo check --locked --workspace --all-targets
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - id: build

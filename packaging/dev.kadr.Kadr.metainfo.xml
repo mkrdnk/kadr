@@ -8,8 +8,6 @@
   <description>
     <p>kadr is a desktop video application for user-provided sources. Playback uses
     a separately installed mpv or VLC. Only access content you are authorized to use.</p>
-    <p>The Flatpak edition launches the player on the host and requires permission
-    to execute host commands. It is not an isolation boundary for untrusted code.</p>
   </description>
   <launchable type="desktop-id">dev.kadr.Kadr.desktop</launchable>
   <url type="homepage">https://github.com/mkrdnk/kadr</url>

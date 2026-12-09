@@ -85,7 +85,7 @@ jobs:
         run: |
           linux="dist/linux/kadr-$KADR_VERSION-linux-x86_64-unsigned"
           macos="dist/macos/kadr-$KADR_VERSION-macos-arm64-unsigned"
-          packages=("$linux".{deb,rpm,tar.gz,AppImage,flatpak} "$macos.dmg")
+          packages=("$linux".{deb,rpm,tar.gz,AppImage} "$macos.dmg")
           assets=()
           for package in "${packages[@]}"; do
             for file in "$package" "$package.sha256" "$package.requirements.txt"; do
