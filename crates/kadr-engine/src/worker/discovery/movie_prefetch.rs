@@ -116,6 +116,7 @@ impl Worker {
 /// Resolve at most the first three matches, in the same confidence/seed order
 /// as movie discovery. No per-shelf requests or preloading of media payloads.
 async fn load_attachments<F, Fut>(
+    language: Language,
     batch: &mut ProviderBatch,
     prefs: &RankPreferences,
     cancel: &CancellationToken,
@@ -144,10 +145,12 @@ async fn load_attachments<F, Fut>(
             Err(error) => {
                 // Keep search rows usable, but don't hammer other topics when
                 // the site denies access. Explicit selection can retry later.
-                let detail = tracker_error(error.into());
-                batch.notice = Some(format!(
+                let detail = tracker_error(tracker::PrepareError::from_tracker(language, error));
+                batch.notice = Some(crate::localized_format!(
+                    language,
                     "Не удалось заранее проверить ссылку RuTracker. {}",
-                    detail.message()
+                    "Couldn’t check the RuTracker link in advance. {}",
+                    detail.message(language)
                 ));
                 break;
             }
@@ -161,7 +164,10 @@ pub(super) async fn resolve_attachments(
     account: &tracker::Account,
     cancel: &CancellationToken,
 ) {
-    load_attachments(batch, prefs, cancel, |id| account.lookup_magnet(id, cancel)).await;
+    load_attachments(account.language, batch, prefs, cancel, |id| {
+        account.lookup_magnet(id, cancel)
+    })
+    .await;
 }
 
 #[cfg(test)]
@@ -192,6 +198,7 @@ mod tests {
         let mut batch = batch();
         let mut requests = Vec::new();
         load_attachments(
+            Language::Russian,
             &mut batch,
             &RankPreferences::default(),
             &CancellationToken::new(),
@@ -213,6 +220,7 @@ mod tests {
         let mut batch = batch();
         let mut calls = 0;
         load_attachments(
+            Language::Russian,
             &mut batch,
             &RankPreferences::default(),
             &CancellationToken::new(),
@@ -243,7 +251,7 @@ mod tests {
         let (started, received) = tokio::sync::oneshot::channel();
         let mut started = Some(started);
         tokio::join!(
-            load_attachments(&mut batch, &prefs, &stop, |_| {
+            load_attachments(Language::Russian, &mut batch, &prefs, &stop, |_| {
                 calls += 1;
                 started.take().unwrap().send(()).unwrap();
                 pending()

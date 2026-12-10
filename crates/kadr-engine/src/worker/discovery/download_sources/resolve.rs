@@ -7,9 +7,15 @@ use kadr_torrent::engine::EngineOptions;
 use super::*;
 use crate::SourceCandidate;
 
-const NO_FILE: &str =
-    "В раздаче нет единственного подходящего видеофайла. Выберите другую раздачу.";
-const NO_REPLAY: &str = "Некоторые источники нельзя возобновить после перезапуска, поэтому они недоступны для загрузки.";
+fn no_file(language: Language) -> &'static str {
+    language.text(
+        "В раздаче нет единственного подходящего видеофайла. Выберите другую раздачу.",
+        "This release doesn’t contain a single matching video file. Choose another release.",
+    )
+}
+fn no_replay(language: Language) -> &'static str {
+    language.text("Некоторые источники нельзя возобновить после перезапуска, поэтому они недоступны для загрузки.", "Some sources can’t resume after a restart and are unavailable to download.")
+}
 
 #[derive(Clone)]
 pub(super) struct Offer {
@@ -38,7 +44,7 @@ pub(super) async fn discover(
     cancel: &CancellationToken,
 ) -> Found {
     let results = stream::iter(queries)
-        .map(|query| search_target(query, preferences, cancel))
+        .map(|query| search_target(resolver.language, query, preferences, cancel))
         .buffered(3)
         .collect::<Vec<_>>()
         .await;
@@ -54,6 +60,7 @@ pub(super) async fn discover(
 }
 
 async fn search_target(
+    language: Language,
     input: TargetQuery,
     preferences: &RankPreferences,
     cancel: &CancellationToken,
@@ -94,7 +101,7 @@ async fn search_target(
             }
             Err(error) => failures.push((
                 matches!(error, ProviderError::Login(_)),
-                format!("{} · {}", answer.name, error.message()),
+                format!("{} · {}", answer.name, error.message(language)),
             )),
         },
     )
@@ -117,12 +124,15 @@ async fn search_target(
 
     let mut issues = Vec::new();
     if unsupported {
-        issues.push(issue(target.episode, NO_REPLAY));
+        issues.push(issue(target.episode, no_replay(language)));
     }
     if torrents_disabled {
         issues.push(issue(
             target.episode,
-            "Для загрузки раздачи включите BitTorrent в настройках.",
+            language.text(
+                "Для загрузки раздачи включите BitTorrent в настройках.",
+                "Enable BitTorrent in Settings to download releases.",
+            ),
         ));
     }
     failures.sort();
@@ -135,7 +145,10 @@ async fn search_target(
     if rows.is_empty() {
         issues.push(issue(
             target.episode,
-            "Не найдены доступные источники для загрузки.",
+            language.text(
+                "Не найдены доступные источники для загрузки.",
+                "No sources are available to download.",
+            ),
         ));
     }
     (target, rows, issues)
@@ -227,7 +240,7 @@ async fn find_common(
                 .collect::<Vec<_>>();
             let (_, representative) = *group.first()?;
             let origin = resolver.origin(representative, cancel).await.ok()?;
-            let entries = resolve_common(origin, group)?;
+            let entries = resolve_common(resolver.language, origin, group)?;
             Some((rank, representative.clone(), entries))
         })
         .buffer_unordered(3);
@@ -281,6 +294,7 @@ fn same_release(first: &Offer, second: &Offer) -> bool {
 }
 
 fn resolve_common(
+    language: Language,
     origin: Origin,
     group: Vec<(&PlaybackTarget, &Offer)>,
 ) -> Option<Vec<ResolvedDownload>> {
@@ -288,7 +302,7 @@ fn resolve_common(
     group
         .into_iter()
         .map(|(target, offer)| {
-            let entry = resolve_entry(origin.clone(), target.clone(), offer).ok()?;
+            let entry = resolve_entry(language, origin.clone(), target.clone(), offer).ok()?;
             files.insert(entry.selection.file_id?).then_some(entry)
         })
         .collect()
@@ -301,6 +315,7 @@ pub(super) async fn prepare_choices(
     resolver: &ResolveOffer,
     cancel: &CancellationToken,
 ) -> Prepared {
+    let language = resolver.language;
     if let [Choice::Common(entries)] = choices.as_slice() {
         return Prepared {
             entries: entries.as_ref().clone(),
@@ -325,11 +340,17 @@ pub(super) async fn prepare_choices(
         .map(
             |(target, offer): (PlaybackTarget, Option<Box<Offer>>)| async move {
                 let Some(offer) = offer else {
-                    return Err(issue(target.episode, "Источник для загрузки не выбран."));
+                    return Err(issue(
+                        target.episode,
+                        language.text(
+                            "Источник для загрузки не выбран.",
+                            "Select a download source.",
+                        ),
+                    ));
                 };
                 let result = async {
                     let origin = resolver.origin(&offer, cancel).await?;
-                    resolve_entry(origin, target.clone(), &offer)
+                    resolve_entry(language, origin, target.clone(), &offer)
                 }
                 .await;
                 result.map_err(|message| issue(target.episode, message))
@@ -349,6 +370,7 @@ pub(super) async fn prepare_choices(
 }
 
 pub(super) struct ResolveOffer {
+    language: Language,
     options: Option<EngineOptions>,
     tracker: Option<(tracker::Account, tracker::Vault)>,
 }
@@ -356,6 +378,7 @@ pub(super) struct ResolveOffer {
 impl ResolveOffer {
     pub(super) fn new(worker: &Worker, account: tracker::Account) -> Self {
         Self {
+            language: worker.settings.language,
             options: worker
                 .torrent_options()
                 .ok()
@@ -367,11 +390,12 @@ impl ResolveOffer {
     }
 
     async fn origin(&self, offer: &Offer, cancel: &CancellationToken) -> Result<Origin, String> {
+        let language = self.language;
         tokio::select! {
             biased;
-            () = cancel.cancelled() => Err("Выбор источника отменён.".into()),
+            () = cancel.cancelled() => Err(language.text("Выбор источника отменён.", "Source selection cancelled.").into()),
             result = tokio::time::timeout(Duration::from_secs(45), self.load_origin(offer, cancel)) =>
-                result.unwrap_or_else(|_| Err("Не удалось вовремя получить список файлов раздачи.".into())),
+                result.unwrap_or_else(|_| Err(language.text("Не удалось вовремя получить список файлов раздачи.", "Timed out while getting the release’s file list.").into())),
         }
     }
 
@@ -380,9 +404,14 @@ impl ResolveOffer {
         offer: &Offer,
         cancel: &CancellationToken,
     ) -> Result<Origin, String> {
+        let language = self.language;
         let source = &offer.source;
         let parse = |uri| {
-            ManualSource::parse_link(uri).map_err(|_| "Некорректная ссылка источника.".to_owned())
+            ManualSource::parse_link(uri).map_err(|_| {
+                language
+                    .text("Некорректная ссылка источника.", "Invalid source link.")
+                    .to_owned()
+            })
         };
         if let Locator::Http(url) = &source.locator {
             return Ok(Origin::Manual {
@@ -391,16 +420,16 @@ impl ResolveOffer {
                 prepared: None,
             });
         }
-        let options = self
-            .options
-            .clone()
-            .ok_or("Для загрузки раздачи включите BitTorrent в настройках.")?;
+        let options = self.options.clone().ok_or(language.text(
+            "Для загрузки раздачи включите BitTorrent в настройках.",
+            "Enable BitTorrent in Settings to download releases.",
+        ))?;
         let origin = match &source.locator {
             Locator::RuTracker(topic_id) => {
-                let (account, vault) = self
-                    .tracker
-                    .as_ref()
-                    .ok_or("Для загрузки из RuTracker включите каталог и BitTorrent.")?;
+                let (account, vault) = self.tracker.as_ref().ok_or(language.text(
+                    "Для загрузки из RuTracker включите каталог и BitTorrent.",
+                    "Enable the catalog and BitTorrent to download from RuTracker.",
+                ))?;
                 let request = offer.tracker_magnet.as_ref().map_or_else(
                     || tracker::SelectionRequest::new(*topic_id),
                     |magnet| tracker::SelectionRequest::with_magnet(*topic_id, magnet.clone()),
@@ -408,7 +437,7 @@ impl ResolveOffer {
                 let (kind, prepared) = account
                     .prepare_saved_source(&request, options, Some(vault), cancel)
                     .await
-                    .map_err(|error| tracker_error(error).message().to_owned())?;
+                    .map_err(|error| tracker_error(error).message(language).to_owned())?;
                 Origin::RuTracker {
                     topic_id: *topic_id,
                     kind,
@@ -418,14 +447,22 @@ impl ResolveOffer {
             Locator::Magnet(uri) => {
                 let prepared = PreparedTorrent::from_magnet(uri, options, cancel.clone())
                     .await
-                    .map_err(|_| "Не удалось получить список файлов от пиров.")?;
+                    .map_err(|_| {
+                        language.text(
+                            "Не удалось получить список файлов от пиров.",
+                            "Couldn’t retrieve the file list from peers.",
+                        )
+                    })?;
                 let manual = if matches!(
                     source.provider.as_str(),
                     kadr_catalog::popcorn::ID | kadr_catalog::popcorn::YTS_ID
                 ) {
                     let uri =
                         kadr_catalog::popcorn::resume_magnet(uri, prepared.validated_info_hash())
-                            .ok_or("Некорректный идентификатор раздачи.")?;
+                            .ok_or(language.text(
+                            "Некорректный идентификатор раздачи.",
+                            "Invalid release identifier.",
+                        ))?;
                     parse(&uri)?
                 } else {
                     parse(uri)?
@@ -437,20 +474,28 @@ impl ResolveOffer {
                 }
             }
             Locator::TorrentFile(path) => {
-                let manual = ManualSource::torrent_file(path.clone())
-                    .map_err(|_| "Недопустимый путь к файлу .torrent.")?;
-                let bytes = read_metainfo(path)
+                let manual = ManualSource::torrent_file(path.clone()).map_err(|_| {
+                    language.text(
+                        "Недопустимый путь к файлу .torrent.",
+                        "Invalid path to the .torrent file.",
+                    )
+                })?;
+                let bytes = read_metainfo(language, path)
                     .await
                     .map_err(|error| error.to_string())?;
-                let prepared = PreparedTorrent::from_bytes(bytes.into())
-                    .map_err(|_| "Некорректные метаданные .torrent.")?;
+                let prepared = PreparedTorrent::from_bytes(bytes.into()).map_err(|_| {
+                    language.text(
+                        "Некорректные метаданные .torrent.",
+                        "Invalid .torrent metadata.",
+                    )
+                })?;
                 Origin::Manual {
                     imported: false,
                     source: manual,
                     prepared: Some(Arc::new(prepared)),
                 }
             }
-            Locator::TorrentUrl(_) => return Err(NO_REPLAY.into()),
+            Locator::TorrentUrl(_) => return Err(no_replay(language).into()),
             Locator::Http(_) => unreachable!("HTTP handled above"),
         };
         Ok(origin)
@@ -458,6 +503,7 @@ impl ResolveOffer {
 }
 
 fn resolve_entry(
+    language: Language,
     origin: Origin,
     target: PlaybackTarget,
     offer: &Offer,
@@ -469,11 +515,16 @@ fn resolve_entry(
             .as_deref()
             .is_some_and(|expected| expected != prepared.validated_info_hash())
         {
-            return Err("Содержимое раздачи изменилось. Повторите поиск.".into());
+            return Err(language
+                .text(
+                    "Содержимое раздачи изменилось. Повторите поиск.",
+                    "The release contents have changed. Search again.",
+                )
+                .into());
         }
         let files = &prepared.files;
         let file_id = if let Some(key) = target.episode {
-            let number = EpisodeNumber::new(key.season, key.episode).ok_or(NO_FILE)?;
+            let number = EpisodeNumber::new(key.season, key.episode).ok_or(no_file(language))?;
             if matches!(
                 offer.source.provider.as_str(),
                 kadr_catalog::popcorn::ID | kadr_catalog::popcorn::YTS_ID
@@ -484,29 +535,29 @@ fn resolve_entry(
             }
         } else {
             let mut candidates = files.iter().filter_map(episode::video_candidate);
-            let first = candidates.next().ok_or(NO_FILE)?;
+            let first = candidates.next().ok_or(no_file(language))?;
             let id = usize::try_from(first.index().0).ok();
             (candidates.next().is_none()
                 && matches!(first.episode(), EpisodeRecognition::Unrecognized))
             .then_some(id)
             .flatten()
         }
-        .ok_or(NO_FILE)?;
+        .ok_or(no_file(language))?;
         prepared
             .selected_file_coverage(file_id)
-            .map_err(|_| NO_FILE)?;
+            .map_err(|_| no_file(language))?;
         episode::torrent_selection(origin, file_id, offer.source.seeds, target.clone())
-            .ok_or(NO_FILE)?
+            .ok_or(no_file(language))?
     } else {
         let Locator::Http(url) = &offer.source.locator else {
-            return Err(NO_REPLAY.into());
+            return Err(no_replay(language).into());
         };
         Selection {
             origin,
             file_id: None,
             indexed_seeds: None,
             title: offer.source.title.clone(),
-            filename: http_filename(url).ok_or(NO_REPLAY)?,
+            filename: http_filename(url).ok_or(no_replay(language))?,
             target: Some(target.clone()),
         }
     };

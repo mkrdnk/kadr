@@ -15,11 +15,17 @@ use gpui::{
     Subscription, Window, point, px,
 };
 
-use crate::{Palette, RateLimit, input::TextInput};
+use crate::{Language, Palette, RateLimit, input::TextInput};
 use downloads::DownloadClearPreviewState;
 use fields::{Draft, EditField, Setting};
 
-pub const SETTINGS_WINDOW_TITLE: &str = "Настройки — kadr";
+pub const fn settings_window_title(language: Language) -> &'static str {
+    language.text("Настройки — kadr", "Settings — kadr")
+}
+
+fn search_placeholder(language: Language) -> &'static str {
+    language.text("Поиск настроек", "Search settings")
+}
 
 #[derive(Clone)]
 enum Command {
@@ -90,6 +96,10 @@ pub struct SettingsWindow {
 impl EventEmitter<SettingsIntent> for SettingsWindow {}
 
 impl SettingsWindow {
+    pub fn language(&self) -> Language {
+        self.model.values.language
+    }
+
     pub fn new(model: SettingsModel) -> Self {
         Self {
             model,
@@ -149,7 +159,19 @@ impl SettingsWindow {
             _ => false,
         });
         if let Some(controls) = &mut self.controls {
+            let language = model.values.language;
+            let language_changed = self.model.values.language != language;
+            if language_changed {
+                controls.search.update(cx, |input, cx| {
+                    input.set_placeholder(search_placeholder(language), cx)
+                });
+            }
             for (&field, editor) in &mut controls.editors {
+                if language_changed {
+                    editor.input.update(cx, |input, cx| {
+                        input.set_placeholder(field.placeholder(language), cx)
+                    });
+                }
                 let incoming = field.value(&model);
                 if editor
                     .draft
@@ -250,7 +272,7 @@ impl SettingsWindow {
             crate::input::init(cx);
             cx.set_global(InputBindings);
         }
-        let search = cx.new(|cx| TextInput::new("", "Поиск настроек", cx));
+        let search = cx.new(|cx| TextInput::new("", search_placeholder(self.language()), cx));
         let search_listener = cx.observe(&search, |view, input, cx| {
             let value = input.read(cx).value();
             if view.query != value {
@@ -272,7 +294,9 @@ impl SettingsWindow {
             .into_iter()
             .map(|field| {
                 let baseline = field.value(&self.model);
-                let input = cx.new(|cx| TextInput::new(baseline.clone(), field.placeholder(), cx));
+                let input = cx.new(|cx| {
+                    TextInput::new(baseline.clone(), field.placeholder(self.language()), cx)
+                });
                 let focus = input.read(cx).focus_handle(cx);
                 let blur_listener = cx.on_blur(&focus, window, move |view, _, cx| {
                     let editor = &view.controls().editors[&field];
@@ -466,7 +490,7 @@ impl SettingsWindow {
             .read(cx)
             .value()
             .to_owned();
-        match field.parse(&value) {
+        match field.parse(&value, self.language()) {
             Ok(change) if change.matches(&self.model.values) => {
                 let canonical = field.value(&self.model);
                 self.controls().editors[&field]

@@ -118,6 +118,7 @@ fn cached_release_discards_provider_magnet_parameters_and_is_scoped_to_imdb() {
 pub(super) struct Provider {
     pub index: api::Index,
     pub proxy: Option<String>,
+    pub language: Language,
 }
 
 impl SourceProvider for Provider {
@@ -139,7 +140,12 @@ impl SourceProvider for Provider {
             Ok(())
         } else {
             Err(ProviderError::Failed(
-                "Проверьте адрес прокси каталога.".into(),
+                self.language
+                    .text(
+                        "Проверьте адрес прокси каталога.",
+                        "Check the catalog proxy address.",
+                    )
+                    .into(),
             ))
         }
     }
@@ -152,26 +158,45 @@ impl SourceProvider for Provider {
     fn search<'a>(&'a self, query: &'a MediaQuery, cancel: &'a CancellationToken) -> Search<'a> {
         Box::pin(async move {
             api::Client::new(self.proxy.as_deref())
-                .map_err(provider_error)?
+                .map_err(|error| provider_error(self.language, error))?
                 .search_index(self.index, query, now(), cancel)
                 .await
                 .map(Into::into)
-                .map_err(provider_error)
+                .map_err(|error| provider_error(self.language, error))
         })
     }
 }
 
-fn provider_error(error: api::Error) -> ProviderError {
+fn provider_error(language: Language, error: api::Error) -> ProviderError {
     let message = match error {
         api::Error::Timeout => return ProviderError::Timeout,
-        api::Error::Http(401 | 403) => "Сервер запретил доступ к индексу.",
-        api::Error::Http(300..=399) => "Индекс перенаправил запрос на неподдерживаемый адрес.",
-        api::Error::RateLimited => "Сервер ограничил частоту запросов. Повторите позже.",
-        api::Error::Network => "Нет соединения с индексом. Проверьте сеть и прокси каталога.",
+        api::Error::Http(401 | 403) => language.text(
+            "Сервер запретил доступ к индексу.",
+            "The server denied access to the index.",
+        ),
+        api::Error::Http(300..=399) => language.text(
+            "Индекс перенаправил запрос на неподдерживаемый адрес.",
+            "The index redirected to an unsupported address.",
+        ),
+        api::Error::RateLimited => language.text(
+            "Сервер ограничил частоту запросов. Повторите позже.",
+            "The server rate-limited the request. Try again later.",
+        ),
+        api::Error::Network => language.text(
+            "Нет соединения с индексом. Проверьте сеть и прокси каталога.",
+            "Couldn’t connect to the index. Check the network and catalog proxy.",
+        ),
         api::Error::Http(status) => {
-            return ProviderError::Failed(format!("Индекс вернул HTTP {status}."));
+            return ProviderError::Failed(crate::localized_format!(
+                language,
+                "Индекс вернул HTTP {status}.",
+                "The index returned HTTP {status}."
+            ));
         }
-        api::Error::InvalidResponse | api::Error::TooLarge => "Не удалось прочитать список раздач.",
+        api::Error::InvalidResponse | api::Error::TooLarge => language.text(
+            "Не удалось прочитать список раздач.",
+            "Couldn’t read the release list.",
+        ),
         _ => return ProviderError::Failed(error.to_string()),
     };
     ProviderError::Failed(message.into())
@@ -179,6 +204,7 @@ fn provider_error(error: api::Error) -> ProviderError {
 
 impl Worker {
     pub(super) async fn select_popcorn(&mut self, offer: &MediaSource, cancel: CancellationToken) {
+        let language = self.settings.language;
         self.selection = None;
         self.send(Event::TorrentFiles(Vec::new()));
         self.send(Event::SourceSelected {
@@ -194,7 +220,10 @@ impl Worker {
         {
             self.source_error(
                 Level::Error,
-                "Доступ к индексу выключен. Проверьте настройки и обновите источники.",
+                language.text(
+                    "Доступ к индексу выключен. Проверьте настройки и обновите источники.",
+                    "Index access is disabled. Check Settings and refresh sources.",
+                ),
             );
             return;
         }
@@ -206,7 +235,13 @@ impl Worker {
         let uri = match &offer.locator {
             Locator::Magnet(uri) if index.accepts(offer) => uri,
             _ => {
-                self.source_error(Level::Error, "Некорректная ссылка на выбранную раздачу.");
+                self.source_error(
+                    Level::Error,
+                    language.text(
+                        "Некорректная ссылка на выбранную раздачу.",
+                        "Invalid link for the selected release.",
+                    ),
+                );
                 return;
             }
         };
@@ -218,7 +253,13 @@ impl Worker {
             }
         };
         self.send(Event::SourcesState(AsyncState::Loading));
-        self.status(Level::Info, "Получаем список файлов раздачи от пиров…");
+        self.status(
+            Level::Info,
+            language.text(
+                "Получаем список файлов раздачи от пиров…",
+                "Getting the release’s file list from peers…",
+            ),
+        );
         let result = tokio::time::timeout(
             Duration::from_secs(45),
             PreparedTorrent::from_magnet(uri, options, cancel.clone()),
@@ -236,7 +277,10 @@ impl Worker {
                         None => {
                             self.source_error(
                                 Level::Error,
-                                "Выберите другую раздачу для этого эпизода.",
+                                language.text(
+                                    "Выберите другую раздачу для этого эпизода.",
+                                    "Choose another release for this episode.",
+                                ),
                             );
                             return;
                         }
@@ -249,7 +293,13 @@ impl Worker {
                     let Some(source) = api::resume_magnet(uri, &prepared.info_hash)
                         .and_then(|magnet| ManualSource::parse_link(&magnet).ok())
                     else {
-                        self.source_error(Level::Error, "Некорректный идентификатор раздачи.");
+                        self.source_error(
+                            Level::Error,
+                            language.text(
+                                "Некорректный идентификатор раздачи.",
+                                "Invalid release identifier.",
+                            ),
+                        );
                         return;
                     };
                     Origin::Manual {
@@ -273,11 +323,18 @@ impl Worker {
                 });
                 return;
             }
-            Ok(Ok(_)) => "Метаданные не соответствуют выбранной раздаче.",
-            Ok(Err(_)) => "Не удалось получить список файлов. Выберите другую раздачу.",
-            Err(_) => {
-                "За 45 секунд не удалось получить список файлов от пиров. Выберите другую раздачу."
-            }
+            Ok(Ok(_)) => language.text(
+                "Метаданные не соответствуют выбранной раздаче.",
+                "The metadata doesn’t match the selected release.",
+            ),
+            Ok(Err(_)) => language.text(
+                "Не удалось получить список файлов. Выберите другую раздачу.",
+                "Couldn’t retrieve the file list. Choose another release.",
+            ),
+            Err(_) => language.text(
+                "За 45 секунд не удалось получить список файлов от пиров. Выберите другую раздачу.",
+                "Peers didn’t provide the file list within 45 seconds. Choose another release.",
+            ),
         };
         self.source_error(Level::Error, message);
     }

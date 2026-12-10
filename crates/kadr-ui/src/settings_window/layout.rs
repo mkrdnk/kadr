@@ -4,14 +4,14 @@ use gpui::{
 };
 
 use crate::RateLimit;
-use crate::{Palette, set_keyboard_focus, window_chrome};
+use crate::{Language, Palette, set_keyboard_focus, window_chrome};
 
 use super::{
-    Command, Confirmation, DownloadClearPreviewState, EditField, SETTINGS_WINDOW_TITLE, Setting,
-    SettingsAction, SettingsCacheLimit, SettingsChange, SettingsField, SettingsIntent,
-    SettingsPlayer, SettingsProvider, SettingsSection, SettingsStatus, SettingsWindow,
-    ThemePreference,
+    Command, Confirmation, DownloadClearPreviewState, EditField, Setting, SettingsAction,
+    SettingsCacheLimit, SettingsChange, SettingsField, SettingsIntent, SettingsPlayer,
+    SettingsProvider, SettingsSection, SettingsStatus, SettingsWindow, ThemePreference,
     fields::{disk_value, matching, settings},
+    settings_window_title,
 };
 
 impl Render for SettingsWindow {
@@ -51,7 +51,7 @@ impl Render for SettingsWindow {
         window_chrome::frame(
             window,
             palette,
-            SETTINGS_WINDOW_TITLE,
+            settings_window_title(self.language()),
             content,
             cx.listener(|_, _, _, cx| cx.emit(SettingsIntent::Close)),
         )
@@ -81,7 +81,7 @@ impl SettingsWindow {
                 let button = self
                     .button(
                         section.id(),
-                        section.title(),
+                        section.title(self.language()),
                         ButtonKind::Choice(selected),
                         true,
                         Command::Section(section),
@@ -132,14 +132,17 @@ impl SettingsWindow {
                     .rounded(px(6.))
                     .bg(rgb(palette.panel))
                     .child(div().text_color(rgb(palette.error)).child(error.clone()))
-                    .child(self.actions(
-                        &[(
-                            "recover-config",
-                            "Восстановить настройки…",
-                            SettingsAction::RecoverConfig,
-                        )],
-                        cx,
-                    )),
+                    .child(
+                        self.actions(
+                            &[(
+                                "recover-config",
+                                self.language()
+                                    .text("Восстановить настройки…", "Recover settings…"),
+                                SettingsAction::RecoverConfig,
+                            )],
+                            cx,
+                        ),
+                    ),
             );
             index += 1;
         }
@@ -147,7 +150,7 @@ impl SettingsWindow {
         self.visible_rows.clear();
         for section in SettingsSection::ALL {
             let rows = if searching {
-                matching(section, &self.query)
+                matching(self.language(), section, &self.query)
             } else if section == self.section {
                 settings(section).to_vec()
             } else {
@@ -163,7 +166,7 @@ impl SettingsWindow {
                     .pb(px(7.))
                     .text_size(px(19.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(section.title()),
+                    .child(section.title(self.language())),
             );
             index += 1;
             for row in rows {
@@ -173,14 +176,20 @@ impl SettingsWindow {
             }
         }
         if self.visible_rows.is_empty() {
-            content = content.child(body(palette, "Настройки не найдены."));
+            content = content.child(body(
+                palette,
+                self.language()
+                    .text("Настройки не найдены.", "No settings found."),
+            ));
         }
         content
     }
 
     fn row(&self, setting: Setting, narrow: bool, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
-        let title = div().font_weight(FontWeight::MEDIUM).child(setting.title());
+        let title = div()
+            .font_weight(FontWeight::MEDIUM)
+            .child(setting.title(self.language()));
         let mut row = column()
             .flex_shrink_0()
             .track_focus(&self.controls().rows[&setting])
@@ -192,8 +201,8 @@ impl SettingsWindow {
             .when(self.keyboard_focus, |row| {
                 row.focus(move |style| style.border_color(rgb(palette.focus)))
             });
-        if setting == Setting::Field(SettingsField::Theme) {
-            let controls = self.field(SettingsField::Theme, cx);
+        if let Setting::Field(field @ (SettingsField::Theme | SettingsField::Language)) = setting {
+            let controls = self.field(field, cx);
             return row
                 .child(
                     div()
@@ -205,47 +214,52 @@ impl SettingsWindow {
                         .child(controls),
                 )
                 .children(status(
+                    self.language(),
                     palette,
-                    self.field_status(SettingsField::Theme),
-                    "Сохранено",
+                    self.field_status(field),
+                    self.language().text("Сохранено", "Saved"),
                 ));
         }
         row = row.child(title);
         match setting {
             Setting::Field(field) => row = row.child(self.field(field, cx)),
             Setting::Providers => {
-                row = row.child(body(palette, "Trakt предоставляет карточки фильмов и сериалов, рейтинги и изображения. Popcorn ищет раздачи по идентификатору IMDb выбранного фильма или сериала."))
+                row = row.child(body(palette, self.language().text("Trakt предоставляет карточки фильмов и сериалов, рейтинги и изображения. Popcorn ищет раздачи по идентификатору IMDb выбранного фильма или сериала.", "Trakt provides movie and TV metadata, ratings, and images. Popcorn finds releases by the selected title’s IMDb ID.")))
                     .child(body(palette, "kadr uses Trakt but is not endorsed or certified by Trakt."))
                     .child(self.actions(&[
                         ("about-trakt", "Trakt", SettingsAction::OpenProvider(SettingsProvider::Trakt)),
-                        ("about-popcorn", "О данных Popcorn", SettingsAction::OpenProvider(SettingsProvider::Popcorn)),
+                        ("about-popcorn", self.language().text("О данных Popcorn", "About Popcorn data"), SettingsAction::OpenProvider(SettingsProvider::Popcorn)),
                     ], cx));
             }
             Setting::Disk => {
                 let stats = &self.model.cache_stats;
                 let limit = match (stats.limit_bytes, stats.used_bytes) {
-                    (None, Some(_)) => "Авто".into(),
-                    (limit, _) => disk_value(limit),
+                    (None, Some(_)) => self.language().text("Авто", "Auto").into(),
+                    (limit, _) => disk_value(self.language(), limit),
                 };
                 row = row.child(
                     button_bar()
                         .gap(px(16.))
                         .child(disk_stat(
                             palette,
-                            "Занято кэшем",
-                            disk_value(stats.used_bytes),
+                            self.language().text("Занято кэшем", "Cache used"),
+                            disk_value(self.language(), stats.used_bytes),
                         ))
-                        .child(disk_stat(palette, "Лимит кэша", limit))
                         .child(disk_stat(
                             palette,
-                            "Свободно на диске",
-                            disk_value(stats.free_bytes),
+                            self.language().text("Лимит кэша", "Cache limit"),
+                            limit,
+                        ))
+                        .child(disk_stat(
+                            palette,
+                            self.language().text("Свободно на диске", "Free disk space"),
+                            disk_value(self.language(), stats.free_bytes),
                         )),
                 );
             }
             Setting::ClearCache => {
-                row = row.child(body(palette, "Освобождает место, занятое временными файлами. Активный кэш и сохранённые видео остаются."))
-                    .child(self.actions(&[("clear-cache", "Очистить кэш…", SettingsAction::ClearCache)], cx));
+                row = row.child(body(palette, self.language().text("Освобождает место, занятое временными файлами. Активный кэш и сохранённые видео остаются.", "Free up space by deleting unused temporary files. This keeps active cache files and saved videos.")))
+                    .child(self.actions(&[("clear-cache", self.language().text("Очистить кэш…", "Clear cache…"), SettingsAction::ClearCache)], cx));
             }
             Setting::DownloadsFolder => {
                 row = row
@@ -254,13 +268,16 @@ impl SettingsWindow {
                         self.model
                             .downloads_folder
                             .as_deref()
-                            .unwrap_or("Путь к папке скачанного недоступен.")
+                            .unwrap_or(self.language().text(
+                                "Путь к папке скачанного недоступен.",
+                                "The download folder path is unavailable.",
+                            ))
                             .to_owned(),
                     ))
                     .child(self.actions(
                         &[(
                             "choose-downloads-folder",
-                            "Выбрать папку…",
+                            self.language().text("Выбрать папку…", "Choose folder…"),
                             SettingsAction::ChooseDownloadsFolder,
                         )],
                         cx,
@@ -268,37 +285,56 @@ impl SettingsWindow {
             }
             Setting::ClearDownloads => {
                 let message = match self.download_clear_preview {
-                    DownloadClearPreviewState::Pending(_) => Some("Проверка скачанных видео…"),
-                    _ if !self.model.downloads_clear_available => {
-                        Some("Очистка скачанного сейчас недоступна.")
-                    }
-                    DownloadClearPreviewState::Empty => Some("Нет скачанных видео для удаления."),
+                    DownloadClearPreviewState::Pending(_) => Some(
+                        self.language()
+                            .text("Проверка скачанных видео…", "Checking downloaded videos…"),
+                    ),
+                    _ if !self.model.downloads_clear_available => Some(self.language().text(
+                        "Очистка скачанного сейчас недоступна.",
+                        "Download cleanup is unavailable right now.",
+                    )),
+                    DownloadClearPreviewState::Empty => Some(self.language().text(
+                        "Нет скачанных видео для удаления.",
+                        "There are no downloaded videos to delete.",
+                    )),
                     DownloadClearPreviewState::Idle => None,
                 };
                 row = row
-                    .child(self.actions(
-                        &[(
-                            "clear-downloads",
-                            "Очистить скачанное…",
-                            SettingsAction::ClearDownloads,
-                        )],
-                        cx,
-                    ))
+                    .child(
+                        self.actions(
+                            &[(
+                                "clear-downloads",
+                                self.language()
+                                    .text("Очистить скачанное…", "Delete downloads…"),
+                                SettingsAction::ClearDownloads,
+                            )],
+                            cx,
+                        ),
+                    )
                     .when_some(message, |row, message| row.child(body(palette, message)));
             }
             Setting::ClearHistory => {
                 row = row
                     .child(body(
                         palette,
-                        "Удаляет записи о просмотрах и сохранённые позиции воспроизведения.",
+                        self.language().text(
+                            "Удаляет записи о просмотрах и сохранённые позиции воспроизведения.",
+                            "Deletes watch history and saved playback positions.",
+                        ),
                     ))
                     .when(self.model.playback_active, |row| {
-                        row.child(body(palette, "Доступно после остановки воспроизведения."))
+                        row.child(body(
+                            palette,
+                            self.language().text(
+                                "Доступно после остановки воспроизведения.",
+                                "Available after playback stops.",
+                            ),
+                        ))
                     })
                     .child(self.actions(
                         &[(
                             "clear-history",
-                            "Очистить историю…",
+                            self.language().text("Очистить историю…", "Clear history…"),
                             SettingsAction::ClearHistory,
                         )],
                         cx,
@@ -308,12 +344,21 @@ impl SettingsWindow {
                 row = row
                     .child(body(
                         palette,
-                        format!("Версия {} · GPL-3.0-only", self.model.version),
+                        crate::localized_format!(
+                            self.language(),
+                            "Версия {} · GPL-3.0-only",
+                            "Version {} · GPL-3.0-only",
+                            self.model.version
+                        ),
                     ))
                     .child(self.actions(
                         &[
                             ("open-github", "GitHub", SettingsAction::OpenGitHub),
-                            ("open-license", "Лицензия Kadr", SettingsAction::OpenLicense),
+                            (
+                                "open-license",
+                                self.language().text("Лицензия Kadr", "Kadr license"),
+                                SettingsAction::OpenLicense,
+                            ),
                         ],
                         cx,
                     ));
@@ -322,7 +367,7 @@ impl SettingsWindow {
                 row = row.child(self.actions(
                     &[(
                         "third-party-notices",
-                        "Открыть уведомления",
+                        self.language().text("Открыть уведомления", "Open notices"),
                         SettingsAction::OpenThirdPartyNotices,
                     )],
                     cx,
@@ -335,34 +380,45 @@ impl SettingsWindow {
                         self.model
                             .config_path
                             .as_deref()
-                            .unwrap_or("Путь к файлу недоступен.")
+                            .unwrap_or(
+                                self.language().text(
+                                    "Путь к файлу недоступен.",
+                                    "The file path is unavailable.",
+                                ),
+                            )
                             .to_owned(),
                     ))
-                    .child(self.actions(
-                        &[
-                            (
-                                "open-config",
-                                "Открыть settings.toml",
-                                SettingsAction::OpenConfig,
-                            ),
-                            (
-                                "copy-config-path",
-                                "Скопировать путь",
-                                SettingsAction::CopyConfigPath,
-                            ),
-                        ],
-                        cx,
-                    ));
+                    .child(
+                        self.actions(
+                            &[
+                                (
+                                    "open-config",
+                                    self.language()
+                                        .text("Открыть settings.toml", "Open settings.toml"),
+                                    SettingsAction::OpenConfig,
+                                ),
+                                (
+                                    "copy-config-path",
+                                    self.language().text("Скопировать путь", "Copy path"),
+                                    SettingsAction::CopyConfigPath,
+                                ),
+                            ],
+                            cx,
+                        ),
+                    );
             }
             Setting::Reset(section) => {
-                row = row.child(self.actions(
-                    &[(
-                        section.id(),
-                        "Восстановить значения…",
-                        SettingsAction::Reset(section),
-                    )],
-                    cx,
-                ));
+                row = row.child(
+                    self.actions(
+                        &[(
+                            section.id(),
+                            self.language()
+                                .text("Восстановить значения…", "Restore defaults…"),
+                            SettingsAction::Reset(section),
+                        )],
+                        cx,
+                    ),
+                );
             }
         }
         row
@@ -374,36 +430,37 @@ impl SettingsWindow {
         let enabled = self.field_available(field);
         let controls = match field {
             SettingsField::Theme => return self.theme(cx),
+            SettingsField::Language => return self.language_choices(cx),
             SettingsField::Player => self.player(cx),
             SettingsField::Quality => self.quality(cx),
             SettingsField::Audio => column()
                 .gap_2()
-                .child(body(palette, "Укажите код языка дорожки, например ru или en. Пустое поле оставляет выбор плееру."))
+                .child(body(palette, self.language().text("Укажите код языка дорожки, например ru или en. Пустое поле оставляет выбор плееру.", "Enter a track language code, such as ru or en. Leave it blank to let the player choose.")))
                 .child(self.editor(EditField::Audio, "apply-audio", cx)),
             SettingsField::Subtitles => column()
                 .gap_2()
-                .child(body(palette, "Начальный режим субтитров в mpv и VLC."))
+                .child(body(palette, self.language().text("Начальный режим субтитров в mpv и VLC.", "Default subtitle behavior in mpv and VLC.")))
                 .child(self.choices([
-                    ("subtitles-auto", "Как в плеере", !values.subtitles_off, SettingsChange::SubtitlesOff(false)),
-                    ("subtitles-off", "Выключены", values.subtitles_off, SettingsChange::SubtitlesOff(true)),
+                    ("subtitles-auto", self.language().text("Как в плеере", "Player default"), !values.subtitles_off, SettingsChange::SubtitlesOff(false)),
+                    ("subtitles-off", self.language().text("Выключены", "Off"), values.subtitles_off, SettingsChange::SubtitlesOff(true)),
                 ], cx)),
             SettingsField::PrefetchNextEpisode => column()
                 .gap_2()
-                .child(body(palette, "Готовит начальный буфер следующей серии во время просмотра с учётом места на диске и сетевых лимитов."))
+                .child(body(palette, self.language().text("Готовит начальный буфер следующей серии во время просмотра с учётом места на диске и сетевых лимитов.", "Buffers the next episode during playback, subject to available disk space and network limits.")))
                 .child(self.toggle("prefetch", values.prefetch_next_episode, enabled, SettingsChange::PrefetchNextEpisode(!values.prefetch_next_episode), cx)),
             SettingsField::CatalogEnabled => column()
                 .gap_2()
-                .child(body(palette, "Загружает каталог и изображения Trakt и ищет раздачи Popcorn. Ручные источники и локальная библиотека доступны отдельно."))
+                .child(body(palette, self.language().text("Загружает каталог и изображения Trakt и ищет раздачи Popcorn. Ручные источники и локальная библиотека доступны отдельно.", "Loads the Trakt catalog and artwork and searches Popcorn for releases. You can also use manual sources and your local library.")))
                 .child(self.toggle("external-catalog", values.catalog_enabled, enabled, SettingsChange::CatalogEnabled(!values.catalog_enabled), cx))
                 .when(!self.model.catalog_available, |row| {
-                    row.child(div().text_color(rgb(palette.warning)).child("Каталог Trakt недоступен в этой сборке. Поиск раздач Popcorn доступен для сохранённых карточек с IMDb."))
+                    row.child(div().text_color(rgb(palette.warning)).child(self.language().text("Каталог Trakt недоступен в этой сборке. Поиск раздач Popcorn доступен для сохранённых карточек с IMDb.", "Trakt is unavailable in this build. Popcorn can find releases for saved titles with an IMDb ID.")))
                 }),
             SettingsField::TorrentsEnabled => column()
                 .gap_2()
-                .child(body(palette, "Нужен для просмотра раздач. BitTorrent может передавать загруженные части файла другим участникам."))
+                .child(body(palette, self.language().text("Нужен для просмотра раздач. BitTorrent может передавать загруженные части файла другим участникам.", "Required to play releases. BitTorrent may share downloaded parts of a file with other peers.")))
                 .child(button_bar().child(self.button(
 "torrent-consent",
-                    if values.torrents_enabled { "Отключить BitTorrent" } else { "Разрешить BitTorrent…" },
+                    if values.torrents_enabled { self.language().text("Отключить BitTorrent", "Disable BitTorrent") } else { self.language().text("Разрешить BitTorrent…", "Enable BitTorrent…") },
                     ButtonKind::Action,
                     enabled,
                     Command::Change(SettingsChange::TorrentsEnabled(!values.torrents_enabled)),
@@ -413,39 +470,75 @@ impl SettingsWindow {
             SettingsField::Upload => self.rate(EditField::Upload, values.upload, cx),
             SettingsField::MaxPeers => column()
                 .gap_2()
-                .child(body(palette, "Максимум одновременных соединений BitTorrent."))
+                .child(body(palette, self.language().text("Максимум одновременных соединений BitTorrent.", "Maximum simultaneous BitTorrent connections.")))
                 .child(self.editor(EditField::MaxPeers, "apply-peers", cx)),
             SettingsField::Proxy => column()
                 .gap_2()
-                .child(body(palette, "Используется для Trakt, постеров и Popcorn. Поддерживаются http://, https://, socks5:// и socks5h:// без логина и пароля. Пустое поле включает прямое соединение."))
-                .child(body(palette, "BitTorrent, HTTP-видео и внешние плееры используют свои соединения. Если прокси недоступен, запросы каталога завершаются ошибкой."))
+                .child(body(palette, self.language().text("Используется для Trakt, постеров и Popcorn. Поддерживаются http://, https://, socks5:// и socks5h:// без логина и пароля. Пустое поле включает прямое соединение.", "Applies to Trakt, artwork, and Popcorn. Supports http://, https://, socks5://, and socks5h:// without credentials. Leave blank for a direct connection.")))
+                .child(body(palette, self.language().text("BitTorrent, HTTP-видео и внешние плееры используют свои соединения. Если прокси недоступен, запросы каталога завершаются ошибкой.", "BitTorrent, HTTP video, and external players use their own connections. Catalog requests fail if the proxy is unavailable.")))
                 .child(self.editor(EditField::Proxy, "apply-proxy", cx)),
             SettingsField::CacheLimit => self.cache_limit(cx),
             SettingsField::CacheFolder => column()
                 .gap_2()
-                .child(body(palette, self.model.cache_folder.as_deref().unwrap_or("Папка кэша недоступна.").to_owned()))
+                .child(body(palette, self.model.cache_folder.as_deref().unwrap_or(self.language().text("Папка кэша недоступна.", "The cache folder is unavailable.")).to_owned()))
                 .when_some(self.model.effective_cache_folder.as_deref(), |row, folder| {
-                    row.child(body(palette, format!("Действующая папка · {folder}")))
+                    row.child(body(palette, crate::localized_format!(self.language(), "Действующая папка · {folder}", "Active folder · {folder}")))
                 })
                 .child(self.actions(&[
-                    ("choose-cache-folder", "Выбрать папку…", SettingsAction::ChooseCacheFolder),
+                    ("choose-cache-folder", self.language().text("Выбрать папку…", "Choose folder…"), SettingsAction::ChooseCacheFolder),
                     ("open-cache-folder", if self.model.effective_cache_folder.is_some() {
-                        "Открыть действующую папку"
+                        self.language().text("Открыть действующую папку", "Open active folder")
                     } else {
-                        "Открыть папку"
+                        self.language().text("Открыть папку", "Open folder")
                     }, SettingsAction::OpenCacheFolder),
                 ], cx)),
         };
-        controls.children(status(palette, self.field_status(field), "Сохранено"))
+        controls.children(status(
+            self.language(),
+            palette,
+            self.field_status(field),
+            self.language().text("Сохранено", "Saved"),
+        ))
+    }
+
+    fn language_choices(&self, cx: &mut Context<Self>) -> Div {
+        let current = self.language();
+        self.choices(
+            [
+                ("interface-language-ru", "Русский", Language::Russian),
+                ("interface-language-en", "English", Language::English),
+            ]
+            .map(|(id, label, language)| {
+                (
+                    id,
+                    label,
+                    language == current,
+                    SettingsChange::Language(language),
+                )
+            }),
+            cx,
+        )
     }
 
     fn theme(&self, cx: &mut Context<Self>) -> Div {
         let current = self.model.values.theme;
         self.choices(
             [
-                ("theme-system", "Системная", ThemePreference::System),
-                ("theme-light", "Светлая", ThemePreference::Light),
-                ("theme-dark", "Тёмная", ThemePreference::Dark),
+                (
+                    "theme-system",
+                    self.language().text("Системная", "System"),
+                    ThemePreference::System,
+                ),
+                (
+                    "theme-light",
+                    self.language().text("Светлая", "Light"),
+                    ThemePreference::Light,
+                ),
+                (
+                    "theme-dark",
+                    self.language().text("Тёмная", "Dark"),
+                    ThemePreference::Dark,
+                ),
             ]
             .map(|(id, label, theme)| (id, label, theme == current, SettingsChange::Theme(theme))),
             cx,
@@ -461,16 +554,16 @@ impl SettingsWindow {
         let player = self.model.values.player;
         column()
             .gap_2()
-            .child(body(palette, "Авто запускает mpv, а при его отсутствии — VLC."))
+            .child(body(palette, self.language().text("Авто запускает mpv, а при его отсутствии — VLC.", "Auto opens mpv, or VLC if mpv is unavailable.")))
             .child(self.choices([
-                ("player-auto", "Авто", player == SettingsPlayer::Auto, SettingsChange::Player(SettingsPlayer::Auto)),
+                ("player-auto", self.language().text("Авто", "Auto"), player == SettingsPlayer::Auto, SettingsChange::Player(SettingsPlayer::Auto)),
                 ("player-mpv", "mpv", player == SettingsPlayer::Mpv, SettingsChange::Player(SettingsPlayer::Mpv)),
                 ("player-vlc", "VLC", player == SettingsPlayer::Vlc, SettingsChange::Player(SettingsPlayer::Vlc)),
-                ("player-browser", "Браузер", player == SettingsPlayer::Browser, SettingsChange::Player(SettingsPlayer::Browser)),
+                ("player-browser", self.language().text("Браузер", "Browser"), player == SettingsPlayer::Browser, SettingsChange::Player(SettingsPlayer::Browser)),
             ], cx))
             .when(player == SettingsPlayer::Browser, |row| {
-                row.child(div().text_color(rgb(palette.warning)).child("Ограничения браузера"))
-                    .child(body(palette, "Возможность просмотра зависит от контейнера и кодеков. Браузер не сообщает Kadr позицию просмотра; настройки дорожек и субтитров Kadr не применяются. Для просмотра рекомендуются mpv или VLC."))
+                row.child(div().text_color(rgb(palette.warning)).child(self.language().text("Ограничения браузера", "Browser limitations")))
+                    .child(body(palette, self.language().text("Возможность просмотра зависит от контейнера и кодеков. Браузер не сообщает Kadr позицию просмотра; настройки дорожек и субтитров Kadr не применяются. Для просмотра рекомендуются mpv или VLC.", "Playback depends on the container and codecs. The browser doesn’t report playback progress or apply Kadr’s audio and subtitle settings. Use mpv or VLC for these features.")))
             })
     }
 
@@ -478,7 +571,7 @@ impl SettingsWindow {
         let palette = self.palette;
         let current = self.model.values.quality.as_deref();
         let choices = [
-            ("quality-auto", "Авто", None),
+            ("quality-auto", self.language().text("Авто", "Auto"), None),
             ("quality-480", "480p", Some("480p")),
             ("quality-720", "720p", Some("720p")),
             ("quality-1080", "1080p", Some("1080p")),
@@ -491,7 +584,10 @@ impl SettingsWindow {
             .gap_2()
             .child(body(
                 palette,
-                "Предпочтительное разрешение при выборе раздачи.",
+                self.language().text(
+                    "Предпочтительное разрешение при выборе раздачи.",
+                    "Preferred resolution when choosing a release.",
+                ),
             ))
             .child(self.choices(
                 choices.map(|(id, label, value)| {
@@ -505,7 +601,14 @@ impl SettingsWindow {
                 cx,
             ))
             .when_some(custom, |row, quality| {
-                row.child(body(palette, format!("Текущее разрешение: {quality}")))
+                row.child(body(
+                    palette,
+                    crate::localized_format!(
+                        self.language(),
+                        "Текущее разрешение: {quality}",
+                        "Current resolution: {quality}"
+                    ),
+                ))
             })
     }
 
@@ -554,13 +657,13 @@ impl SettingsWindow {
             [
                 (
                     paused,
-                    "Пауза",
+                    self.language().text("Пауза", "Pause"),
                     !custom && rate == RateLimit::Paused,
                     change(RateLimit::Paused),
                 ),
                 (
                     unlimited,
-                    "Без лимита",
+                    self.language().text("Без лимита", "Unlimited"),
                     !custom && rate == RateLimit::Unlimited,
                     change(RateLimit::Unlimited),
                 ),
@@ -571,7 +674,7 @@ impl SettingsWindow {
             .gap_2()
             .child(switches.child(self.button(
                 limited,
-                "Вручную",
+                self.language().text("Вручную", "Custom"),
                 ButtonKind::Choice(custom),
                 self.field_available(edit.field()),
                 Command::Custom(edit),
@@ -589,13 +692,16 @@ impl SettingsWindow {
             .gap_2()
             .child(body(
                 palette,
-                "Авто подбирает размер кэша с учётом свободного места на диске.",
+                self.language().text(
+                    "Авто подбирает размер кэша с учётом свободного места на диске.",
+                    "Auto sizes the cache based on free disk space.",
+                ),
             ))
             .child(
                 self.choices(
                     [(
                         "cache-auto",
-                        "Авто",
+                        self.language().text("Авто", "Auto"),
                         !custom,
                         SettingsChange::CacheLimit(SettingsCacheLimit::Auto),
                     )],
@@ -603,7 +709,7 @@ impl SettingsWindow {
                 )
                 .child(self.button(
                     "cache-fixed",
-                    "Фиксированный",
+                    self.language().text("Фиксированный", "Fixed"),
                     ButtonKind::Choice(custom),
                     self.field_available(edit.field()),
                     Command::Custom(edit),
@@ -618,8 +724,8 @@ impl SettingsWindow {
     fn editor(&self, edit: EditField, id: &'static str, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let unit = match edit {
-            EditField::Download | EditField::Upload => Some("МиБ/с"),
-            EditField::CacheLimit => Some("ГиБ"),
+            EditField::Download | EditField::Upload => Some(self.language().text("МиБ/с", "MiB/s")),
+            EditField::CacheLimit => Some(self.language().text("ГиБ", "GiB")),
             _ => None,
         };
         if self.model.config_error.is_some() {
@@ -642,7 +748,7 @@ impl SettingsWindow {
             )
             .child(self.button(
                 id,
-                "Сохранить",
+                self.language().text("Сохранить", "Save"),
                 ButtonKind::Action,
                 self.field_available(edit.field()),
                 Command::Save(edit),
@@ -673,12 +779,23 @@ impl SettingsWindow {
             )
             .children(actions.iter().filter_map(|&(_, _, action)| {
                 let label = match action {
-                    SettingsAction::CopyConfigPath => "Путь скопирован",
-                    SettingsAction::ChooseDownloadsFolder => "Папка сохранена",
-                    SettingsAction::ClearDownloads => "Скачанные видео удалены",
-                    _ => "Готово",
+                    SettingsAction::CopyConfigPath => {
+                        self.language().text("Путь скопирован", "Path copied")
+                    }
+                    SettingsAction::ChooseDownloadsFolder => {
+                        self.language().text("Папка сохранена", "Folder saved")
+                    }
+                    SettingsAction::ClearDownloads => self
+                        .language()
+                        .text("Скачанные видео удалены", "Downloaded videos deleted"),
+                    _ => self.language().text("Готово", "Ready"),
                 };
-                status(palette, self.action_status.get(&action), label)
+                status(
+                    self.language(),
+                    palette,
+                    self.action_status.get(&action),
+                    label,
+                )
             }))
     }
 
@@ -686,60 +803,60 @@ impl SettingsWindow {
         let palette = self.palette;
         let (title, description, accept) = match confirmation {
             Confirmation::CacheFolder { .. } => (
-                "Сменить папку кэша?",
-                "При очистке приложение удалит только неактивные временные данные из прежнего кэша. Сохранённые видео останутся.",
-                "Оставить данные",
+                self.language().text("Сменить папку кэша?", "Change cache folder?"),
+                self.language().text("При очистке приложение удалит только неактивные временные данные из прежнего кэша. Сохранённые видео останутся.", "Cleanup deletes only unused temporary files in the old cache. Saved videos are kept."),
+                self.language().text("Оставить данные", "Keep files"),
             ),
             Confirmation::Torrents(true) => (
-                "Разрешить обмен BitTorrent?",
-                "Во время работы BitTorrent приложение может отдавать загруженные части файла другим участникам. Лимиты загрузки и отдачи можно изменить в разделе «Сеть».",
-                "Разрешить",
+                self.language().text("Разрешить обмен BitTorrent?", "Allow BitTorrent sharing?"),
+                self.language().text("Во время работы BitTorrent приложение может отдавать загруженные части файла другим участникам. Лимиты загрузки и отдачи можно изменить в разделе «Сеть».", "BitTorrent may upload downloaded parts of a file to other peers. You can change download and upload limits under Network."),
+                self.language().text("Разрешить", "Allow"),
             ),
             Confirmation::Torrents(false) => (
-                "Отключить обмен BitTorrent?",
-                "Текущий просмотр остановится, если он использует BitTorrent.",
-                "Отключить",
+                self.language().text("Отключить обмен BitTorrent?", "Disable BitTorrent sharing?"),
+                self.language().text("Текущий просмотр остановится, если он использует BitTorrent.", "Any current BitTorrent playback will stop."),
+                self.language().text("Отключить", "Disable"),
             ),
             Confirmation::ClearDownloads { .. } => (
-                "Очистить скачанное?",
-                "Приложение удалит скачанные копии с диска.",
-                "Удалить скачанное",
+                self.language().text("Очистить скачанное?", "Delete downloads?"),
+                self.language().text("Приложение удалит скачанные копии с диска.", "Kadr will delete the downloaded copies from disk."),
+                self.language().text("Удалить скачанное", "Delete downloads"),
             ),
             Confirmation::Action(SettingsAction::ClearCache) => (
-                "Очистить кэш?",
-                "Приложение удалит временные файлы, которые сейчас не используются. Сохранённые видео останутся.",
-                "Очистить кэш",
+                self.language().text("Очистить кэш?", "Clear cache?"),
+                self.language().text("Приложение удалит временные файлы, которые сейчас не используются. Сохранённые видео останутся.", "Kadr will delete unused temporary files and keep saved videos."),
+                self.language().text("Очистить кэш", "Clear cache"),
             ),
             Confirmation::Action(SettingsAction::ClearHistory) => (
-                "Очистить историю просмотров?",
-                "Приложение удалит записи о просмотрах и сохранённые позиции воспроизведения.",
-                "Очистить историю",
+                self.language().text("Очистить историю просмотров?", "Clear watch history?"),
+                self.language().text("Приложение удалит записи о просмотрах и сохранённые позиции воспроизведения.", "Kadr will delete watch history and saved playback positions."),
+                self.language().text("Очистить историю", "Clear history"),
             ),
             Confirmation::Action(SettingsAction::Reset(SettingsSection::Network))
                 if self.model.playback_active && self.model.values.torrents_enabled =>
             {
                 (
-                    "Сбросить настройки сети?",
-                    "Будут восстановлены значения по умолчанию. BitTorrent отключится. Если он используется для текущего просмотра, просмотр остановится.",
-                    "Сбросить",
+                    self.language().text("Сбросить настройки сети?", "Reset network settings?"),
+                    self.language().text("Будут восстановлены значения по умолчанию. BitTorrent отключится. Если он используется для текущего просмотра, просмотр остановится.", "Restoring defaults disables BitTorrent and stops any current BitTorrent playback."),
+                    self.language().text("Сбросить", "Reset"),
                 )
             }
             Confirmation::Action(SettingsAction::Reset(_)) => (
-                "Сбросить настройки раздела?",
-                "Приложение вернёт настройкам раздела значения по умолчанию.",
-                "Сбросить",
+                self.language().text("Сбросить настройки раздела?", "Reset section settings?"),
+                self.language().text("Приложение вернёт настройкам раздела значения по умолчанию.", "Kadr will restore the default settings for this section."),
+                self.language().text("Сбросить", "Reset"),
             ),
             Confirmation::Action(SettingsAction::RecoverConfig) => (
-                "Восстановить файл настроек?",
-                "Приложение запишет настройки по умолчанию в settings.toml. Проверьте содержимое файла, если вы редактировали его вручную.",
-                "Восстановить",
+                self.language().text("Восстановить файл настроек?", "Recover the settings file?"),
+                self.language().text("Приложение запишет настройки по умолчанию в settings.toml. Проверьте содержимое файла, если вы редактировали его вручную.", "Kadr will write the default settings to settings.toml. Check the file first if you edited it manually."),
+                self.language().text("Восстановить", "Recover"),
             ),
             Confirmation::Action(_) => unreachable!("confirmation action"),
         };
         let cancel = self
             .button(
                 "confirm-cancel",
-                "Отмена",
+                self.language().text("Отмена", "Cancel"),
                 ButtonKind::Action,
                 true,
                 Command::Cancel,
@@ -764,13 +881,28 @@ impl SettingsWindow {
         } = confirmation
         {
             let paths = [
-                body(palette, format!("Текущая папка\n{effective}")),
-                body(palette, format!("Новая папка\n{selected}")),
+                body(
+                    palette,
+                    crate::localized_format!(
+                        self.language(),
+                        "Текущая папка\n{effective}",
+                        "Current folder\n{effective}"
+                    ),
+                ),
+                body(
+                    palette,
+                    crate::localized_format!(
+                        self.language(),
+                        "Новая папка\n{selected}",
+                        "New folder\n{selected}"
+                    ),
+                ),
             ];
             let clear = self
                 .button(
                     "confirm-clear-old-cache",
-                    "Очистить прежний кэш",
+                    self.language()
+                        .text("Очистить прежний кэш", "Clear old cache"),
                     ButtonKind::Action,
                     true,
                     Command::ClearOldCache,
@@ -819,7 +951,10 @@ impl SettingsWindow {
                     .when(deferred, |dialog| {
                         dialog.child(body(
                             palette,
-                            "Папка сменится после завершения текущего сеанса.",
+                            self.language().text(
+                                "Папка сменится после завершения текущего сеанса.",
+                                "The folder will change when the current session ends.",
+                            ),
                         ))
                     })
                     .child(body(palette, description))
@@ -832,22 +967,32 @@ impl SettingsWindow {
                             dialog.child(
                                 button_bar()
                                     .gap(px(16.))
-                                    .child(disk_stat(palette, "Фильмы", preview.films.to_string()))
                                     .child(disk_stat(
                                         palette,
-                                        "Серии",
+                                        self.language().text("Фильмы", "Movies"),
+                                        preview.films.to_string(),
+                                    ))
+                                    .child(disk_stat(
+                                        palette,
+                                        self.language().text("Серии", "Episodes"),
                                         preview.episodes.to_string(),
                                     ))
                                     .child(disk_stat(
                                         palette,
-                                        "Размер, байт",
+                                        self.language().text("Размер, байт", "Size in bytes"),
                                         preview.bytes.to_string(),
                                     )),
                             )
                         },
                     )
                     .when(!can_confirm, |dialog| {
-                        dialog.child(body(palette, "Очистка скачанного сейчас недоступна."))
+                        dialog.child(body(
+                            palette,
+                            self.language().text(
+                                "Очистка скачанного сейчас недоступна.",
+                                "Download cleanup is unavailable right now.",
+                            ),
+                        ))
                     })
                     .child(buttons),
             )
@@ -868,9 +1013,9 @@ impl SettingsWindow {
         button_bar().child(self.button(
             id,
             if on {
-                "Включено"
+                self.language().text("Включено", "On")
             } else {
-                "Выключено"
+                self.language().text("Выключено", "Off")
             },
             kind,
             enabled,
@@ -966,13 +1111,26 @@ fn button_bar() -> Div {
     div().flex().flex_wrap().items_center().gap(px(6.))
 }
 
-fn status(palette: Palette, status: Option<&SettingsStatus>, applied: &'static str) -> Option<Div> {
+fn status(
+    language: Language,
+    palette: Palette,
+    status: Option<&SettingsStatus>,
+    applied: &'static str,
+) -> Option<Div> {
     let (label, color): (SharedString, _) = match status {
         None | Some(SettingsStatus::Idle) => return None,
-        Some(SettingsStatus::Applying) => ("Применяется…".into(), palette.muted),
+        Some(SettingsStatus::Applying) => (
+            language.text("Применяется…", "Applying…").into(),
+            palette.muted,
+        ),
         Some(SettingsStatus::Applied) => (applied.into(), palette.accent),
         Some(SettingsStatus::NextSession) => (
-            "Сохранено. Вступит в силу со следующего сеанса.".into(),
+            language
+                .text(
+                    "Сохранено. Вступит в силу со следующего сеанса.",
+                    "Saved. Takes effect next session.",
+                )
+                .into(),
             palette.warning,
         ),
         Some(SettingsStatus::Error(message)) => (message.clone().into(), palette.error),

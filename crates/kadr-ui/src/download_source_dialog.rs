@@ -255,7 +255,13 @@ impl KadrView {
         match result {
             Ok(_) => {
                 self.download_dialog = None;
-                self.set_status(UiStatus::info("Добавлено в загрузки"), cx);
+                self.set_status(
+                    UiStatus::info(crate::UiText::localized(
+                        "Добавлено в загрузки",
+                        "Added to downloads",
+                    )),
+                    cx,
+                );
             }
             Err(message) => {
                 active.stage = Stage::EnqueueError(message);
@@ -455,11 +461,12 @@ impl KadrView {
             self.download_request_content(dialog, request, cx)
         } else if let Some(season) = &dialog.season {
             (
-                "Эпизоды для загрузки",
+                self.language()
+                    .text("Эпизоды для загрузки", "Episodes to download"),
                 self.download_episode_choices(season, cx),
                 self.source_footer().justify_end().child(self.button(
                     "download-find",
-                    "Найти раздачи",
+                    self.language().text("Найти раздачи", "Find releases"),
                     Command::DownloadDialog(DownloadDialogCommand::FindEpisodes),
                     true,
                     season.can_search(),
@@ -490,7 +497,7 @@ impl KadrView {
             season_episodes(&media.episodes, Some(choice.season))
         });
         download_dialog_body("download-episode-choices")
-            .child(div().text_size(px(15.)).child(season_label(choice.season)))
+            .child(div().text_size(px(15.)).child(season_label(self.language(), choice.season)))
             .child(
                 div()
                     .flex()
@@ -498,7 +505,7 @@ impl KadrView {
                     .gap_2()
                     .child(self.choice(
                         "download-whole-season",
-                        "Весь сезон",
+                        self.language().text("Весь сезон", "Entire season"),
                         Command::DownloadDialog(WholeSeason(true)),
                         choice.whole,
                         true,
@@ -506,7 +513,7 @@ impl KadrView {
                     ))
                     .child(self.choice(
                         "download-individual-episodes",
-                        "Отдельные эпизоды",
+                        self.language().text("Отдельные эпизоды", "Individual episodes"),
                         Command::DownloadDialog(WholeSeason(false)),
                         !choice.whole,
                         true,
@@ -516,14 +523,14 @@ impl KadrView {
             .when(choice.whole, |content| {
                 content.child(body(
                     self.palette,
-                    "Проверим, какие эпизоды сезона уже вышли и доступны для загрузки.",
+                    self.language().text("Проверим, какие эпизоды сезона уже вышли и доступны для загрузки.", "We’ll check which episodes of the season have aired and are available to download."),
                 ))
             })
             .when(!choice.whole, |content| {
                 content.children(episodes.into_iter().map(|episode| {
                     self.download_checkbox(
                         ("download-episode", usize::from(episode.number)),
-                        episode_title(episode),
+                        episode_title(self.language(), episode),
                         Command::DownloadDialog(ToggleEpisode(episode.number)),
                         choice.checked.contains(&episode.number),
                         cx,
@@ -550,7 +557,7 @@ impl KadrView {
         {
             footer = footer.child(self.button(
                 "download-back-to-episodes",
-                "К эпизодам",
+                self.language().text("К эпизодам", "Back to episodes"),
                 event(BackToEpisodes),
                 false,
                 true,
@@ -559,46 +566,65 @@ impl KadrView {
         }
         match &request.stage {
             Stage::Searching => (
-                "Раздачи для загрузки",
-                self.download_message("Ищем раздачи…", false),
+                self.language()
+                    .text("Раздачи для загрузки", "Releases for download"),
+                self.download_message(
+                    self.language().text("Ищем раздачи…", "Finding releases…"),
+                    false,
+                ),
                 footer,
             ),
             Stage::SearchError(message) | Stage::EnqueueError(message) => (
-                "Загрузка",
+                self.language().text("Загрузка", "Download"),
                 self.download_message(message, true),
-                footer.child(self.button(
-                    "download-retry",
-                    "Найти раздачи снова",
-                    event(Retry),
-                    true,
-                    true,
-                    cx,
-                )),
+                footer.child(
+                    self.button(
+                        "download-retry",
+                        self.language()
+                            .text("Найти раздачи снова", "Find releases again"),
+                        event(Retry),
+                        true,
+                        true,
+                        cx,
+                    ),
+                ),
             ),
             Stage::Choosing => (
-                "Раздачи для загрузки",
+                self.language()
+                    .text("Раздачи для загрузки", "Releases for download"),
                 self.download_release_choices(request, cx),
-                footer.child(self.button(
-                    "download-check",
-                    "Проверить выбранное",
-                    event(Check),
-                    true,
-                    !request.choices.is_empty(),
-                    cx,
-                )),
+                footer.child(
+                    self.button(
+                        "download-check",
+                        self.language()
+                            .text("Проверить выбранное", "Check selection"),
+                        event(Check),
+                        true,
+                        !request.choices.is_empty(),
+                        cx,
+                    ),
+                ),
             ),
             Stage::Checking => (
-                "Проверка загрузки",
-                self.download_message("Проверяем файлы в выбранных раздачах…", false),
+                self.language()
+                    .text("Проверка загрузки", "Checking download"),
+                self.download_message(
+                    self.language().text(
+                        "Проверяем файлы в выбранных раздачах…",
+                        "Checking files in the selected releases…",
+                    ),
+                    false,
+                ),
                 footer,
             ),
             Stage::Review(review) => (
-                "Подтверждение загрузки",
+                self.language()
+                    .text("Подтверждение загрузки", "Confirm download"),
                 self.download_review(request, review, cx),
                 footer
                     .child(self.button(
                         "download-back-to-releases",
-                        "К раздачам",
+                        self.language().text("К раздачам", "Back to releases"),
                         event(BackToReleases),
                         false,
                         true,
@@ -607,9 +633,13 @@ impl KadrView {
                     .child(self.button(
                         "download-confirm",
                         if review.result.replacements.is_empty() {
-                            "Добавить в загрузки"
+                            self.language()
+                                .text("Добавить в загрузки", "Add to downloads")
                         } else {
-                            "Подтвердить замену и загрузку"
+                            self.language().text(
+                                "Подтвердить замену и загрузку",
+                                "Confirm replacement and download",
+                            )
                         },
                         event(Confirm(review.result.confirmation)),
                         true,
@@ -618,8 +648,13 @@ impl KadrView {
                     )),
             ),
             Stage::Enqueueing(_) => (
-                "Подтверждение загрузки",
-                self.download_message("Добавляем в загрузки…", false),
+                self.language()
+                    .text("Подтверждение загрузки", "Confirm download"),
+                self.download_message(
+                    self.language()
+                        .text("Добавляем в загрузки…", "Adding to downloads…"),
+                    false,
+                ),
                 footer,
             ),
         }
@@ -627,7 +662,7 @@ impl KadrView {
 
     fn download_message(&self, message: &str, error: bool) -> Stateful<Div> {
         download_dialog_body("download-message").child(
-            body(self.palette, public_label(message))
+            body(self.palette, public_label(self.language(), message))
                 .when(error, |line| line.text_color(rgb(self.palette.error))),
         )
     }
@@ -642,8 +677,10 @@ impl KadrView {
             return content;
         };
         if let Some(error) = &request.check_error {
-            content = content
-                .child(body(self.palette, public_label(error)).text_color(rgb(self.palette.error)));
+            content = content.child(
+                body(self.palette, public_label(self.language(), error))
+                    .text_color(rgb(self.palette.error)),
+            );
         }
         content = content.children(
             options
@@ -652,13 +689,22 @@ impl KadrView {
                 .map(|issue| self.download_issue(issue)),
         );
         if options.common.is_empty() && options.targets.is_empty() {
-            return content.child(body(self.palette, "Нет раздач для выбранной загрузки."));
+            return content.child(body(
+                self.palette,
+                self.language().text(
+                    "Нет раздач для выбранной загрузки.",
+                    "No releases available for this download.",
+                ),
+            ));
         }
         if !options.common.is_empty() {
             let heading = if matches!(request.selection, DownloadSelection::Film) {
-                "Раздачи фильма"
+                self.language().text("Раздачи фильма", "Movie releases")
             } else {
-                "Одна раздача для доступных эпизодов"
+                self.language().text(
+                    "Одна раздача для доступных эпизодов",
+                    "One release for all available episodes",
+                )
             };
             content =
                 content
@@ -676,13 +722,22 @@ impl KadrView {
                 {
                     content = content.child(body(
                         self.palette,
-                        format!("{} · нет раздач", target_label(target.episode)),
+                        crate::localized_format!(
+                            self.language(),
+                            "{} · нет раздач",
+                            "{} · no releases",
+                            target_label(self.language(), target.episode)
+                        ),
                     ));
                 }
                 continue;
             }
             content = content
-                .child(div().text_size(px(15.)).child(target_label(target.episode)))
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .child(target_label(self.language(), target.episode)),
+                )
                 .children(target.sources.iter().map(|row| {
                     self.download_release_row(
                         request,
@@ -744,7 +799,7 @@ impl KadrView {
                 .gap_1()
                 .min_w_0()
                 .when(!row.title.is_empty(), |details| {
-                    details.child(div().child(public_label(&row.title)))
+                    details.child(div().child(public_label(self.language(), &row.title)))
                 })
                 .child(
                     div()
@@ -752,7 +807,7 @@ impl KadrView {
                         .flex_wrap()
                         .gap_x_3()
                         .gap_y_1()
-                        .children(source_metrics(row, palette)),
+                        .children(source_metrics(self.language(), row, palette)),
                 ),
         )
     }
@@ -769,18 +824,29 @@ impl KadrView {
             download_dialog_body("download-review").when(checked.updated, |content| {
                 content.child(body(
                     palette,
-                    "Очередь изменилась. Проверьте обновлённый список.",
+                    self.language().text(
+                        "Очередь изменилась. Проверьте обновлённый список.",
+                        "The queue changed. Review the updated list.",
+                    ),
                 ))
             });
         if review.ready.is_empty() {
             content = content.child(body(
                 palette,
-                "Нет файлов, которые можно добавить в загрузки.",
+                self.language().text(
+                    "Нет файлов, которые можно добавить в загрузки.",
+                    "No files are available to add to downloads.",
+                ),
             ));
         } else {
             content = content
-                .child(div().text_size(px(15.)).child("Можно добавить в загрузки"))
-                .child(body(palette, target_labels(&review.ready)));
+                .child(
+                    div().text_size(px(15.)).child(
+                        self.language()
+                            .text("Можно добавить в загрузки", "Available to download"),
+                    ),
+                )
+                .child(body(palette, target_labels(self.language(), &review.ready)));
         }
         if let Some(options) = &request.options {
             content = content.children(
@@ -806,49 +872,68 @@ impl KadrView {
             if !skipped.is_empty() {
                 content = content.child(body(
                     palette,
-                    format!("Без загрузки · {}", target_labels(&skipped)),
+                    crate::localized_format!(
+                        self.language(),
+                        "Без загрузки · {}",
+                        "Skipped · {}",
+                        target_labels(self.language(), &skipped)
+                    ),
                 ));
             }
         }
         content = content.children(review.issues.iter().map(|issue| self.download_issue(issue)));
         if !review.replacements.is_empty() {
-            content = content.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .rounded_md()
-                    .p_3()
-                    .bg(rgb(palette.panel))
-                    .child(div().text_color(rgb(palette.warning)).child(format!(
-                        "Замена скачанных копий · {}",
-                        target_labels(&review.replacements)
-                    )))
-                    .child(body(
-                        palette,
-                        "Готовые копии можно смотреть до завершения новых загрузок.",
-                    ))
-                    .when(!review.ready.is_empty(), |panel| {
-                        panel.child(self.download_checkbox(
-                            "download-replace-checkbox",
-                            "Подтверждаю замену скачанных копий",
-                            Command::DownloadDialog(DownloadDialogCommand::Request(
-                                request.id,
-                                RequestCommand::ToggleReplacement(review.confirmation),
-                            )),
-                            checked.replace,
-                            cx,
+            content =
+                content.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .rounded_md()
+                        .p_3()
+                        .bg(rgb(palette.panel))
+                        .child(div().text_color(rgb(palette.warning)).child(
+                            crate::localized_format!(
+                                self.language(),
+                                "Замена скачанных копий · {}",
+                                "Replacing downloaded copies · {}",
+                                target_labels(self.language(), &review.replacements)
+                            ),
                         ))
-                    }),
-            );
+                        .child(body(
+                            palette,
+                            self.language().text(
+                                "Готовые копии можно смотреть до завершения новых загрузок.",
+                                "You can watch existing copies until the new downloads finish.",
+                            ),
+                        ))
+                        .when(!review.ready.is_empty(), |panel| {
+                            panel.child(self.download_checkbox(
+                                "download-replace-checkbox",
+                                self.language().text(
+                                    "Подтверждаю замену скачанных копий",
+                                    "Replace existing downloaded copies",
+                                ),
+                                Command::DownloadDialog(DownloadDialogCommand::Request(
+                                    request.id,
+                                    RequestCommand::ToggleReplacement(review.confirmation),
+                                )),
+                                checked.replace,
+                                cx,
+                            ))
+                        }),
+                );
         }
         content
     }
 
     fn download_issue(&self, issue: &DownloadSourceIssue) -> Div {
-        let message = public_label(&issue.message);
+        let message = public_label(self.language(), &issue.message);
         let text = match issue.episode {
-            Some(episode) => format!("{} · {message}", target_label(Some(episode))),
+            Some(episode) => format!(
+                "{} · {message}",
+                target_label(self.language(), Some(episode))
+            ),
             None => message,
         };
         body(self.palette, text).text_color(rgb(self.palette.warning))
@@ -912,26 +997,26 @@ fn selection_mark(palette: Palette, checked: bool) -> Div {
         })
 }
 
-fn episode_title(episode: &EpisodeRow) -> String {
+fn episode_title(language: Language, episode: &EpisodeRow) -> String {
     if episode.title.trim().is_empty() {
-        format!("Эпизод {}", episode.number)
+        crate::localized_format!(language, "Эпизод {}", "Episode {}", episode.number)
     } else {
         format!("{:02} · {}", episode.number, episode.title)
     }
 }
 
-fn target_label(episode: Option<DownloadEpisode>) -> String {
+fn target_label(language: Language, episode: Option<DownloadEpisode>) -> String {
     episode.map_or_else(
-        || "Фильм".into(),
+        || language.text("Фильм", "Movie").into(),
         |episode| format!("S{:02}E{:02}", episode.season, episode.number),
     )
 }
 
-fn target_labels(episodes: &[Option<DownloadEpisode>]) -> String {
+fn target_labels(language: Language, episodes: &[Option<DownloadEpisode>]) -> String {
     episodes
         .iter()
         .copied()
-        .map(target_label)
+        .map(|episode| target_label(language, episode))
         .collect::<Vec<_>>()
         .join(", ")
 }

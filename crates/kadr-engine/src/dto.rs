@@ -311,8 +311,8 @@ impl fmt::Debug for ResumeItem {
 }
 
 impl ResumeItem {
-    pub(crate) fn from_storage(value: kadr_storage::ResumeItem) -> Self {
-        let (title, poster_url) = library_artwork(value.media);
+    pub(crate) fn from_storage(value: kadr_storage::ResumeItem, language: crate::Language) -> Self {
+        let (title, poster_url) = library_artwork(value.media, language);
         Self {
             id: library_target_id(&value.target),
             media_id: value.target.media_id.as_str().to_owned(),
@@ -325,8 +325,11 @@ impl ResumeItem {
 }
 
 impl LibraryItem {
-    pub(crate) fn from_storage(value: kadr_storage::LibraryItem) -> Self {
-        let (title, poster_url) = library_artwork(value.media);
+    pub(crate) fn from_storage(
+        value: kadr_storage::LibraryItem,
+        language: crate::Language,
+    ) -> Self {
+        let (title, poster_url) = library_artwork(value.media, language);
         Self {
             id: library_target_id(&value.target),
             media_id: value.target.media_id.as_str().to_owned(),
@@ -361,9 +364,17 @@ pub(crate) fn library_target_id(target: &kadr_storage::PlaybackTarget) -> String
     }
 }
 
-fn library_artwork(media: Option<kadr_storage::MediaRecord>) -> (String, Option<String>) {
+fn library_artwork(
+    media: Option<kadr_storage::MediaRecord>,
+    language: crate::Language,
+) -> (String, Option<String>) {
     media.map_or_else(
-        || ("Ручной источник".into(), None),
+        || {
+            (
+                language.text("Ручной источник", "Manual source").into(),
+                None,
+            )
+        },
         |media| (media.title, public_catalog_poster(media.poster_url)),
     )
 }
@@ -625,7 +636,7 @@ mod tests {
         stored.entry.media_id = kadr_storage::MediaId::new("different:entry").unwrap();
         stored.progress.as_mut().unwrap().target.episode =
             Some(kadr_storage::EpisodeKey::new(9, 99).unwrap());
-        let item = LibraryItem::from_storage(stored);
+        let item = LibraryItem::from_storage(stored, crate::Language::Russian);
         // Exhaustive destructuring ensures no source descriptor is retained.
         let LibraryItem {
             id,
@@ -668,7 +679,7 @@ mod tests {
         stored.entry.favorite = false;
         stored.opened_at = None;
         stored.progress = None;
-        let item = LibraryItem::from_storage(stored);
+        let item = LibraryItem::from_storage(stored, crate::Language::Russian);
         assert_eq!(item.id, "catalog:series");
         assert_eq!(item.title, "Ручной источник");
         assert!(!item.favorite);
@@ -685,7 +696,7 @@ mod tests {
             progress.position_seconds = 0.0;
             progress.duration_seconds = None;
             progress.completed = completed;
-            let item = LibraryItem::from_storage(stored);
+            let item = LibraryItem::from_storage(stored, crate::Language::Russian);
             assert_eq!(
                 item.progress,
                 Some(LibraryProgress {
@@ -699,7 +710,7 @@ mod tests {
 
     #[test]
     fn library_debug_never_exposes_titles_or_descriptors() {
-        let item = LibraryItem::from_storage(stored_library_item());
+        let item = LibraryItem::from_storage(stored_library_item(), crate::Language::Russian);
         assert_eq!(format!("{item:?}"), "LibraryItem([redacted])");
         assert_eq!(format!("{item:#?}"), "LibraryItem([redacted])");
     }

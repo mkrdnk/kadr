@@ -107,11 +107,14 @@ impl KadrView {
         let palette = self.palette;
         let transfer = self.model.transfer.as_ref();
         let stage = if self.model.session_stopping {
-            "Останавливаем сеанс…"
+            self.language()
+                .text("Останавливаем сеанс…", "Stopping playback…")
         } else {
-            transfer.map_or("Подготовка видео…", |transfer| {
-                transfer.stage.as_str()
-            })
+            transfer.map_or(
+                self.language()
+                    .text("Подготовка видео…", "Preparing video…"),
+                |transfer| transfer.stage.as_str(),
+            )
         };
         let title = self
             .model
@@ -148,17 +151,18 @@ impl KadrView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(label),
                     )
-                    .when_some(transfer.and_then(export_summary), |content, summary| {
-                        content.child(body(palette, summary).truncate())
-                    }),
+                    .when_some(
+                        transfer.and_then(|transfer| export_summary(self.language(), transfer)),
+                        |content, summary| content.child(body(palette, summary).truncate()),
+                    ),
             )
             .child(
                 self.button(
                     "session-details",
                     if expanded {
-                        "Свернуть"
+                        self.language().text("Свернуть", "Collapse")
                     } else {
-                        "Детали"
+                        self.language().text("Детали", "Details")
                     },
                     Command::ToggleSessionDetails,
                     false,
@@ -172,7 +176,7 @@ impl KadrView {
             .child(
                 self.button(
                     "stop-session",
-                    "Стоп",
+                    self.language().text("Стоп", "Stop"),
                     Command::Emit(UiEvent::Stop),
                     false,
                     self.model.accepts(&UiEvent::Stop),
@@ -206,7 +210,11 @@ impl KadrView {
                                 |content| {
                                     content.child(body(
                                         palette,
-                                        transfer_progress(transfer.done, transfer.total),
+                                        transfer_progress(
+                                            self.language(),
+                                            transfer.done,
+                                            transfer.total,
+                                        ),
                                     ))
                                 },
                             )
@@ -223,7 +231,7 @@ impl KadrView {
                                     .gap_x(px(12.))
                                     .gap_y(px(3.))
                                     .children(
-                                        session_metrics(transfer)
+                                        session_metrics(self.language(), transfer)
                                             .into_iter()
                                             .map(|label| body(palette, label)),
                                     ),
@@ -235,14 +243,17 @@ impl KadrView {
                             .flex_wrap()
                             .items_center()
                             .gap(px(6.))
-                            .child(body(palette, "Открыть в…"))
+                            .child(body(
+                                palette,
+                                self.language().text("Открыть в…", "Open With…"),
+                            ))
                             .children(PlayerChoice::ALL.into_iter().enumerate().map(
                                 |(index, player)| {
                                     let event = UiEvent::OpenIn(player);
                                     let enabled = self.model.accepts(&event);
                                     self.button(
                                         ("session-player", index),
-                                        player.label(),
+                                        player.label(self.language()),
                                         Command::Emit(event),
                                         false,
                                         enabled,
@@ -255,7 +266,7 @@ impl KadrView {
                             .child(
                                 self.button(
                                     "session-save",
-                                    "Сохранить…",
+                                    self.language().text("Сохранить…", "Save…"),
                                     Command::Emit(UiEvent::Save),
                                     false,
                                     self.model.accepts(&UiEvent::Save),
@@ -289,7 +300,7 @@ impl KadrView {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .child(next_episode_text(episode)),
+                    .child(next_episode_text(self.language(), episode)),
             )
             .when(!self.model.playback_active, |row| {
                 let event = UiEvent::PlayNextEpisode(episode.id.clone());
@@ -297,7 +308,7 @@ impl KadrView {
                 row.child(
                     self.button(
                         "play-next-episode",
-                        "Следующая серия",
+                        self.language().text("Следующая серия", "Next episode"),
                         Command::Emit(event),
                         true,
                         enabled,
@@ -310,41 +321,75 @@ impl KadrView {
     }
 }
 
-fn next_episode_text(episode: &NextEpisode) -> String {
+fn next_episode_text(language: Language, episode: &NextEpisode) -> String {
     let mut label = format!("S{:02}E{:02}", episode.season, episode.number);
     label.push_str(match episode.state {
         NextEpisodeState::Available => "",
-        NextEpisodeState::Preparing => " · Готовится",
-        NextEpisodeState::Ready => " · Готова",
+        NextEpisodeState::Preparing => language.text(" · Готовится", " · Preparing"),
+        NextEpisodeState::Ready => language.text(" · Готова", " · Ready"),
     });
     label
 }
 
-fn export_summary(transfer: &TransferView) -> Option<String> {
+fn export_summary(language: Language, transfer: &TransferView) -> Option<String> {
     if let Some(export) = transfer.export {
-        Some(format!(
+        Some(crate::localized_format!(
+            language,
             "Сохранение · {}",
-            transfer_progress(Some(export.written_bytes), export.total_bytes)
+            "Saving · {}",
+            transfer_progress(language, Some(export.written_bytes), export.total_bytes)
         ))
     } else {
         (!transfer.saving.is_empty()).then(|| transfer.saving.clone())
     }
 }
 
-fn session_metrics(transfer: &TransferView) -> Vec<String> {
-    let volume = |bytes_received: Option<u64>| bytes_received.map_or_else(|| "—".into(), bytes);
+fn session_metrics(language: Language, transfer: &TransferView) -> Vec<String> {
+    let volume = |bytes_received: Option<u64>| {
+        bytes_received.map_or_else(|| "—".into(), |value| bytes(language, value))
+    };
     let mut metrics = Vec::new();
     if let Some(torrent) = &transfer.torrent {
         metrics.extend([
-            format!("Сиды по индексу · {}", metric(torrent.indexed_seeds)),
-            format!("Подключённые пиры · {}", metric(torrent.peers)),
-            format!("Загрузка · {}", rate_metric(torrent.download_bps)),
-            format!("Отдача · {}", rate_metric(torrent.upload_bps)),
-            format!("Осталось в файле · {}", volume(transfer.remaining())),
+            crate::localized_format!(
+                language,
+                "Сиды по индексу · {}",
+                "Indexed seeds · {}",
+                metric(torrent.indexed_seeds)
+            ),
+            crate::localized_format!(
+                language,
+                "Подключённые пиры · {}",
+                "Connected peers · {}",
+                metric(torrent.peers)
+            ),
+            crate::localized_format!(
+                language,
+                "Загрузка · {}",
+                "Download · {}",
+                rate_metric(language, torrent.download_bps)
+            ),
+            crate::localized_format!(
+                language,
+                "Отдача · {}",
+                "Upload · {}",
+                rate_metric(language, torrent.upload_bps)
+            ),
+            crate::localized_format!(
+                language,
+                "Осталось в файле · {}",
+                "File remaining · {}",
+                volume(transfer.remaining())
+            ),
         ]);
     }
     if transfer.torrent.is_some() || transfer.buffered.is_some() {
-        metrics.push(format!("В буфере · {}", volume(transfer.buffered)));
+        metrics.push(crate::localized_format!(
+            language,
+            "В буфере · {}",
+            "Buffered · {}",
+            volume(transfer.buffered)
+        ));
     }
     metrics
 }
@@ -361,11 +406,17 @@ mod tests {
             number: 1,
             state: NextEpisodeState::Preparing,
         };
-        assert_eq!(next_episode_text(&offer), "S02E01 · Готовится");
+        assert_eq!(
+            next_episode_text(Language::Russian, &offer),
+            "S02E01 · Готовится"
+        );
         offer.state = NextEpisodeState::Ready;
-        assert_eq!(next_episode_text(&offer), "S02E01 · Готова");
+        assert_eq!(
+            next_episode_text(Language::Russian, &offer),
+            "S02E01 · Готова"
+        );
         offer.state = NextEpisodeState::Available;
-        assert_eq!(next_episode_text(&offer), "S02E01");
+        assert_eq!(next_episode_text(Language::Russian, &offer), "S02E01");
     }
 
     #[test]
@@ -375,7 +426,7 @@ mod tests {
             total: Some(3_072),
             ..TransferView::default()
         };
-        assert!(session_metrics(&transfer).is_empty());
+        assert!(session_metrics(Language::Russian, &transfer).is_empty());
 
         transfer.torrent = Some(TorrentTransferView {
             indexed_seeds: None,
@@ -384,7 +435,7 @@ mod tests {
             ..TorrentTransferView::default()
         });
         assert_eq!(
-            session_metrics(&transfer),
+            session_metrics(Language::Russian, &transfer),
             [
                 "Сиды по индексу · —",
                 "Подключённые пиры · 0",
@@ -395,9 +446,15 @@ mod tests {
             ]
         );
         transfer.done = transfer.total;
-        assert_eq!(session_metrics(&transfer)[4], "Осталось в файле · 0 Б");
+        assert_eq!(
+            session_metrics(Language::Russian, &transfer)[4],
+            "Осталось в файле · 0 Б"
+        );
         transfer.done = None;
-        assert_eq!(session_metrics(&transfer)[4], "Осталось в файле · —");
+        assert_eq!(
+            session_metrics(Language::Russian, &transfer)[4],
+            "Осталось в файле · —"
+        );
     }
 
     #[test]
@@ -413,11 +470,14 @@ mod tests {
             ..TransferView::default()
         };
         assert_eq!(
-            export_summary(&transfer).unwrap(),
+            export_summary(Language::Russian, &transfer).unwrap(),
             "Сохранение · 512 Б / 2.0 КиБ · 25.0%"
         );
         transfer.export = None;
-        assert_eq!(export_summary(&transfer).unwrap(), "Сохранение файла");
+        assert_eq!(
+            export_summary(Language::Russian, &transfer).unwrap(),
+            "Сохранение файла"
+        );
     }
 
     #[cfg(target_os = "linux")]

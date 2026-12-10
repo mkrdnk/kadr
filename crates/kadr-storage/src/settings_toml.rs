@@ -3,8 +3,8 @@ use std::{fmt::Write as _, path::PathBuf};
 use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value, value};
 
 use crate::{
-    CacheLimit, Error, PlayerChoice, PlayerPreference, RateLimit, Result, SubtitlePreference,
-    ThemePreference, UserSettings,
+    CacheLimit, Error, Language, PlayerChoice, PlayerPreference, RateLimit, Result,
+    SubtitlePreference, ThemePreference, UserSettings,
     paths::{decode_path, encode_path},
 };
 
@@ -22,6 +22,13 @@ pub(super) fn decode(document: &DocumentMut) -> Result<UserSettings> {
         "light" => Some(ThemePreference::Light),
         "dark" => Some(ThemePreference::Dark),
         _ => None,
+    })?;
+    settings.language = appearance.read("language", settings.language, |item| {
+        match item.as_str()? {
+            "ru" => Some(Language::Russian),
+            "en" => Some(Language::English),
+            _ => None,
+        }
     })?;
     settings.default_player = playback.read("player", settings.default_player, parse_player)?;
     settings.preferred_resolution = playback.read("resolution", None, |item| {
@@ -91,6 +98,7 @@ pub(super) fn encode(settings: &UserSettings) -> DocumentMut {
             ThemePreference::Dark => "dark",
         }),
     );
+    appearance.insert("language", value(settings.language.code()));
     document.insert("appearance", Item::Table(appearance));
 
     let mut playback = Table::new();

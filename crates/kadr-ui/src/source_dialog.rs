@@ -12,6 +12,18 @@ pub(super) struct SourceDialogState {
 }
 
 impl SourceDialogState {
+    fn title_placeholder(language: Language) -> &'static str {
+        language.text("Название фильма или сериала", "Movie or TV show title")
+    }
+
+    pub(super) fn set_language(&self, language: Language, cx: &mut Context<KadrView>) {
+        if let Some(title) = &self.title {
+            title.update(cx, |input, cx| {
+                input.set_placeholder(Self::title_placeholder(language), cx)
+            });
+        }
+    }
+
     pub(super) fn show_picker(&mut self) {
         self.importing = false;
     }
@@ -76,10 +88,13 @@ impl KadrView {
     ) {
         match command {
             SourceDialogCommand::OpenImport => {
-                self.source_dialog.title =
-                    Some(cx.new(|cx| {
-                        super::input::TextInput::new("", "Название фильма или сериала", cx)
-                    }));
+                self.source_dialog.title = Some(cx.new(|cx| {
+                    super::input::TextInput::new(
+                        "",
+                        SourceDialogState::title_placeholder(self.language()),
+                        cx,
+                    )
+                }));
                 self.source_dialog.importing = true;
                 self.show_overlay(Section::Sources, cx);
             }
@@ -126,8 +141,12 @@ impl KadrView {
         let busy = self.source_loading();
         let has_rows = !self.model.sources.is_empty();
         let subtitle = self.source_target_label();
-        let header =
-            self.source_header(Some("POPCORN"), "Выберите раздачу", subtitle.as_deref(), cx);
+        let header = self.source_header(
+            Some("POPCORN"),
+            self.language().text("Выберите раздачу", "Choose a release"),
+            subtitle.as_deref(),
+            cx,
+        );
         let content = div()
             .id("source-picker-body")
             .overflow_y_scroll()
@@ -143,7 +162,7 @@ impl KadrView {
                     .when_some(section, |content, section| {
                         content.child(self.button(
                             "source-discovery-settings",
-                            section.title(),
+                            section.title(self.language()),
                             Command::Emit(UiEvent::OpenSettings(Some(section))),
                             true,
                             true,
@@ -155,7 +174,7 @@ impl KadrView {
                 content.child(self.compact_discovery_status(cx))
             })
             .when_some(self.source_feedback(), |content, (message, color)| {
-                content.child(metric(message, color))
+                content.child(metric(self.language(), message, color))
             })
             .when(self.player_retry_available(), |content| {
                 content.child(self.retry_player_choices(cx))
@@ -174,10 +193,10 @@ impl KadrView {
                                     column()
                                         .gap_1()
                                         .pb_2()
-                                        .child(section_heading("Возможные совпадения"))
+                                        .child(section_heading(self.language().text("Возможные совпадения", "Possible matches")))
                                         .child(body(
                                             palette,
-                                            "Проверьте название, год и выпуск перед просмотром.",
+                                            self.language().text("Проверьте название, год и выпуск перед просмотром.", "Check the title, year, and release before watching."),
                                         )),
                                 )
                             })
@@ -187,7 +206,7 @@ impl KadrView {
             .when(has_rows && self.visible_sources().is_empty(), |content| {
                 content.child(body(
                     palette,
-                    "Нет источников с выбранным качеством. Выберите «Все».",
+                    self.language().text("Нет источников с выбранным качеством. Выберите «Все».", "No sources match this quality. Select “All”."),
                 ))
             })
             .when(!self.model.files.is_empty(), |content| {
@@ -197,27 +216,27 @@ impl KadrView {
                 content.child(body(
                     palette,
                     if self.player_retry_available() {
-                        "Источник готов к повторному запуску."
+                        self.language().text("Источник готов к повторному запуску.", "The source is ready to reopen.")
                     } else if self.model.can_play() {
-                        "Источник готов. Нажмите «Смотреть»."
+                        self.language().text("Источник готов. Нажмите «Смотреть».", "The source is ready. Select Watch.")
                     } else if !self.model.files.is_empty() {
-                        "Выберите видеофайл для просмотра."
+                        self.language().text("Выберите видеофайл для просмотра.", "Choose a video file to watch.")
                     } else {
-                        "Источник проверяется. Дождитесь готовности или выберите другой."
+                        self.language().text("Источник проверяется. Дождитесь готовности или выберите другой.", "The source is being checked. Wait for it to be ready or choose another.")
                     },
                 ))
             })
             .when(self.browser_playback_started(), |content| {
-                content.child(browser_warning(palette))
+                content.child(browser_warning(self.language(), palette))
             });
         let footer = self
             .source_footer()
             .child(self.button(
                 "cancel-source-dialog",
                 if busy {
-                    "Отменить поиск"
+                    self.language().text("Отменить поиск", "Cancel search")
                 } else {
-                    "Отмена"
+                    self.language().text("Отмена", "Cancel")
                 },
                 Command::CloseOverlay,
                 false,
@@ -228,9 +247,9 @@ impl KadrView {
                 footer.child(self.button(
                     "watch-selected-source",
                     if self.player_retry_available() {
-                        "Повторить запуск"
+                        self.language().text("Повторить запуск", "Retry playback")
                     } else {
-                        "Смотреть"
+                        self.language().text("Смотреть", "Watch")
                     },
                     Command::Emit(UiEvent::Play),
                     true,
@@ -306,7 +325,7 @@ impl KadrView {
                             .truncate()
                             .text_size(px(21.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(public_label(title)),
+                            .child(public_label(self.language(), title)),
                     )
                     .when_some(subtitle, |header, subtitle| {
                         header.child(
@@ -314,14 +333,14 @@ impl KadrView {
                                 .truncate()
                                 .text_size(px(12.))
                                 .text_color(rgb(palette.muted))
-                                .child(public_label(subtitle)),
+                                .child(public_label(self.language(), subtitle)),
                         )
                     }),
             )
             .child(
                 self.choice(
                     "close-source-dialog",
-                    "Esc · Закрыть",
+                    self.language().text("Esc · Закрыть", "Esc · Close"),
                     Command::CloseOverlay,
                     false,
                     true,
@@ -360,21 +379,32 @@ impl KadrView {
                 && !has_rows
         });
         if matches!(state, SectionState::Error(_) | SectionState::Unavailable(_)) {
-            state.heading()
+            state.heading(self.language())
         } else if self.source_loading() {
-            "Поиск и проверка источников…"
+            self.language().text(
+                "Поиск и проверка источников…",
+                "Finding and checking sources…",
+            )
         } else if all_failed {
-            "Popcorn недоступен"
+            self.language()
+                .text("Popcorn недоступен", "Popcorn is unavailable")
         } else if empty_partial {
-            "Часть провайдеров недоступна · источники не найдены"
+            self.language().text(
+                "Часть провайдеров недоступна · источники не найдены",
+                "Some providers are unavailable · no sources found",
+            )
         } else if let Some(discovery) = discovery {
-            discovery.heading(has_rows)
+            discovery.heading(has_rows, self.language())
         } else if has_rows {
-            "Выберите источник для просмотра"
+            self.language().text(
+                "Выберите источник для просмотра",
+                "Choose a source to watch",
+            )
         } else if self.model.source.is_some() || !self.model.files.is_empty() {
-            "Ручной источник"
+            self.language().text("Ручной источник", "Manual source")
         } else {
-            "Источники не найдены"
+            self.language()
+                .text("Источники не найдены", "No sources found")
         }
     }
 
@@ -396,9 +426,9 @@ impl KadrView {
                     .child(self.button(
                         "retry-source-dialog",
                         if self.model.media.is_some() {
-                            "Обновить список"
+                            self.language().text("Обновить список", "Refresh list")
                         } else {
-                            "Повторить"
+                            self.language().text("Повторить", "Retry")
                         },
                         Command::Emit(UiEvent::Retry(Section::Sources)),
                         false,
@@ -427,20 +457,26 @@ impl KadrView {
         let palette = self.palette;
         let status = &self.model.status;
         match &self.model.states[Section::Sources.index()] {
-            SectionState::Error(message) => Some((message, palette.error)),
-            SectionState::Unavailable(message) => Some((message, palette.warning)),
+            SectionState::Error(message) => Some((message.as_str(self.language()), palette.error)),
+            SectionState::Unavailable(message) => {
+                Some((message.as_str(self.language()), palette.warning))
+            }
             _ => self
                 .playback_error
                 .as_deref()
                 .map(|message| (message, palette.error))
                 .or(match status.level {
-                    StatusLevel::Error => Some((&status.message, palette.error)),
-                    StatusLevel::Warning => Some((&status.message, palette.warning)),
+                    StatusLevel::Error => {
+                        Some((status.message.as_str(self.language()), palette.error))
+                    }
+                    StatusLevel::Warning => {
+                        Some((status.message.as_str(self.language()), palette.warning))
+                    }
                     StatusLevel::Info
                         if self.model.preparing
                             || self.source_dialog.importing && self.model.manual_torrent =>
                     {
-                        Some((&status.message, palette.muted))
+                        Some((status.message.as_str(self.language()), palette.muted))
                     }
                     StatusLevel::Info => None,
                 }),
@@ -454,7 +490,7 @@ impl KadrView {
     fn retry_player_choices(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         self.button(
             "source-player-settings",
-            "Настройки плеера",
+            self.language().text("Настройки плеера", "Player settings"),
             Command::Emit(UiEvent::OpenSettings(Some(SettingsSection::Playback))),
             false,
             true,
@@ -475,7 +511,7 @@ impl KadrView {
                     .map(|(i, quality)| {
                         self.choice(
                             ("picker-quality", i),
-                            quality.label(),
+                            quality.label(self.language()),
                             Command::SourceQuality(quality),
                             quality == self.source_quality,
                             true,
@@ -490,9 +526,9 @@ impl KadrView {
                 self.choice(
                     "picker-source-order",
                     if self.source_order_seeds {
-                        "По сидам ↓"
+                        self.language().text("По сидам ↓", "Seeds ↓")
                     } else {
-                        "Порядок Popcorn"
+                        self.language().text("Порядок Popcorn", "Popcorn order")
                     },
                     Command::ToggleSourceOrder,
                     self.source_order_seeds,
@@ -536,13 +572,13 @@ impl KadrView {
                             row.hover(move |style| style.bg(rgb(if selected { palette.selected_hover } else { palette.hover })))
                         })
                         .child(icon(if selected { "check" } else { "play" }, 15., if selected { palette.accent } else { palette.muted }))
-                        .children(source_metrics(row, palette))
-                        .when(row.recommended, |row| row.child(metric("Рекомендуемый", palette.accent))),
+                        .children(source_metrics(self.language(), row, palette))
+                        .when(row.recommended, |row| row.child(metric(self.language(), self.language().text("Рекомендуемый", "Recommended"), palette.accent))),
                     )
                     .child(
                         self.choice(
                             ("picker-source-details", row.index),
-                            if expanded { "Свернуть" } else { "Детали" },
+                            if expanded { self.language().text("Свернуть", "Collapse") } else { self.language().text("Детали", "Details") },
                             Command::SourceDialog(SourceDialogCommand::ToggleDetails(row.index)),
                             expanded, true, cx,
                         ).h(px(29.)).px(px(8.)).mr(px(8.)).text_size(px(10.)),
@@ -556,15 +592,14 @@ impl KadrView {
                         .flex()
                         .flex_col()
                         .gap(px(5.))
-                        .child(div().text_size(px(12.)).child(public_label(&row.title)))
-                        .child(body(palette, format!(
-                            "{} · Аудио: {} · Пиры: {}",
-                            row.kind.label(), public_label(row.audio_codec.as_deref().unwrap_or("—")),
+                        .child(div().text_size(px(12.)).child(public_label(self.language(), &row.title)))
+                        .child(body(palette, crate::localized_format!(self.language(), "{} · Аудио: {} · Пиры: {}", "{} · Audio: {} · Peers: {}",
+                            row.kind.label(self.language()), public_label(self.language(), row.audio_codec.as_deref().unwrap_or("—")),
                             row.peers.map_or_else(|| "—".into(), |n| n.to_string())
                         )))
                         .when_some(row.license.as_ref(), |details, credit| details.child(body(palette, credit.clone())))
                         .when(row.rutracker || row.possible_match, |details| {
-                            details.child(body(palette, "Метаданные не проверены. Совпадение и права на просмотр подтвердите самостоятельно."))
+                            details.child(body(palette, self.language().text("Метаданные не проверены. Совпадение и права на просмотр подтвердите самостоятельно.", "Metadata is unverified. Confirm that the release matches and that you have permission to watch it.")))
                         }),
                 )
             })
@@ -579,38 +614,38 @@ impl KadrView {
             .flex()
             .flex_col()
             .gap(px(14.))
-            .child(body(palette, "Добавьте HTTP(S) / magnet-ссылку из буфера обмена или выберите .torrent на компьютере. Ссылка не отображается в интерфейсе."))
+            .child(body(palette, self.language().text("Добавьте HTTP(S) / magnet-ссылку из буфера обмена или выберите .torrent на компьютере. Ссылка не отображается в интерфейсе.", "Paste an HTTP(S) or magnet link from the clipboard, or select a .torrent file. The link stays hidden.")))
             .child(
                 div().flex().flex_wrap().gap(px(8.))
                     .child(self.button(
-                        "import-clipboard", "Вставить HTTP / magnet",
+                        "import-clipboard", self.language().text("Вставить HTTP / magnet", "Paste HTTP / magnet"),
                         Command::SourceDialog(SourceDialogCommand::ImportClipboard), true,
                         self.model.accepts(&UiEvent::PasteSource), cx,
                     ))
                     .child(self.button(
-                        "import-torrent", "Выбрать .torrent",
+                        "import-torrent", self.language().text("Выбрать .torrent", "Choose .torrent"),
                         Command::SourceDialog(SourceDialogCommand::ImportTorrent), false,
                         self.model.accepts(&UiEvent::OpenTorrent), cx,
                     )),
             )
             .when(self.source_loading(), |content| {
-                content.child(body(palette, "Проверяем источник… Можно отменить операцию."))
+                content.child(body(palette, self.language().text("Проверяем источник… Можно отменить операцию.", "Checking the source… You can cancel this operation.")))
             })
             .when_some(self.source_feedback(), |content, (message, color)| {
-                content.child(metric(message, color))
+                content.child(metric(self.language(), message, color))
             })
             .when(self.player_retry_available(), |content| {
                 content.child(self.retry_player_choices(cx))
             })
             .when(self.model.source.is_some(), |content| {
                 // SourcePreview.title may be derived from a private locator.
-                content.child(body(palette, "Источник открыт."))
+                content.child(body(palette, self.language().text("Источник открыт.", "Source opened.")))
                     .when(!self.model.files.is_empty(), |content| {
                         content.child(self.torrent_files(cx))
                     })
             })
             .when(self.browser_playback_started(), |content| {
-                content.child(browser_warning(palette))
+                content.child(browser_warning(self.language(), palette))
             });
         let content = content.when(self.model.can_add_imported_torrent(), |content| {
             content.when_some(self.source_dialog.title.clone(), |content, input| {
@@ -621,14 +656,17 @@ impl KadrView {
                         .gap_2()
                         .items_center()
                         .child(div().flex_1().min_w(px(220.)).child(input))
-                        .child(self.button(
-                            "add-imported-torrent",
-                            "Добавить в библиотеку",
-                            Command::SourceDialog(SourceDialogCommand::AddToLibrary),
-                            false,
-                            true,
-                            cx,
-                        )),
+                        .child(
+                            self.button(
+                                "add-imported-torrent",
+                                self.language()
+                                    .text("Добавить в библиотеку", "Add to library"),
+                                Command::SourceDialog(SourceDialogCommand::AddToLibrary),
+                                false,
+                                true,
+                                cx,
+                            ),
+                        ),
                 )
             })
         });
@@ -637,7 +675,7 @@ impl KadrView {
             .when(self.model.manual_torrent, |footer| {
                 footer.child(self.button(
                     "download-imported-torrent",
-                    "Скачать",
+                    self.language().text("Скачать", "Download"),
                     Command::Emit(UiEvent::DownloadImportedTorrent),
                     false,
                     self.model.accepts(&UiEvent::DownloadImportedTorrent),
@@ -647,7 +685,7 @@ impl KadrView {
             .child(div().flex_1())
             .child(self.button(
                 "cancel-import",
-                "Отмена",
+                self.language().text("Отмена", "Cancel"),
                 Command::CloseOverlay,
                 false,
                 true,
@@ -656,9 +694,9 @@ impl KadrView {
             .child(self.button(
                 "watch-import",
                 if self.player_retry_available() {
-                    "Повторить запуск"
+                    self.language().text("Повторить запуск", "Retry playback")
                 } else {
-                    "Смотреть"
+                    self.language().text("Смотреть", "Watch")
                 },
                 Command::Emit(UiEvent::Play),
                 true,
@@ -670,67 +708,92 @@ impl KadrView {
             width,
             height,
             (640., 520.),
-            self.source_header(None, "Открыть источник", None, cx),
+            self.source_header(
+                None,
+                self.language().text("Открыть источник", "Open source"),
+                None,
+                cx,
+            ),
             content,
             footer,
         )
     }
 }
 
-fn metric(value: &str, color: u32) -> Div {
+fn metric(language: Language, value: &str, color: u32) -> Div {
     div()
         .text_size(px(11.))
         .text_color(rgb(color))
-        .child(public_label(value))
+        .child(public_label(language, value))
 }
 
-pub(super) fn source_metrics(row: &SourceRow, palette: Palette) -> Vec<Div> {
+pub(super) fn source_metrics(language: Language, row: &SourceRow, palette: Palette) -> Vec<Div> {
     let mut metrics = vec![metric(
-        row.quality.as_deref().unwrap_or("Качество —"),
+        language,
+        row.quality
+            .as_deref()
+            .unwrap_or(language.text("Качество —", "Quality —")),
         palette.text,
     )];
     if let Some(codec) = row.video_codec.as_deref() {
-        metrics.push(metric(codec, palette.muted));
+        metrics.push(metric(language, codec, palette.muted));
     }
     metrics.extend([
-        metric(row.language.as_deref().unwrap_or("Язык —"), palette.muted),
         metric(
-            &row.size
-                .map(format_size)
-                .unwrap_or_else(|| "Размер —".into()),
+            language,
+            row.language
+                .as_deref()
+                .unwrap_or(language.text("Язык —", "Language —")),
             palette.muted,
         ),
         metric(
-            &row.seeds
-                .map_or_else(|| "Сиды —".into(), |n| format!("Сиды {n}")),
+            language,
+            &row.size
+                .map(|size| format_size(language, size))
+                .unwrap_or_else(|| language.text("Размер —", "Size —").into()),
+            palette.muted,
+        ),
+        metric(
+            language,
+            &row.seeds.map_or_else(
+                || language.text("Сиды —", "Seeds —").into(),
+                |n| crate::localized_format!(language, "Сиды {n}", "{n} seeds"),
+            ),
             if row.seeds.is_some_and(|n| n > 0) {
                 palette.accent
             } else {
                 palette.muted
             },
         ),
-        metric(&row.origin, palette.muted),
+        metric(language, &row.origin, palette.muted),
     ]);
     metrics
 }
 
-pub(super) fn public_label(value: &str) -> String {
+pub(super) fn public_label(language: Language, value: &str) -> String {
     let normalized = value.to_ascii_lowercase();
     if ["http:", "https:", "magnet:", "file:", "://"]
         .iter()
         .any(|scheme| normalized.contains(scheme))
     {
-        "Скрытые данные источника".into()
+        language
+            .text("Скрытые данные источника", "Hidden source details")
+            .into()
     } else {
         value.to_owned()
     }
 }
 
-fn format_size(bytes: u64) -> String {
+fn format_size(language: Language, bytes: u64) -> String {
     if bytes >= 1_000_000_000 {
-        format!("{:.1} ГБ", bytes as f64 / 1_000_000_000.)
+        crate::localized_format!(
+            language,
+            "{:.1} ГБ",
+            "{:.1} GB",
+            bytes as f64 / 1_000_000_000.
+        )
     } else {
-        format!("{:.0} МБ", bytes as f64 / 1_000_000.)
+        crate::localized_format!(language, "{:.0} МБ", "{:.0} MB", bytes as f64 / 1_000_000.)
     }
 }
 
@@ -868,7 +931,7 @@ mod tests {
                 SectionState::Error("Selected source failed".into()),
                 SectionState::Unavailable("Sources disabled".into()),
             ] {
-                let expected = state.heading();
+                let expected = state.heading(Language::Russian);
                 view.model.states[Section::Sources.index()] = state;
                 assert_eq!(view.compact_discovery_heading(), expected);
                 assert!(!view.source_loading());
@@ -1106,8 +1169,14 @@ mod tests {
             "http://user:password@private.invalid/",
             "file:///private/video.mp4",
         ] {
-            assert_eq!(public_label(value), "Скрытые данные источника");
+            assert_eq!(
+                public_label(Language::Russian, value),
+                "Скрытые данные источника"
+            );
         }
-        assert_eq!(public_label("1080p · H.265 · ru"), "1080p · H.265 · ru");
+        assert_eq!(
+            public_label(Language::Russian, "1080p · H.265 · ru"),
+            "1080p · H.265 · ru"
+        );
     }
 }

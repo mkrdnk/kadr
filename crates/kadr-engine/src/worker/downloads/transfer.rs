@@ -254,7 +254,7 @@ impl Transfer {
     async fn prepare(&self, job: &DownloadJob) -> Result<PreparedTorrent, Failure> {
         match &job.source {
             StoredSource::TorrentFile { path, .. } => {
-                let metainfo = read_metainfo(path)
+                let metainfo = read_metainfo(crate::Language::default(), path)
                     .await
                     .map_err(|_| Failure::SourceUnavailable)?;
                 PreparedTorrent::from_bytes(metainfo.into()).map_err(|_| Failure::Integrity)

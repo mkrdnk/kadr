@@ -15,11 +15,18 @@ use crate::{
 };
 
 impl KadrView {
-    pub(super) fn navigation(&self, width: f32, collapsed: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn navigation(
+        &self,
+        width: f32,
+        collapsed: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let palette = self.palette;
         let page = self.page();
         let catalog_enabled = self.catalog_enabled();
         div()
+            // GPUI caches tooltip views under their element IDs.
+            .id(self.language().text("sidebar-ru", "sidebar-en"))
             .flex()
             .flex_col()
             .flex_shrink_0()
@@ -44,7 +51,13 @@ impl KadrView {
                         .when(collapsed, |item| item.justify_center())
                         .child(icon("search", 17., palette.muted))
                         .when(!collapsed, |item| {
-                            item.child(div().flex_1().min_w_0().child("Поиск")).child(
+                            item.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(self.language().text("Поиск", "Search")),
+                            )
+                            .child(
                                 div()
                                     .text_size(px(10.))
                                     .text_color(rgb(palette.muted))
@@ -52,7 +65,12 @@ impl KadrView {
                             )
                         })
                         .hover(move |item| item.bg(rgb(palette.hover))),
-                    format!("Поиск · {}", shortcut("K")),
+                    crate::localized_format!(
+                        self.language(),
+                        "Поиск · {}",
+                        "Search · {}",
+                        shortcut("K")
+                    ),
                 ))
             })
             .children(
@@ -70,7 +88,7 @@ impl KadrView {
                             .px_2()
                             .text_size(px(10.))
                             .text_color(rgb(palette.muted))
-                            .child("БИБЛИОТЕКА")
+                            .child(self.language().text("БИБЛИОТЕКА", "LIBRARY"))
                     }),
             )
             .children(
@@ -117,11 +135,16 @@ impl KadrView {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .child("Открыть источник…"),
+                                .child(self.language().text("Открыть источник…", "Open Source…")),
                         )
                     })
                     .hover(move |item| item.bg(rgb(palette.hover)).text_color(rgb(palette.text))),
-                format!("Открыть источник… · {}", shortcut("O")),
+                crate::localized_format!(
+                    self.language(),
+                    "Открыть источник… · {}",
+                    "Open Source… · {}",
+                    shortcut("O")
+                ),
             ))
             .child(with_tooltip(
                 self.navigation_button(
@@ -131,12 +154,17 @@ impl KadrView {
                         true,
                         cx,
                     ),
-                    "Настройки",
+                    self.language().text("Настройки", "Settings"),
                     "settings",
                     false,
                     collapsed,
                 ),
-                format!("Настройки · {}", shortcut(",")),
+                crate::localized_format!(
+                    self.language(),
+                    "Настройки · {}",
+                    "Settings · {}",
+                    shortcut(",")
+                ),
             ))
     }
 
@@ -161,7 +189,7 @@ impl KadrView {
                     .when(collapsed, |button| button.w(px(44.)).overflow_hidden())
                     .when(!collapsed, |button| button.px(px(3.)))
                     .child(sidebar_brand(collapsed, palette)),
-                Section::Home.title(),
+                Section::Home.title(self.language()),
             ))
             .when(!automatic, |header| {
                 header.child(with_tooltip(
@@ -175,9 +203,11 @@ impl KadrView {
                         .hover(move |style| style.bg(rgb(palette.hover)))
                         .child(icon("panel-left", 18., palette.muted)),
                     if collapsed {
-                        "Развернуть боковую панель"
+                        self.language()
+                            .text("Развернуть боковую панель", "Expand sidebar")
                     } else {
-                        "Свернуть боковую панель"
+                        self.language()
+                            .text("Свернуть боковую панель", "Collapse sidebar")
                     },
                 ))
             })
@@ -193,12 +223,12 @@ impl KadrView {
         with_tooltip(
             self.navigation_button(
                 self.action(section.id(), Command::Navigate(section), true, cx),
-                section.title(),
+                section.title(self.language()),
                 navigation_icon(section),
                 selected,
                 collapsed,
             ),
-            section.title(),
+            section.title(self.language()),
         )
     }
 

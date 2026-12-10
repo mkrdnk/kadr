@@ -13,8 +13,8 @@ use gpui::{
 };
 
 use super::{
-    CATALOG_UNAVAILABLE, Command, KadrView, MediaCard, MediaKind, Section, SettingsSection,
-    UiEvent,
+    CATALOG_UNAVAILABLE, Command, KadrView, Language, MediaCard, MediaKind, Section,
+    SettingsSection, UiEvent, UiText,
     cinema::{Layout, page},
     page_title, scroll_list_item, tonal_panel,
 };
@@ -27,10 +27,10 @@ pub enum CatalogSort {
 }
 
 impl CatalogSort {
-    fn label(self) -> &'static str {
+    fn label(self, language: Language) -> &'static str {
         match self {
-            Self::Popular => "Популярное",
-            Self::Trending => "В тренде",
+            Self::Popular => language.text("Популярное", "Popular"),
+            Self::Trending => language.text("В тренде", "Trending"),
         }
     }
 }
@@ -100,7 +100,7 @@ pub struct CatalogListing {
     next_page: Option<u32>,
     pending: Option<CatalogRequest>,
     cached_start: Option<usize>,
-    error: Option<String>,
+    error: Option<UiText>,
     loaded: bool,
     scroll: ListState,
     columns: usize,
@@ -353,7 +353,10 @@ impl CatalogState {
         if page.next_page.is_some_and(|next| next <= request.page) {
             return self.apply_failure(
                 request,
-                "Каталог вернул некорректную следующую страницу. Повторите загрузку.",
+                UiText::localized(
+                    "Каталог вернул некорректную следующую страницу. Повторите загрузку.",
+                    "The catalog returned an invalid next page. Try loading it again.",
+                ),
             );
         }
         let listing = self.listing_mut(request.query.kind);
@@ -369,7 +372,7 @@ impl CatalogState {
     }
 
     /// An append error keeps existing cards and retries the same server page.
-    pub fn apply_failure(&mut self, request: &CatalogRequest, message: impl Into<String>) -> bool {
+    pub fn apply_failure(&mut self, request: &CatalogRequest, message: impl Into<UiText>) -> bool {
         let listing = self.listing_mut(request.query.kind);
         if listing.pending.as_ref() != Some(request) {
             return false;
@@ -514,7 +517,7 @@ impl KadrView {
                     .find(|genre| genre.slug == slug)
                     .map_or(slug, |genre| genre.name.as_str())
             })
-            .unwrap_or("Все жанры");
+            .unwrap_or(self.language().text("Все жанры", "All genres"));
         let mut sort_options = div().flex().flex_wrap().items_center().gap_2();
         for (index, sort) in [CatalogSort::Popular, CatalogSort::Trending]
             .into_iter()
@@ -522,7 +525,7 @@ impl KadrView {
         {
             sort_options = sort_options.child(self.choice(
                 ("catalog-sort", index),
-                sort.label(),
+                sort.label(self.language()),
                 Command::Catalog(kind, CatalogAction::Sort(sort)),
                 listing.query.sort == sort,
                 enabled,
@@ -536,28 +539,28 @@ impl KadrView {
             .gap_2()
             .child(self.button(
                 "catalog-genres",
-                format!("Жанр: {genre} ▾"),
+                crate::localized_format!(self.language(), "Жанр: {genre} ▾", "Genre: {genre} ▾"),
                 Command::Catalog(kind, CatalogAction::ToggleGenres),
                 listing.menu == Some(FilterMenu::Genres),
                 enabled,
                 cx,
             ))
-            .child(
-                self.button(
-                    "catalog-years",
-                    listing
-                        .query
-                        .year
-                        .map_or_else(|| "Год: любой ▾".into(), |year| format!("Год: {year} ▾")),
-                    Command::Catalog(kind, CatalogAction::ToggleYears),
-                    listing.menu == Some(FilterMenu::Years),
-                    enabled,
-                    cx,
+            .child(self.button(
+                "catalog-years",
+                listing.query.year.map_or_else(
+                    || self.language().text("Год: любой ▾", "Year: any ▾").into(),
+                    |year| {
+                        crate::localized_format!(self.language(), "Год: {year} ▾", "Year: {year} ▾")
+                    },
                 ),
-            );
+                Command::Catalog(kind, CatalogAction::ToggleYears),
+                listing.menu == Some(FilterMenu::Years),
+                enabled,
+                cx,
+            ));
 
         div()
-            .child(page_title(section.title()).mb_4())
+            .child(page_title(section.title(self.language())).mb_4())
             .child(
                 div()
                     .flex()
@@ -589,9 +592,9 @@ impl KadrView {
             .child(self.choice(
                 "catalog-filter-all",
                 if menu == FilterMenu::Genres {
-                    "Все жанры"
+                    self.language().text("Все жанры", "All genres")
                 } else {
-                    "Любой год"
+                    self.language().text("Любой год", "Any year")
                 },
                 Command::Catalog(
                     kind,
@@ -635,12 +638,18 @@ impl KadrView {
         let mut panel = tonal_panel(palette).items_start().mt_3().child(options);
         if menu == FilterMenu::Genres {
             let message = match &listing.genres_status {
-                GenresStatus::Loading => Some("Загружаем жанры…"),
-                GenresStatus::Error(message) => Some(message.as_str()),
-                GenresStatus::Unloaded => Some("Жанры ещё не загружены."),
-                GenresStatus::Ready if listing.genres.is_empty() => {
-                    Some("Каталог не вернул жанры.")
+                GenresStatus::Loading => {
+                    Some(self.language().text("Загружаем жанры…", "Loading genres…"))
                 }
+                GenresStatus::Error(message) => Some(message.as_str()),
+                GenresStatus::Unloaded => Some(
+                    self.language()
+                        .text("Жанры ещё не загружены.", "Genres haven’t loaded yet."),
+                ),
+                GenresStatus::Ready if listing.genres.is_empty() => Some(self.language().text(
+                    "Каталог не вернул жанры.",
+                    "The catalog returned no genres.",
+                )),
                 GenresStatus::Ready => None,
             };
             if let Some(message) = message {
@@ -653,7 +662,7 @@ impl KadrView {
                 if !matches!(listing.genres_status, GenresStatus::Loading) {
                     panel = panel.child(self.button(
                         "catalog-retry-genres",
-                        "Загрузить жанры",
+                        self.language().text("Загрузить жанры", "Load genres"),
                         Command::Emit(UiEvent::CatalogGenres(kind)),
                         false,
                         true,
@@ -666,12 +675,15 @@ impl KadrView {
                 div()
                     .text_size(px(12.))
                     .text_color(rgb(palette.muted))
-                    .child("Список годов пока недоступен."),
+                    .child(self.language().text(
+                        "Список годов пока недоступен.",
+                        "The year list is unavailable.",
+                    )),
             );
         }
         panel.child(self.button(
             "catalog-close-filters",
-            "Закрыть фильтр",
+            self.language().text("Закрыть фильтр", "Close filter"),
             Command::Catalog(kind, CatalogAction::CloseFilters),
             false,
             true,
@@ -690,30 +702,42 @@ impl KadrView {
             .text_size(px(12.))
             .text_color(rgb(palette.muted));
         if self.settings.is_none() {
-            return panel.child("Загружаем настройки…");
+            return panel.child(
+                self.language()
+                    .text("Загружаем настройки…", "Loading settings…"),
+            );
         }
         if !self.catalog_available {
-            return panel.child(CATALOG_UNAVAILABLE);
+            return panel.child(CATALOG_UNAVAILABLE.as_str(self.language()).to_owned());
         }
         if !enabled {
             return panel
-                .child("Каталог отключён. Включите его в настройках, чтобы смотреть подборки.")
-                .child(self.button(
-                    "catalog-open-settings",
-                    "Настройки каталога",
-                    Command::Emit(UiEvent::OpenSettings(Some(SettingsSection::Catalog))),
-                    false,
-                    true,
-                    cx,
-                ));
+                .child(self.language().text(
+                    "Каталог отключён. Включите его в настройках, чтобы смотреть подборки.",
+                    "Enable the catalog in Settings to browse collections.",
+                ))
+                .child(
+                    self.button(
+                        "catalog-open-settings",
+                        self.language()
+                            .text("Настройки каталога", "Catalog settings"),
+                        Command::Emit(UiEvent::OpenSettings(Some(SettingsSection::Catalog))),
+                        false,
+                        true,
+                        cx,
+                    ),
+                );
         }
         if listing.pending.is_some() {
             return panel.child(if listing.cached_start.is_some() {
-                "Обновляем каталог…"
+                self.language()
+                    .text("Обновляем каталог…", "Refreshing catalog…")
             } else if listing.items.is_empty() {
-                "Загружаем каталог…"
+                self.language()
+                    .text("Загружаем каталог…", "Loading catalog…")
             } else {
-                "Загружаем следующую страницу…"
+                self.language()
+                    .text("Загружаем следующую страницу…", "Loading the next page…")
             });
         }
         if let Some(error) = &listing.error {
@@ -722,15 +746,19 @@ impl KadrView {
                     div()
                         .text_color(rgb(palette.text))
                         .child(if listing.items.is_empty() {
-                            "Не удалось загрузить каталог"
+                            self.language()
+                                .text("Не удалось загрузить каталог", "Couldn’t load the catalog")
                         } else {
-                            "Не удалось загрузить следующую страницу"
+                            self.language().text(
+                                "Не удалось загрузить следующую страницу",
+                                "Couldn’t load the next page",
+                            )
                         }),
                 )
-                .child(error.clone())
+                .child(error.as_str(self.language()).to_owned())
                 .child(self.button(
                     "catalog-retry",
-                    "Повторить",
+                    self.language().text("Повторить", "Retry"),
                     Command::Catalog(kind, CatalogAction::Retry),
                     true,
                     true,
@@ -739,24 +767,36 @@ impl KadrView {
         }
         let panel = if listing.is_empty_result() {
             panel
-                .child("По этим фильтрам ничего не найдено.")
-                .child("Попробуйте другой жанр или год.")
+                .child(self.language().text(
+                    "По этим фильтрам ничего не найдено.",
+                    "No results for these filters.",
+                ))
+                .child(self.language().text(
+                    "Попробуйте другой жанр или год.",
+                    "Try a different genre or year.",
+                ))
         } else if listing.loaded && listing.items.is_empty() {
-            panel.child("На этой странице нет доступных карточек. Можно загрузить следующую.")
+            panel.child(self.language().text(
+                "На этой странице нет доступных карточек. Можно загрузить следующую.",
+                "There are no available titles on this page. You can load the next page.",
+            ))
         } else {
             panel
         };
         if listing.loaded && listing.next_page.is_some() {
             panel.child(self.button(
                 "catalog-load-more",
-                "Загрузить ещё",
+                self.language().text("Загрузить ещё", "Load more"),
                 Command::Catalog(kind, CatalogAction::LoadMore),
                 false,
                 true,
                 cx,
             ))
         } else if listing.loaded && !listing.items.is_empty() {
-            panel.child("Вы дошли до конца каталога.")
+            panel.child(self.language().text(
+                "Вы дошли до конца каталога.",
+                "You’ve reached the end of the catalog.",
+            ))
         } else {
             panel
         }

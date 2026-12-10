@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod catalog;
+pub mod language;
 pub mod proxy;
 pub mod session;
 pub mod source;

@@ -1,7 +1,9 @@
 //! Display-only state. Playback URLs and credentials belong to the controller.
 //! Metadata, public image URLs and user-configured cache paths are display data.
 
-use std::path::PathBuf;
+use std::{borrow::Cow, path::PathBuf};
+
+use crate::Language;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Section {
@@ -28,16 +30,16 @@ impl Section {
         Self::Transfers,
     ];
 
-    pub fn title(self) -> &'static str {
+    pub fn title(self, language: Language) -> &'static str {
         match self {
-            Self::Home => "Главная",
-            Self::Movies => "Фильмы",
-            Self::Shows => "Сериалы",
-            Self::Search => "Результаты поиска",
-            Self::Library => "Моя библиотека",
-            Self::History => "История",
-            Self::Sources => "Источники",
-            Self::Transfers => "Загрузки",
+            Self::Home => language.text("Главная", "Home"),
+            Self::Movies => language.text("Фильмы", "Movies"),
+            Self::Shows => language.text("Сериалы", "TV Shows"),
+            Self::Search => language.text("Результаты поиска", "Search results"),
+            Self::Library => language.text("Моя библиотека", "My Library"),
+            Self::History => language.text("История", "History"),
+            Self::Sources => language.text("Источники", "Sources"),
+            Self::Transfers => language.text("Загрузки", "Downloads"),
         }
     }
 
@@ -70,11 +72,11 @@ pub enum PlayerChoice {
 impl PlayerChoice {
     pub const ALL: [Self; 3] = [Self::Mpv, Self::Vlc, Self::Browser];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self, language: Language) -> &'static str {
         match self {
             Self::Mpv => "mpv",
             Self::Vlc => "VLC",
-            Self::Browser => "Браузер",
+            Self::Browser => language.text("Браузер", "Browser"),
         }
     }
 }
@@ -93,12 +95,12 @@ impl SourceKind {
         matches!(self, Self::Magnet | Self::TorrentFile)
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self, language: Language) -> &'static str {
         match self {
             Self::Http => "HTTP(S)",
             Self::Magnet => "Magnet",
             Self::TorrentFile => ".torrent",
-            Self::LocalFile => "Локальное видео",
+            Self::LocalFile => language.text("Локальное видео", "Local video"),
         }
     }
 }
@@ -117,29 +119,80 @@ pub enum StatusLevel {
     Error,
 }
 
+/// Display copy that can follow a language change after it has been published.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UiText {
+    Plain(String),
+    Localized {
+        russian: Cow<'static, str>,
+        english: Cow<'static, str>,
+    },
+}
+
+impl UiText {
+    pub const fn localized(russian: &'static str, english: &'static str) -> Self {
+        Self::Localized {
+            russian: Cow::Borrowed(russian),
+            english: Cow::Borrowed(english),
+        }
+    }
+
+    pub fn localized_owned(russian: String, english: String) -> Self {
+        Self::Localized {
+            russian: Cow::Owned(russian),
+            english: Cow::Owned(english),
+        }
+    }
+
+    pub fn as_str(&self, language: Language) -> &str {
+        match self {
+            Self::Plain(message) => message,
+            Self::Localized { russian, english } => language.text(russian, english),
+        }
+    }
+}
+
+impl Default for UiText {
+    fn default() -> Self {
+        Self::Plain(String::new())
+    }
+}
+
+impl From<String> for UiText {
+    fn from(message: String) -> Self {
+        Self::Plain(message)
+    }
+}
+
+impl From<&str> for UiText {
+    fn from(message: &str) -> Self {
+        Self::Plain(message.to_owned())
+    }
+}
+
 /// Human-readable, privacy-safe feedback supplied by the controller.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UiStatus {
     pub level: StatusLevel,
-    pub message: String,
+    pub message: UiText,
 }
 
 impl UiStatus {
-    pub fn info(message: impl Into<String>) -> Self {
+    pub fn info(message: impl Into<UiText>) -> Self {
         Self {
             level: StatusLevel::Info,
             message: message.into(),
         }
     }
 
-    pub fn warning(message: impl Into<String>) -> Self {
+    pub fn warning(message: impl Into<UiText>) -> Self {
         Self {
             level: StatusLevel::Warning,
             message: message.into(),
         }
     }
 
-    pub fn error(message: impl Into<String>) -> Self {
+    pub fn error(message: impl Into<UiText>) -> Self {
         Self {
             level: StatusLevel::Error,
             message: message.into(),
@@ -151,28 +204,31 @@ impl UiStatus {
 /// Messages must be safe for display, not raw errors from a URL/file API.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SectionState {
-    Unavailable(String),
-    Loading(String),
-    Empty(String),
-    Error(String),
+    Unavailable(UiText),
+    Loading(UiText),
+    Empty(UiText),
+    Error(UiText),
 }
 
 impl SectionState {
-    pub(crate) fn heading(&self) -> &'static str {
+    pub(crate) fn heading(&self, language: Language) -> &'static str {
         match self {
-            Self::Unavailable(_) => "Пока недоступно",
-            Self::Loading(_) => "Выполняется…",
-            Self::Empty(_) => "Здесь пока пусто",
-            Self::Error(_) => "Не удалось выполнить действие",
+            Self::Unavailable(_) => language.text("Пока недоступно", "Unavailable"),
+            Self::Loading(_) => language.text("Выполняется…", "Working…"),
+            Self::Empty(_) => language.text("Здесь пока пусто", "Nothing here yet"),
+            Self::Error(_) => language.text(
+                "Не удалось выполнить действие",
+                "Couldn’t complete the action",
+            ),
         }
     }
 
-    pub(crate) fn message(&self) -> &str {
+    pub(crate) fn message(&self, language: Language) -> &str {
         match self {
             Self::Unavailable(message)
             | Self::Loading(message)
             | Self::Empty(message)
-            | Self::Error(message) => message,
+            | Self::Error(message) => message.as_str(language),
         }
     }
 }
@@ -381,7 +437,7 @@ pub struct MediaCard {
     pub certification: Option<String>,
     pub kind: MediaKind,
     pub episodes: Vec<EpisodeRow>,
-    pub attribution: String,
+    pub attribution: UiText,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -421,19 +477,27 @@ pub struct SourceDiscovery {
 }
 
 impl SourceDiscovery {
-    pub(crate) fn heading(&self, has_rows: bool) -> &'static str {
+    pub(crate) fn heading(&self, has_rows: bool, language: Language) -> &'static str {
         match (
             self.pending > 0,
             has_rows,
             self.succeeded > 0,
             self.failures.is_empty(),
         ) {
-            (true, false, _, _) => "Поиск источников…",
-            (true, true, _, _) => "Источники найдены · поиск продолжается",
-            (false, _, false, false) => "Все провайдеры завершились с ошибкой",
-            (false, true, _, false) => "Поиск завершён частично",
-            (false, true, _, true) => "Поиск завершён",
-            (false, false, _, _) => "Источники не найдены",
+            (true, false, _, _) => language.text("Поиск источников…", "Finding sources…"),
+            (true, true, _, _) => language.text(
+                "Источники найдены · поиск продолжается",
+                "Sources found · still searching",
+            ),
+            (false, _, false, false) => language.text(
+                "Все провайдеры завершились с ошибкой",
+                "All providers failed",
+            ),
+            (false, true, _, false) => {
+                language.text("Поиск завершён частично", "Search completed with errors")
+            }
+            (false, true, _, true) => language.text("Поиск завершён", "Search complete"),
+            (false, false, _, _) => language.text("Источники не найдены", "No sources found"),
         }
     }
 }
@@ -455,7 +519,7 @@ pub struct LibraryRow {
     pub episode: Option<(u16, u16)>,
     pub title: String,
     pub poster_url: Option<String>,
-    pub details: String,
+    pub details: UiText,
     pub favorite: bool,
     /// Actual successful source open, independently of player telemetry.
     pub opened_at: Option<i64>,
@@ -594,21 +658,27 @@ impl Default for ShellModel {
         Self {
             section: Section::Home,
             states: Section::ALL.map(|section| {
-                SectionState::Empty(
-                    match section {
-                        Section::Search => "Введите название фильма или сериала.",
-                        Section::Library => "Библиотека пока пуста.",
-                        Section::History => "История пока пуста.",
-                        Section::Sources => {
-                            "Вставьте HTTP(S)- или magnet-ссылку либо откройте файл .torrent."
-                        }
-                        Section::Transfers => {
-                            "Загружайте фильмы и эпизоды из карточек, чтобы смотреть без сети."
-                        }
-                        _ => "Каталог ещё не загружен.",
+                SectionState::Empty(match section {
+                    Section::Search => UiText::localized(
+                        "Введите название фильма или сериала.",
+                        "Enter the name of a movie or TV show.",
+                    ),
+                    Section::Library => {
+                        UiText::localized("Библиотека пока пуста.", "Your library is empty.")
                     }
-                    .into(),
-                )
+                    Section::History => {
+                        UiText::localized("История пока пуста.", "Your history is empty.")
+                    }
+                    Section::Sources => UiText::localized(
+                        "Вставьте HTTP(S)- или magnet-ссылку либо откройте файл .torrent.",
+                        "Paste an HTTP(S) or magnet link, or open a .torrent file.",
+                    ),
+                    Section::Transfers => UiText::localized(
+                        "Загружайте фильмы и эпизоды из карточек, чтобы смотреть без сети.",
+                        "Download movies and episodes from their title pages to watch offline.",
+                    ),
+                    _ => crate::CATALOG_NOT_LOADED,
+                })
             }),
             default_player: PlayerChoice::Mpv,
             source: None,
@@ -617,10 +687,13 @@ impl Default for ShellModel {
             next_episode: None,
             preparing: false,
             session_stopping: false,
-            status: UiStatus::info("Откройте источник или найдите фильм в каталоге."),
+            status: UiStatus::info(UiText::localized(
+                "Откройте источник или найдите фильм в каталоге.",
+                "Open a source or find a movie in the catalog.",
+            )),
             movies: Vec::new(),
             shows: Vec::new(),
-            browse_state: SectionState::Empty("Каталог ещё не загружен.".into()),
+            browse_state: SectionState::Empty(crate::CATALOG_NOT_LOADED),
             media: None,
             sources: Vec::new(),
             source_discovery: None,
@@ -895,7 +968,7 @@ mod tests {
                 runtime_minutes: None,
                 screenshot_url: None,
             }],
-            attribution: String::new(),
+            attribution: UiText::default(),
         }
     }
 
@@ -1011,7 +1084,7 @@ mod tests {
             episode: None,
             title: "Own video".into(),
             poster_url: None,
-            details: String::new(),
+            details: UiText::default(),
             favorite: false,
             opened_at: Some(100),
             completed: false,
@@ -1228,21 +1301,30 @@ mod tests {
             pending: 2,
             ..SourceDiscovery::default()
         };
-        assert_eq!(discovery.heading(false), "Поиск источников…");
         assert_eq!(
-            discovery.heading(true),
+            discovery.heading(false, Language::Russian),
+            "Поиск источников…"
+        );
+        assert_eq!(
+            discovery.heading(true, Language::Russian),
             "Источники найдены · поиск продолжается"
         );
         discovery.pending = 0;
         discovery.succeeded = 2;
-        assert_eq!(discovery.heading(true), "Поиск завершён");
-        assert_eq!(discovery.heading(false), "Источники не найдены");
+        assert_eq!(discovery.heading(true, Language::Russian), "Поиск завершён");
+        assert_eq!(
+            discovery.heading(false, Language::Russian),
+            "Источники не найдены"
+        );
         discovery.failures.push("Provider unavailable".into());
         discovery.succeeded = 1;
-        assert_eq!(discovery.heading(true), "Поиск завершён частично");
+        assert_eq!(
+            discovery.heading(true, Language::Russian),
+            "Поиск завершён частично"
+        );
         discovery.succeeded = 0;
         assert_eq!(
-            discovery.heading(false),
+            discovery.heading(false, Language::Russian),
             "Все провайдеры завершились с ошибкой"
         );
     }
@@ -1259,15 +1341,27 @@ mod tests {
             notices: notices.clone(),
             failures: vec!["Indexer: недоступен".into()],
         };
-        assert_eq!(discovery.heading(false), "Поиск источников…");
+        assert_eq!(
+            discovery.heading(false, Language::Russian),
+            "Поиск источников…"
+        );
         discovery.pending = 0;
-        assert_eq!(discovery.heading(false), "Источники не найдены");
-        assert_eq!(discovery.heading(true), "Поиск завершён частично");
+        assert_eq!(
+            discovery.heading(false, Language::Russian),
+            "Источники не найдены"
+        );
+        assert_eq!(
+            discovery.heading(true, Language::Russian),
+            "Поиск завершён частично"
+        );
         assert_eq!(discovery.notices, notices);
         assert_eq!(discovery.failures, ["Indexer: недоступен"]);
         discovery.failures.clear();
-        assert_eq!(discovery.heading(true), "Поиск завершён");
-        assert_eq!(discovery.heading(false), "Источники не найдены");
+        assert_eq!(discovery.heading(true, Language::Russian), "Поиск завершён");
+        assert_eq!(
+            discovery.heading(false, Language::Russian),
+            "Источники не найдены"
+        );
         assert_eq!(discovery.notices, notices, "notices are not failures");
     }
 
@@ -1276,7 +1370,7 @@ mod tests {
         for (index, section) in Section::ALL.into_iter().enumerate() {
             assert_eq!(section.index(), index);
             assert!(!section.id().is_empty());
-            assert!(!section.title().is_empty());
+            assert!(!section.title(Language::Russian).is_empty());
             assert!(
                 Section::ALL[..index]
                     .iter()
@@ -1288,12 +1382,10 @@ mod tests {
     #[test]
     fn player_controls_have_unique_labels() {
         for (index, player) in PlayerChoice::ALL.into_iter().enumerate() {
-            assert!(!player.label().is_empty());
-            assert!(
-                PlayerChoice::ALL[..index]
-                    .iter()
-                    .all(|previous| previous.label() != player.label())
-            );
+            assert!(!player.label(Language::Russian).is_empty());
+            assert!(PlayerChoice::ALL[..index].iter().all(|previous| {
+                previous.label(Language::Russian) != player.label(Language::Russian)
+            }));
         }
     }
 
@@ -1306,8 +1398,8 @@ mod tests {
             SectionState::Error("Не удалось получить данные".into()),
         ];
         for state in states {
-            assert!(!state.heading().is_empty());
-            assert!(!state.message().is_empty());
+            assert!(!state.heading(Language::Russian).is_empty());
+            assert!(!state.message(Language::Russian).is_empty());
         }
     }
 

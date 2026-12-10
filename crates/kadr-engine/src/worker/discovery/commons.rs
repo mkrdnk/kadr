@@ -4,6 +4,7 @@ use kadr_catalog::commons;
 
 pub(super) struct Provider {
     pub proxy: Option<String>,
+    pub language: Language,
 }
 
 impl SourceProvider for Provider {
@@ -28,7 +29,12 @@ impl SourceProvider for Provider {
             Ok(())
         } else {
             Err(ProviderError::Failed(
-                "Проверьте адрес прокси каталога.".into(),
+                self.language
+                    .text(
+                        "Проверьте адрес прокси каталога.",
+                        "Check the catalog proxy address.",
+                    )
+                    .into(),
             ))
         }
     }

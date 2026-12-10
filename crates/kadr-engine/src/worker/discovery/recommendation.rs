@@ -10,7 +10,7 @@ impl Discovery {
         preferences: &crate::PlaybackPreferences,
         allowed: impl Fn(&MediaSource) -> bool,
     ) -> Option<usize> {
-        if crate::playback::validate_preferences(preferences).is_err() {
+        if crate::playback::validate_preferences(crate::Language::default(), preferences).is_err() {
             return None;
         }
         let state = self.current.as_ref()?;

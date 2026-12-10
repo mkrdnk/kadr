@@ -6,8 +6,9 @@ use gpui::{
 };
 
 use super::{
-    Command, DownloadState, KadrView, MediaCard, MediaKind, Palette, ResumeAction, ResumeRow,
-    Section, SectionState, UiEvent, body, cards::poster_title, icon, section_heading, tonal_panel,
+    Command, DownloadState, KadrView, Language, MediaCard, MediaKind, Palette, ResumeAction,
+    ResumeRow, Section, SectionState, UiEvent, body, cards::poster_title, icon, section_heading,
+    tonal_panel,
 };
 
 pub(super) const RESUME_CARD_WIDTH: f32 = 144.;
@@ -29,7 +30,14 @@ impl KadrView {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(inputs.home_search.clone()))
-                    .child(self.button("home-search", "Найти", Command::HomeSearch, true, true, cx))
+                    .child(self.button(
+                        "home-search",
+                        self.language().text("Найти", "Find"),
+                        Command::HomeSearch,
+                        true,
+                        true,
+                        cx,
+                    ))
                     .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                         if event.keystroke.key == "enter" && !event.is_held {
                             this.run_command(&Command::HomeSearch, cx);
@@ -52,10 +60,22 @@ impl KadrView {
                 .children(self.home_downloads(layout, cx));
         }
         home.when(!self.model.movies.is_empty(), |home| {
-            home.child(self.cinema_row("Фильмы", Section::Movies, &self.model.movies, layout, cx))
+            home.child(self.cinema_row(
+                self.language().text("Фильмы", "Movies"),
+                Section::Movies,
+                &self.model.movies,
+                layout,
+                cx,
+            ))
         })
         .when(!self.model.shows.is_empty(), |home| {
-            home.child(self.cinema_row("Сериалы", Section::Shows, &self.model.shows, layout, cx))
+            home.child(self.cinema_row(
+                self.language().text("Сериалы", "TV Shows"),
+                Section::Shows,
+                &self.model.shows,
+                layout,
+                cx,
+            ))
         })
         .when(
             self.model.movies.is_empty() && self.model.shows.is_empty(),
@@ -68,8 +88,16 @@ impl KadrView {
         tonal_panel(palette)
             .when(self.model.resume.is_empty(), |panel| {
                 panel
-                    .child(section_heading("Откройте видео"))
-                    .child(body(palette, "Вставьте ссылку или выберите файл .torrent."))
+                    .child(section_heading(
+                        self.language().text("Откройте видео", "Open a video"),
+                    ))
+                    .child(body(
+                        palette,
+                        self.language().text(
+                            "Вставьте ссылку или выберите файл .torrent.",
+                            "Paste a link or select a .torrent file.",
+                        ),
+                    ))
             })
             .when(!self.model.resume.is_empty(), |panel| panel.mt_6())
             .child(
@@ -79,7 +107,7 @@ impl KadrView {
                     .gap_2()
                     .child(self.button(
                         "home-open-source",
-                        "Открыть источник…",
+                        self.language().text("Открыть источник…", "Open Source…"),
                         Command::OpenSource,
                         true,
                         true,
@@ -87,7 +115,7 @@ impl KadrView {
                     ))
                     .child(self.button(
                         "home-library",
-                        Section::Library.title(),
+                        Section::Library.title(self.language()),
                         Command::Navigate(Section::Library),
                         false,
                         true,
@@ -95,7 +123,7 @@ impl KadrView {
                     ))
                     .child(self.button(
                         "home-downloads",
-                        Section::Transfers.title(),
+                        Section::Transfers.title(self.language()),
                         Command::Navigate(Section::Transfers),
                         false,
                         true,
@@ -120,7 +148,7 @@ impl KadrView {
         Some(
             div()
                 .mt(px(27.))
-                .child(section_heading("Скачано").mb_3())
+                .child(section_heading(self.language().text("Скачано", "Downloaded")).mb_3())
                 .child(
                     div()
                         .grid()
@@ -207,7 +235,11 @@ impl KadrView {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(kicker(palette, "ПРОДОЛЖИТЬ ПРОСМОТР"))
+                    .child(kicker(
+                        palette,
+                        self.language()
+                            .text("ПРОДОЛЖИТЬ ПРОСМОТР", "CONTINUE WATCHING"),
+                    ))
                     .child(
                         div()
                             .max_w(px(650.))
@@ -223,7 +255,7 @@ impl KadrView {
                             .gap_2()
                             .child(self.button(
                                 "cinema-hero-action",
-                                resume_action(row),
+                                resume_action(self.language(), row),
                                 Command::Emit(event),
                                 true,
                                 enabled,
@@ -242,10 +274,17 @@ impl KadrView {
                                         .justify_between()
                                         .text_size(px(10.))
                                         .text_color(rgb(palette.muted))
-                                        .child(format!("Просмотрено {}", time_label(position)))
-                                        .child(format!(
+                                        .child(crate::localized_format!(
+                                            self.language(),
+                                            "Просмотрено {}",
+                                            "Watched {}",
+                                            time_label(self.language(), position)
+                                        ))
+                                        .child(crate::localized_format!(
+                                            self.language(),
                                             "Осталось {}",
-                                            time_label(duration - position)
+                                            "{} remaining",
+                                            time_label(self.language(), duration - position)
                                         )),
                                 )
                                 .child(
@@ -266,7 +305,15 @@ impl KadrView {
                         )
                     })
                     .when_some(unknown_duration(row), |hero, position| {
-                        hero.child(body(palette, format!("Позиция {}", time_label(position))))
+                        hero.child(body(
+                            palette,
+                            crate::localized_format!(
+                                self.language(),
+                                "Позиция {}",
+                                "At {}",
+                                time_label(self.language(), position)
+                            ),
+                        ))
                     }),
             )
     }
@@ -299,7 +346,7 @@ impl KadrView {
                         .mb_2()
                         .child(self.choice(
                             "resume-scroll-left",
-                            "Левее",
+                            self.language().text("Левее", "Scroll left"),
                             Command::ScrollResume(-1),
                             false,
                             true,
@@ -307,7 +354,7 @@ impl KadrView {
                         ))
                         .child(self.choice(
                             "resume-scroll-right",
-                            "Правее",
+                            self.language().text("Правее", "Scroll right"),
                             Command::ScrollResume(1),
                             false,
                             true,
@@ -390,7 +437,7 @@ impl KadrView {
                     div()
                         .text_xs()
                         .text_color(rgb(palette.muted))
-                        .child(resume_caption(row)),
+                        .child(resume_caption(self.language(), row)),
                 ),
             )
             .child(
@@ -403,7 +450,7 @@ impl KadrView {
     fn resume_hide(&self, row: &ResumeRow, cx: &mut Context<Self>) -> Stateful<Div> {
         self.choice(
             (ElementId::from("resume-hide"), row.media_id.clone()),
-            "Скрыть",
+            self.language().text("Скрыть", "Hide"),
             Command::Emit(row.hide_event()),
             false,
             true,
@@ -421,11 +468,14 @@ impl KadrView {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(body(palette, format!("Скрыто: {title}")))
+                .child(body(
+                    palette,
+                    crate::localized_format!(self.language(), "Скрыто: {title}", "Hidden: {title}"),
+                ))
                 .child(
                     self.button(
                         "resume-undo",
-                        "Вернуть",
+                        self.language().text("Вернуть", "Undo"),
                         Command::Emit(UiEvent::SetResumeHidden {
                             media_id: media_id.clone(),
                             hidden: false,
@@ -472,7 +522,7 @@ impl KadrView {
                         } else {
                             "cinema-all-movies"
                         },
-                        "Все ›",
+                        self.language().text("Все ›", "See all ›"),
                         Command::Navigate(section),
                         false,
                         true,
@@ -506,7 +556,10 @@ impl KadrView {
                         .py_4()
                         .text_size(px(12.))
                         .text_color(rgb(palette.muted))
-                        .child("Здесь появятся названия из каталога."),
+                        .child(self.language().text(
+                            "Здесь появятся названия из каталога.",
+                            "Titles from the catalog will appear here.",
+                        )),
                 )
             })
     }
@@ -525,15 +578,18 @@ impl KadrView {
         self.poster_action(("cinema-card", index), Command::Emit(event), enabled, cx)
             .child(self.cinema_poster(media, width))
             .child(poster_title(media.title.clone()).mt_2())
-            .when_some(card_metadata(media, show_kind), |card, metadata| {
-                card.child(
-                    div()
-                        .mt_1()
-                        .text_size(px(10.))
-                        .text_color(rgb(palette.muted))
-                        .child(metadata),
-                )
-            })
+            .when_some(
+                card_metadata(self.language(), media, show_kind),
+                |card, metadata| {
+                    card.child(
+                        div()
+                            .mt_1()
+                            .text_size(px(10.))
+                            .text_color(rgb(palette.muted))
+                            .child(metadata),
+                    )
+                },
+            )
     }
 
     pub(super) fn cinema_poster(&self, media: &MediaCard, width: f32) -> Div {
@@ -546,8 +602,13 @@ impl KadrView {
         tonal_panel(palette)
             .mt_6()
             .items_start()
-            .child(section_heading(self.model.browse_state.heading()))
-            .child(body(palette, self.model.browse_state.message()))
+            .child(section_heading(
+                self.model.browse_state.heading(self.language()),
+            ))
+            .child(body(
+                palette,
+                self.model.browse_state.message(self.language()),
+            ))
             .child(
                 div()
                     .flex()
@@ -556,9 +617,11 @@ impl KadrView {
                     .child(self.button(
                         "cinema-load",
                         match self.model.browse_state {
-                            SectionState::Loading(_) => "Загрузка…",
-                            SectionState::Error(_) => "Повторить",
-                            _ => "Загрузить каталог",
+                            SectionState::Loading(_) => {
+                                self.language().text("Загрузка…", "Loading…")
+                            }
+                            SectionState::Error(_) => self.language().text("Повторить", "Retry"),
+                            _ => self.language().text("Загрузить каталог", "Load catalog"),
                         },
                         Command::Emit(UiEvent::Browse),
                         true,
@@ -567,7 +630,7 @@ impl KadrView {
                     ))
                     .child(self.button(
                         "cinema-search",
-                        "Поиск",
+                        self.language().text("Поиск", "Search"),
                         Command::OpenSearch,
                         false,
                         true,
@@ -634,23 +697,23 @@ fn kicker(palette: Palette, text: impl Into<String>) -> Div {
         .child(text.into())
 }
 
-fn kind_label(kind: MediaKind) -> &'static str {
+fn kind_label(language: Language, kind: MediaKind) -> &'static str {
     match kind {
-        MediaKind::Movie => "Фильм",
-        MediaKind::Series => "Сериал",
+        MediaKind::Movie => language.text("Фильм", "Movie"),
+        MediaKind::Series => language.text("Сериал", "TV show"),
     }
 }
 
-pub(super) fn metadata(media: &MediaCard) -> String {
+pub(super) fn metadata(language: Language, media: &MediaCard) -> String {
     match media.year {
-        Some(year) => format!("{year} · {}", kind_label(media.kind)),
-        None => kind_label(media.kind).into(),
+        Some(year) => format!("{year} · {}", kind_label(language, media.kind)),
+        None => kind_label(language, media.kind).into(),
     }
 }
 
-fn card_metadata(media: &MediaCard, show_kind: bool) -> Option<String> {
+fn card_metadata(language: Language, media: &MediaCard, show_kind: bool) -> Option<String> {
     if show_kind {
-        Some(metadata(media))
+        Some(metadata(language, media))
     } else {
         media.year.map(|year| year.to_string())
     }
@@ -687,38 +750,54 @@ fn episode_label((season, episode): (u16, u16)) -> String {
     format!("S{season:02}E{episode:02}")
 }
 
-fn resume_action(row: &ResumeRow) -> &'static str {
+fn resume_action(language: Language, row: &ResumeRow) -> &'static str {
     match row.action {
-        ResumeAction::Continue { .. } => "Продолжить",
-        ResumeAction::NextEpisode => "Следующая серия",
+        ResumeAction::Continue { .. } => language.text("Продолжить", "Continue"),
+        ResumeAction::NextEpisode => language.text("Следующая серия", "Next episode"),
     }
 }
 
-fn resume_caption(row: &ResumeRow) -> String {
+fn resume_caption(language: Language, row: &ResumeRow) -> String {
     match row.action {
         ResumeAction::Continue {
             position,
             duration: Some(duration),
         } => {
-            format!("Осталось {}", time_label(duration.saturating_sub(position)))
+            crate::localized_format!(
+                language,
+                "Осталось {}",
+                "{} remaining",
+                time_label(language, duration.saturating_sub(position))
+            )
         }
         ResumeAction::Continue {
             position,
             duration: None,
         } => {
-            format!("Позиция {}", time_label(position))
+            crate::localized_format!(
+                language,
+                "Позиция {}",
+                "At {}",
+                time_label(language, position)
+            )
         }
-        ResumeAction::NextEpisode => resume_action(row).into(),
+        ResumeAction::NextEpisode => resume_action(language, row).into(),
     }
 }
 
-fn time_label(seconds: u64) -> String {
+fn time_label(language: Language, seconds: u64) -> String {
     if seconds < 60 {
-        format!("{seconds} сек")
+        crate::localized_format!(language, "{seconds} сек", "{seconds} sec")
     } else if seconds < 3600 {
-        format!("{} мин", seconds / 60)
+        crate::localized_format!(language, "{} мин", "{} min", seconds / 60)
     } else {
-        format!("{} ч {} мин", seconds / 3600, (seconds % 3600) / 60)
+        crate::localized_format!(
+            language,
+            "{} ч {} мин",
+            "{} hr {} min",
+            seconds / 3600,
+            (seconds % 3600) / 60
+        )
     }
 }
 
@@ -753,7 +832,7 @@ mod tests {
             backdrop_url: None,
             kind: MediaKind::Movie,
             episodes: vec![],
-            attribution: String::new(),
+            attribution: crate::UiText::default(),
         }
     }
 
@@ -767,7 +846,10 @@ mod tests {
             },
         );
         assert_eq!(measured_progress(&incomplete), Some((15, 60)));
-        assert_eq!(resume_caption(&incomplete), "Осталось 45 сек");
+        assert_eq!(
+            resume_caption(Language::Russian, &incomplete),
+            "Осталось 45 сек"
+        );
         let unknown = row(
             "film",
             ResumeAction::Continue {
@@ -776,23 +858,35 @@ mod tests {
             },
         );
         assert_eq!(measured_progress(&unknown), None);
-        assert_eq!(resume_caption(&unknown), "Позиция 15 сек");
+        assert_eq!(
+            resume_caption(Language::Russian, &unknown),
+            "Позиция 15 сек"
+        );
         let mut next = row("series", ResumeAction::NextEpisode);
         next.episode = Some((2, 1));
         assert_eq!(resume_title(&next), "series · S02E01");
         assert_eq!(next.open_event(), UiEvent::OpenNextEpisode("series".into()));
-        assert_eq!(resume_caption(&next), "Следующая серия");
+        assert_eq!(resume_caption(Language::Russian, &next), "Следующая серия");
     }
 
     #[test]
     fn card_metadata_omits_redundant_kind_and_absent_year() {
         let mut item = media("Title", None, None);
-        assert_eq!(card_metadata(&item, true).as_deref(), Some("Фильм"));
-        assert_eq!(card_metadata(&item, false), None);
+        assert_eq!(
+            card_metadata(Language::Russian, &item, true).as_deref(),
+            Some("Фильм")
+        );
+        assert_eq!(card_metadata(Language::Russian, &item, false), None);
         item.year = Some(2024);
         item.kind = MediaKind::Series;
-        assert_eq!(card_metadata(&item, true).as_deref(), Some("2024 · Сериал"));
-        assert_eq!(card_metadata(&item, false).as_deref(), Some("2024"));
+        assert_eq!(
+            card_metadata(Language::Russian, &item, true).as_deref(),
+            Some("2024 · Сериал")
+        );
+        assert_eq!(
+            card_metadata(Language::Russian, &item, false).as_deref(),
+            Some("2024")
+        );
     }
 
     #[test]
@@ -809,8 +903,11 @@ mod tests {
 
     #[test]
     fn display_values_do_not_invent_metadata_or_round_to_hours() {
-        assert_eq!(metadata(&media("Title", None, None)), "Фильм");
-        assert_eq!(time_label(59), "59 сек");
-        assert_eq!(time_label(3660), "1 ч 1 мин");
+        assert_eq!(
+            metadata(Language::Russian, &media("Title", None, None)),
+            "Фильм"
+        );
+        assert_eq!(time_label(Language::Russian, 59), "59 сек");
+        assert_eq!(time_label(Language::Russian, 3660), "1 ч 1 мин");
     }
 }

@@ -15,19 +15,24 @@ use kadr_engine::{
     SubtitlePreference, ThemePreference as EngineTheme, UserSettings, WindowBounds,
 };
 use kadr_ui::{
-    KadrView, UiStatus,
+    KadrView, Language, UiStatus,
     settings_window::{
-        SETTINGS_WINDOW_TITLE, SettingsAction, SettingsCacheFolderChoice, SettingsCacheLimit,
-        SettingsCacheStats, SettingsChange, SettingsDownloadClearPreview,
-        SettingsDownloadClearRequest, SettingsField, SettingsIntent, SettingsModel, SettingsPlayer,
-        SettingsProvider, SettingsSection, SettingsStatus, SettingsValues, SettingsWindow,
-        ThemePreference,
+        SettingsAction, SettingsCacheFolderChoice, SettingsCacheLimit, SettingsCacheStats,
+        SettingsChange, SettingsDownloadClearPreview, SettingsDownloadClearRequest, SettingsField,
+        SettingsIntent, SettingsModel, SettingsPlayer, SettingsProvider, SettingsSection,
+        SettingsStatus, SettingsValues, SettingsWindow, ThemePreference, settings_window_title,
     },
 };
 
 use super::Desktop;
 
-const UNAVAILABLE: &str = "Медиаядро недоступно или занято. Попробуйте снова.";
+fn unavailable(cx: &App) -> &'static str {
+    crate::interface_language(cx).text(
+        "Медиаядро недоступно или занято. Попробуйте снова.",
+        "The media engine is busy or unavailable. Try again.",
+    )
+}
+
 const REPOSITORY: &str = "https://github.com/mkrdnk/kadr";
 
 #[derive(Clone, Copy)]
@@ -169,7 +174,12 @@ impl SettingsController {
         let model = self.model(playback_active);
         if self.model.as_ref() != Some(&model) {
             self.model = Some(model.clone());
-            let _ = window.update(cx, |view, _, cx| view.update_model(model, cx));
+            let _ = window.update(cx, |view, window, cx| {
+                if view.language() != model.values.language {
+                    window.set_window_title(settings_window_title(model.values.language));
+                }
+                view.update_model(model, cx);
+            });
         }
         let deferred = self
             .snapshot
@@ -228,13 +238,13 @@ impl SettingsController {
         self.download_clear_confirmation = None;
         self.refresh(false, cx);
         for origin in std::mem::take(&mut self.download_clear_previews) {
-            self.show_download_clear_preview(origin, Err(UNAVAILABLE.into()), cx);
+            self.show_download_clear_preview(origin, Err(unavailable(cx).into()), cx);
         }
         while !self.download_clear_results.is_empty() {
-            self.finish_download_clear(Err(UNAVAILABLE.into()), cx);
+            self.finish_download_clear(Err(unavailable(cx).into()), cx);
         }
         for (_, target) in std::mem::take(&mut self.pending) {
-            self.status(target, SettingsStatus::Error(UNAVAILABLE.into()), cx);
+            self.status(target, SettingsStatus::Error(unavailable(cx).into()), cx);
         }
     }
 
@@ -310,7 +320,7 @@ fn cache_folder<'a>(snapshot: &'a SettingsState, settings: &'a UserSettings) -> 
         .unwrap_or(&snapshot.default_cache_directory)
 }
 
-fn window_options(cx: &App, saved: Option<WindowBounds>) -> WindowOptions {
+fn window_options(cx: &App, saved: Option<WindowBounds>, title: &'static str) -> WindowOptions {
     let bounds = saved
         .filter(|bounds| {
             [bounds.x, bounds.y, bounds.width, bounds.height]
@@ -336,7 +346,7 @@ fn window_options(cx: &App, saved: Option<WindowBounds>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(410.), px(370.))),
-        ..crate::desktop_window_options(cx, SETTINGS_WINDOW_TITLE)
+        ..crate::desktop_window_options(cx, title)
     }
 }
 
@@ -354,7 +364,7 @@ pub(super) fn open(
         if desktop.preferences.app_state.is_none() {
             if desktop.closed {
                 main.update(cx, |view, cx| {
-                    view.set_status(UiStatus::error(UNAVAILABLE), cx)
+                    view.set_status(UiStatus::error(unavailable(cx)), cx)
                 });
             } else {
                 desktop.preferences.open_on_ready = Some(section);
@@ -375,7 +385,7 @@ pub(super) fn open(
     {
         return;
     }
-    let (model, options, section) = {
+    let (model, bounds, section) = {
         let desktop = state.borrow();
         let settings = &desktop.preferences;
         (
@@ -384,13 +394,15 @@ pub(super) fn open(
                     || main.read(cx).is_preparing()
                     || main.read(cx).is_session_stopping(),
             ),
-            window_options(cx, settings.current_bounds()),
+            settings.current_bounds(),
             section.unwrap_or_else(|| ui_section(settings.current_section())),
         )
     };
+    let title = settings_window_title(model.values.language);
+    let options = window_options(cx, bounds, title);
     let weak = Rc::downgrade(state);
     let result = cx.open_window(options, |window, cx| {
-        window.set_window_title(SETTINGS_WINDOW_TITLE);
+        window.set_window_title(title);
         let handle = WindowHandle::new(window.window_handle().window_id());
         window.on_next_frame(|window, _| window.activate_window());
         #[cfg(target_os = "macos")]
@@ -443,7 +455,13 @@ pub(super) fn open(
         Err(error) => {
             eprintln!("Не удалось открыть настройки: {error:#}");
             main.update(cx, |view, cx| {
-                view.set_status(UiStatus::error("Не удалось открыть окно настроек."), cx)
+                view.set_status(
+                    UiStatus::error(kadr_ui::UiText::localized(
+                        "Не удалось открыть окно настроек.",
+                        "Couldn’t open the settings window.",
+                    )),
+                    cx,
+                )
             });
         }
     }
@@ -522,7 +540,7 @@ fn submit(
     } else {
         desktop
             .preferences
-            .status(target, SettingsStatus::Error(UNAVAILABLE.into()), cx);
+            .status(target, SettingsStatus::Error(unavailable(cx).into()), cx);
     }
 }
 
@@ -551,7 +569,7 @@ fn handle_intent(
         SettingsIntent::SectionSelected(section) => store_section(&mut desktop, *section),
         SettingsIntent::Change(change) => {
             let target = Target::Field(change.field());
-            match patch(change) {
+            match patch(crate::interface_language(cx), change) {
                 Ok(patch) => submit(
                     &mut desktop,
                     target,
@@ -611,7 +629,7 @@ fn preview_download_clear(desktop: &mut Desktop, origin: DownloadClearRequest, c
     } else {
         desktop
             .preferences
-            .show_download_clear_preview(origin, Err(UNAVAILABLE.into()), cx);
+            .show_download_clear_preview(origin, Err(unavailable(cx).into()), cx);
     }
 }
 
@@ -630,7 +648,7 @@ fn confirm_download_clear(desktop: &mut Desktop, origin: DownloadClearRequest, c
     } else {
         desktop.preferences.status(
             CLEAR_DOWNLOADS_ACTION,
-            SettingsStatus::Error(UNAVAILABLE.into()),
+            SettingsStatus::Error(unavailable(cx).into()),
             cx,
         );
     }
@@ -640,7 +658,11 @@ fn run_action(desktop: &mut Desktop, action: SettingsAction, cx: &mut App) {
     let target = Target::Action(action);
     let preferences = &desktop.preferences;
     let completed = SettingsStatus::Applied;
-    let missing_path = SettingsStatus::Error("Путь недоступен.".into());
+    let missing_path = SettingsStatus::Error(
+        crate::interface_language(cx)
+            .text("Путь недоступен.", "The path is unavailable.")
+            .into(),
+    );
     let status = match action {
         SettingsAction::Reset(section) => {
             return submit(
@@ -758,8 +780,13 @@ fn choose_folder(
     cx: &mut App,
 ) {
     let prompt = match action {
-        SettingsAction::ChooseCacheFolder => "Каталог временного видеокэша",
-        SettingsAction::ChooseDownloadsFolder => "Папка скачанного",
+        SettingsAction::ChooseCacheFolder => crate::interface_language(cx).text(
+            "Каталог временного видеокэша",
+            "Temporary video cache folder",
+        ),
+        SettingsAction::ChooseDownloadsFolder => {
+            crate::interface_language(cx).text("Папка скачанного", "Download folder")
+        }
         _ => unreachable!("directory picker action"),
     };
     let target = Target::Action(action);
@@ -788,7 +815,14 @@ fn choose_folder(
                 },
                 _ => desktop.preferences.status(
                     target,
-                    SettingsStatus::Error("Не удалось открыть диалог выбора каталога.".into()),
+                    SettingsStatus::Error(
+                        crate::interface_language(cx)
+                            .text(
+                                "Не удалось открыть диалог выбора каталога.",
+                                "Couldn’t open the folder picker.",
+                            )
+                            .into(),
+                    ),
                     cx,
                 ),
             }
@@ -828,7 +862,7 @@ fn confirm_cache_folder(
     let Some(snapshot) = &preferences.snapshot else {
         preferences.status(
             CACHE_FOLDER_ACTION,
-            SettingsStatus::Error(UNAVAILABLE.into()),
+            SettingsStatus::Error(unavailable(cx).into()),
             cx,
         );
         return;
@@ -891,7 +925,14 @@ fn finish_cache_folder(desktop: &mut Desktop, choice: SettingsCacheFolderChoice,
     }) {
         preferences.status(
             CACHE_FOLDER_ACTION,
-            SettingsStatus::Error("Папка кэша изменилась. Выберите папку снова.".into()),
+            SettingsStatus::Error(
+                crate::interface_language(cx)
+                    .text(
+                        "Папка кэша изменилась. Выберите папку снова.",
+                        "The cache folder changed. Choose it again.",
+                    )
+                    .into(),
+            ),
             cx,
         );
         return;
@@ -930,6 +971,7 @@ fn submit_cache_folder(desktop: &mut Desktop, patch: SettingsPatch, cx: &mut App
 pub(super) fn values(settings: &UserSettings) -> SettingsValues {
     use PlayerChoice::{Auto, Explicit};
     SettingsValues {
+        language: settings.language,
         theme: match settings.theme {
             EngineTheme::System => ThemePreference::System,
             EngineTheme::Light => ThemePreference::Light,
@@ -960,13 +1002,14 @@ pub(super) fn values(settings: &UserSettings) -> SettingsValues {
     }
 }
 
-fn patch(change: &SettingsChange) -> Result<SettingsPatch, &'static str> {
+fn patch(language: Language, change: &SettingsChange) -> Result<SettingsPatch, &'static str> {
     Ok(match change {
         SettingsChange::Theme(theme) => SettingsPatch::Theme(match theme {
             ThemePreference::System => EngineTheme::System,
             ThemePreference::Light => EngineTheme::Light,
             ThemePreference::Dark => EngineTheme::Dark,
         }),
+        SettingsChange::Language(language) => SettingsPatch::Language(*language),
         SettingsChange::Player(player) => SettingsPatch::DefaultPlayer(match player {
             SettingsPlayer::Auto => PlayerChoice::Auto,
             SettingsPlayer::Mpv => PlayerChoice::Explicit(PlayerPreference::Mpv),
@@ -980,7 +1023,9 @@ fn patch(change: &SettingsChange) -> Result<SettingsPatch, &'static str> {
                     quality
                         .strip_suffix('p')
                         .and_then(|height| height.parse().ok())
-                        .ok_or("Недопустимое качество видео.")
+                        .ok_or(
+                            language.text("Недопустимое качество видео.", "Invalid video quality."),
+                        )
                 })
                 .transpose()?,
         ),
@@ -1111,7 +1156,7 @@ mod tests {
             };
             assert_eq!(values(&settings).theme, ui);
             assert_eq!(
-                patch(&SettingsChange::Theme(ui)),
+                patch(Language::Russian, &SettingsChange::Theme(ui)),
                 Ok(SettingsPatch::Theme(engine))
             );
         }

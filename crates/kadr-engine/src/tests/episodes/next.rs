@@ -311,6 +311,7 @@ async fn selected_stream_rechecks_legacy_payload_and_retains_unselected_bytes() 
         ..EngineOptions::default()
     };
     let mut stream = crate::playback::Stream::torrent(
+        Language::Russian,
         &prepared,
         0,
         &cache,
@@ -326,10 +327,16 @@ async fn selected_stream_rechecks_legacy_payload_and_retains_unselected_bytes() 
     assert_eq!(fs::read(payload.join("later.mkv")).unwrap(), other);
     fs::write(payload.join("Own.S01E01.mp4"), &video).unwrap();
 
-    let mut stream =
-        crate::playback::Stream::torrent(&prepared, 0, &cache, options, CancellationToken::new())
-            .await
-            .unwrap();
+    let mut stream = crate::playback::Stream::torrent(
+        Language::Russian,
+        &prepared,
+        0,
+        &cache,
+        options,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
     assert!(stream.torrent.as_ref().unwrap().selected_file_ready());
     stream.stop().await;
     drop(stream);

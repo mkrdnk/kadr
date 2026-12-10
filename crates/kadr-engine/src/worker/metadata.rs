@@ -116,6 +116,7 @@ impl Cache {
 
     async fn refresh<T, F>(
         &self,
+        language: Language,
         key: String,
         allow_cache: bool,
         cancel: &CancellationToken,
@@ -150,7 +151,7 @@ impl Cache {
             }
             Err(error) => match cached {
                 Some(value) => Update::Unchanged(value),
-                None => Update::Finished(Err(settings::catalog_error(error))),
+                None => Update::Finished(Err(settings::catalog_error(language, error))),
             },
         };
         deliver(update);
@@ -187,6 +188,7 @@ impl Worker {
         let cache = self.metadata.clone();
         let client = self.catalog.clone();
         let revision = self.catalog_revision;
+        let language = self.settings.language;
         let output = self.catalog_results.clone();
         let allow_cache = self.settings.catalog_enabled && self.trakt_id.is_some();
         self.catalog_jobs.spawn(async move {
@@ -202,6 +204,7 @@ impl Worker {
             };
             cache
                 .refresh(
+                    language,
                     key,
                     allow_cache,
                     &cancel,
@@ -225,6 +228,7 @@ impl Worker {
         let cache = self.metadata.clone();
         let allow_cache = self.settings.catalog_enabled && self.trakt_id.is_some();
         let revision = self.catalog_revision;
+        let language = self.settings.language;
         let output = self.catalog_results.clone();
         self.catalog_jobs.spawn(async move {
             let key = format!("trakt:details:{id}");
@@ -271,7 +275,7 @@ impl Worker {
                     }
                 }
                 (Err(error), None) => {
-                    CatalogAnswer::Details(request, Err(settings::catalog_error(error)))
+                    CatalogAnswer::Details(request, Err(settings::catalog_error(language, error)))
                 }
                 _ => return,
             };
@@ -308,6 +312,7 @@ mod tests {
         let refresh = tokio::spawn(async move {
             cache
                 .refresh(
+                    Language::Russian,
                     HOME.into(),
                     true,
                     &CancellationToken::new(),
@@ -333,6 +338,7 @@ mod tests {
         let mut events = Vec::new();
         cache
             .refresh(
+                Language::Russian,
                 HOME.into(),
                 true,
                 &CancellationToken::new(),

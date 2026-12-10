@@ -69,7 +69,7 @@ impl Search {
 impl KadrView {
     pub(super) fn init_inputs(&mut self, cx: &mut Context<Self>) {
         input::init(cx);
-        let inputs = screens::Inputs::new(cx);
+        let inputs = screens::Inputs::new(self.language(), cx);
         self.search.subscriptions = [
             (Surface::Quick, &inputs.quick_search),
             (Surface::Page, &inputs.page_search),
@@ -220,14 +220,21 @@ impl KadrView {
     }
 
     pub(super) fn search_settings_changed(&mut self, cx: &mut Context<Self>) {
+        let language = self.language();
         self.cancel_search(Surface::Quick, cx);
         self.cancel_search(Surface::Page, cx);
         if self.catalog_enabled() {
             for query in [&mut self.search.quick, &mut self.search.page] {
                 query.results.clear();
                 if !query.text.trim().is_empty() {
-                    query.status =
-                        Status::Error("Маршрут каталога изменён. Повторите запрос.".into());
+                    query.status = Status::Error(
+                        language
+                            .text(
+                                "Маршрут каталога изменён. Повторите запрос.",
+                                "The catalog connection changed. Try again.",
+                            )
+                            .into(),
+                    );
                 }
             }
             self.search.selected = None;
@@ -433,7 +440,7 @@ impl KadrView {
         let query = &self.search.page;
         let header = page(palette, layout)
             .pb_4()
-            .child(page_title("Результаты поиска").mb_3())
+            .child(page_title(self.language().text("Результаты поиска", "Search results")).mb_3())
             .child(
                 div()
                     .flex()
@@ -447,7 +454,7 @@ impl KadrView {
                     )
                     .child(self.button(
                         "page-search-submit",
-                        "Найти",
+                        self.language().text("Найти", "Find"),
                         Command::Search,
                         true,
                         true,
@@ -496,9 +503,14 @@ impl KadrView {
     fn search_feedback(&self, query: &Query, cx: &mut Context<Self>) -> Option<Div> {
         let palette = self.palette;
         let message = match &query.status {
-            Status::Idle if query.text.trim().is_empty() => "Введите название фильма или сериала.",
-            Status::Idle | Status::Loading => "Поиск…",
-            Status::Ready if query.results.is_empty() => "Ничего не найдено",
+            Status::Idle if query.text.trim().is_empty() => self.language().text(
+                "Введите название фильма или сериала.",
+                "Enter the name of a movie or TV show.",
+            ),
+            Status::Idle | Status::Loading => self.language().text("Поиск…", "Searching…"),
+            Status::Ready if query.results.is_empty() => {
+                self.language().text("Ничего не найдено", "No results")
+            }
             Status::Ready => return None,
             Status::Error(message) => {
                 return Some(
@@ -507,7 +519,7 @@ impl KadrView {
                         .child(body(palette, message.clone()))
                         .child(self.button(
                             "title-search-retry",
-                            "Повторить",
+                            self.language().text("Повторить", "Retry"),
                             Command::RetrySearch,
                             false,
                             true,
@@ -537,7 +549,7 @@ impl KadrView {
             )
             .child(self.button(
                 "quick-search-submit",
-                "Найти",
+                self.language().text("Найти", "Find"),
                 Command::Search,
                 true,
                 true,
@@ -585,7 +597,10 @@ impl KadrView {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(media.title.clone()),
                                 )
-                                .child(body(palette, super::cinema::metadata(media))),
+                                .child(body(
+                                    palette,
+                                    super::cinema::metadata(self.language(), media),
+                                )),
                         )
                 },
             ));
@@ -598,9 +613,21 @@ impl KadrView {
             .px(px(14.))
             .py(px(7.))
             .bg(rgb(palette.panel))
-            .child(hint(palette, "↑ ↓", "Выбрать"))
-            .child(hint(palette, "↵", "Найти / открыть"))
-            .child(hint(palette, "Esc", "Закрыть"));
+            .child(hint(
+                palette,
+                "↑ ↓",
+                self.language().text("Выбрать", "Select"),
+            ))
+            .child(hint(
+                palette,
+                "↵",
+                self.language().text("Найти / открыть", "Find / Open"),
+            ))
+            .child(hint(
+                palette,
+                "Esc",
+                self.language().text("Закрыть", "Close"),
+            ));
         modal::surface(
             palette,
             width,

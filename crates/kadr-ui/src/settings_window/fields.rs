@@ -1,4 +1,4 @@
-use crate::RateLimit;
+use crate::{Language, RateLimit};
 
 use super::{SettingsCacheLimit, SettingsChange, SettingsField, SettingsModel, SettingsSection};
 
@@ -36,44 +36,51 @@ impl EditField {
         }
     }
 
-    pub(super) const fn placeholder(self) -> &'static str {
+    pub(super) const fn placeholder(self, language: Language) -> &'static str {
         match self {
-            Self::Audio => "Авто",
-            Self::Download | Self::Upload => "МиБ/с",
-            Self::MaxPeers => "От 1 до 4096",
-            Self::Proxy => "Прямое соединение",
-            Self::CacheLimit => "ГиБ",
+            Self::Audio => language.text("Авто", "Auto"),
+            Self::Download | Self::Upload => language.text("МиБ/с", "MiB/s"),
+            Self::MaxPeers => language.text("От 1 до 4096", "1 to 4096"),
+            Self::Proxy => language.text("Прямое соединение", "Direct connection"),
+            Self::CacheLimit => language.text("ГиБ", "GiB"),
         }
     }
 
     pub(super) fn value(self, model: &SettingsModel) -> String {
-        fn rate(limit: RateLimit) -> String {
+        fn rate(limit: RateLimit, language: Language) -> String {
             match limit {
-                RateLimit::Bps(bytes) => format_units(bytes, MIB),
+                RateLimit::Bps(bytes) => format_units(bytes, MIB, language),
                 _ => String::new(),
             }
         }
 
         match self {
             Self::Audio => model.values.audio.clone().unwrap_or_default(),
-            Self::Download => rate(model.values.download),
-            Self::Upload => rate(model.values.upload),
+            Self::Download => rate(model.values.download, model.values.language),
+            Self::Upload => rate(model.values.upload, model.values.language),
             Self::MaxPeers => model.values.max_peers.to_string(),
             Self::Proxy => model.values.proxy.clone().unwrap_or_default(),
             Self::CacheLimit => match model.values.cache_limit {
                 SettingsCacheLimit::Auto => String::new(),
-                SettingsCacheLimit::Fixed(bytes) => format_units(bytes, GIB),
+                SettingsCacheLimit::Fixed(bytes) => format_units(bytes, GIB, model.values.language),
             },
         }
     }
 
-    pub(super) fn parse(self, value: &str) -> Result<SettingsChange, &'static str> {
+    pub(super) fn parse(
+        self,
+        value: &str,
+        language: Language,
+    ) -> Result<SettingsChange, &'static str> {
         let value = value.trim();
         let optional = || (!value.is_empty()).then(|| value.to_owned());
         Ok(match self {
             Self::Audio => {
                 if !value.is_empty() && !valid_language(value) {
-                    return Err("Введите код языка, например ru, en или pt-BR.");
+                    return Err(language.text(
+                        "Введите код языка, например ru, en или pt-BR.",
+                        "Enter a language code, such as ru, en, or pt-BR.",
+                    ));
                 }
                 SettingsChange::Audio(optional())
             }
@@ -81,7 +88,10 @@ impl EditField {
             Self::Download | Self::Upload => {
                 let bytes = parse_units(value, MIB)
                     .filter(|&bytes| (16_384..=u64::from(u32::MAX)).contains(&bytes))
-                    .ok_or("Введите скорость от 0,015625 МиБ/с и меньше 4096 МиБ/с.")?;
+                    .ok_or(language.text(
+                        "Введите скорость от 0,015625 МиБ/с и меньше 4096 МиБ/с.",
+                        "Enter a speed of at least 0.015625 MiB/s and below 4096 MiB/s.",
+                    ))?;
                 let limit = RateLimit::Bps(bytes);
                 if self == Self::Download {
                     SettingsChange::Download(limit)
@@ -94,13 +104,19 @@ impl EditField {
                     .parse::<u16>()
                     .ok()
                     .filter(|value| (1..=4096).contains(value))
-                    .ok_or("Введите целое число от 1 до 4096.")?;
+                    .ok_or(language.text(
+                        "Введите целое число от 1 до 4096.",
+                        "Enter a whole number from 1 to 4096.",
+                    ))?;
                 SettingsChange::MaxPeers(peers)
             }
             Self::CacheLimit => {
                 let bytes = parse_units(value, GIB)
                     .filter(|&bytes| (MIB..=i64::MAX as u64).contains(&bytes))
-                    .ok_or("Введите объём в ГиБ. Минимальный размер — 1 МиБ (0,0009765625 ГиБ).")?;
+                    .ok_or(language.text(
+                        "Введите объём в ГиБ. Минимальный размер — 1 МиБ (0,0009765625 ГиБ).",
+                        "Enter a size in GiB. The minimum is 1 MiB (0.0009765625 GiB).",
+                    ))?;
                 SettingsChange::CacheLimit(SettingsCacheLimit::Fixed(bytes))
             }
         })
@@ -137,11 +153,11 @@ impl Draft {
 }
 
 /// Retain exact byte counts from manually edited settings when displaying units.
-fn format_units(bytes: u64, unit: u64) -> String {
+fn format_units(bytes: u64, unit: u64, language: Language) -> String {
     let mut formatted = (bytes / unit).to_string();
     let mut remaining = bytes % unit;
     if remaining != 0 {
-        formatted.push(',');
+        formatted.push_str(language.text(",", "."));
         while remaining != 0 {
             remaining *= 10;
             formatted.push(char::from(b'0' + (remaining / unit) as u8));
@@ -182,15 +198,21 @@ fn parse_units(value: &str, unit: u64) -> Option<u64> {
     bytes.checked_add(rounded_bytes.try_into().ok()?)
 }
 
-pub(super) fn disk_value(bytes: Option<u64>) -> String {
+pub(super) fn disk_value(language: Language, bytes: Option<u64>) -> String {
     bytes.map_or_else(
-        || "Нет данных".into(),
+        || language.text("Нет данных", "No data").into(),
         |bytes| {
             let hundredths = (u128::from(bytes) * 100 + u128::from(GIB / 2)) / u128::from(GIB);
             if bytes > 0 && hundredths == 0 {
-                return "< 0,01 ГиБ".into();
+                return language.text("< 0,01 ГиБ", "< 0.01 GiB").into();
             }
-            format!("{},{:02} ГиБ", hundredths / 100, hundredths % 100)
+            crate::localized_format!(
+                language,
+                "{},{:02} ГиБ",
+                "{}.{:02} GiB",
+                hundredths / 100,
+                hundredths % 100
+            )
         },
     )
 }
@@ -211,67 +233,117 @@ pub(super) enum Setting {
 }
 
 impl Setting {
-    pub(super) const fn title(self) -> &'static str {
+    pub(super) const fn title(self, language: Language) -> &'static str {
         match self {
             Self::Field(field) => match field {
-                SettingsField::Theme => "Тема",
-                SettingsField::Player => "Плеер",
-                SettingsField::Quality => "Качество видео",
-                SettingsField::Audio => "Язык аудио",
-                SettingsField::Subtitles => "Субтитры",
-                SettingsField::PrefetchNextEpisode => "Предзагрузка следующей серии",
-                SettingsField::CatalogEnabled => "Внешний каталог",
-                SettingsField::TorrentsEnabled => "Обмен BitTorrent",
-                SettingsField::Download => "Лимит загрузки",
-                SettingsField::Upload => "Лимит отдачи",
-                SettingsField::MaxPeers => "Максимум пиров",
-                SettingsField::Proxy => "Прокси",
-                SettingsField::CacheLimit => "Размер кэша",
-                SettingsField::CacheFolder => "Папка кэша",
+                SettingsField::Theme => language.text("Тема", "Theme"),
+                SettingsField::Language => language.text("Язык интерфейса", "Interface language"),
+                SettingsField::Player => language.text("Плеер", "Player"),
+                SettingsField::Quality => language.text("Качество видео", "Video quality"),
+                SettingsField::Audio => language.text("Язык аудио", "Audio language"),
+                SettingsField::Subtitles => language.text("Субтитры", "Subtitles"),
+                SettingsField::PrefetchNextEpisode => {
+                    language.text("Предзагрузка следующей серии", "Prefetch next episode")
+                }
+                SettingsField::CatalogEnabled => language.text("Внешний каталог", "Online catalog"),
+                SettingsField::TorrentsEnabled => {
+                    language.text("Обмен BitTorrent", "BitTorrent sharing")
+                }
+                SettingsField::Download => language.text("Лимит загрузки", "Download limit"),
+                SettingsField::Upload => language.text("Лимит отдачи", "Upload limit"),
+                SettingsField::MaxPeers => language.text("Максимум пиров", "Maximum peers"),
+                SettingsField::Proxy => language.text("Прокси", "Proxy"),
+                SettingsField::CacheLimit => language.text("Размер кэша", "Cache size"),
+                SettingsField::CacheFolder => language.text("Папка кэша", "Cache folder"),
             },
-            Self::Providers => "Поставщики данных",
-            Self::Disk => "Место на диске",
-            Self::ClearCache => "Очистка кэша",
-            Self::DownloadsFolder => "Папка скачанного",
-            Self::ClearDownloads => "Скачанные видео",
-            Self::ClearHistory => "Очистка истории",
-            Self::Config => "Файл настроек",
+            Self::Providers => language.text("Поставщики данных", "Data providers"),
+            Self::Disk => language.text("Место на диске", "Disk space"),
+            Self::ClearCache => language.text("Очистка кэша", "Cache cleanup"),
+            Self::DownloadsFolder => language.text("Папка скачанного", "Download folder"),
+            Self::ClearDownloads => language.text("Скачанные видео", "Downloaded videos"),
+            Self::ClearHistory => language.text("Очистка истории", "Watch history"),
+            Self::Config => language.text("Файл настроек", "Settings file"),
             Self::Application => "Kadr",
-            Self::Notices => "Лицензии сторонних компонентов",
-            Self::Reset(_) => "Сброс настроек раздела",
+            Self::Notices => {
+                language.text("Лицензии сторонних компонентов", "Third-party licenses")
+            }
+            Self::Reset(_) => language.text("Сброс настроек раздела", "Reset section settings"),
         }
     }
 
-    fn keywords(self) -> &'static str {
+    fn keywords(self, language: Language) -> &'static str {
         match self {
             Self::Field(field) => match field {
-                SettingsField::Theme => {
-                    "оформление внешний вид системная светлая тёмная темная theme"
+                SettingsField::Theme => language.text(
+                    "оформление внешний вид системная светлая тёмная темная theme",
+                    "appearance system light dark theme",
+                ),
+                SettingsField::Language => {
+                    "язык интерфейса русский английский language Russian English"
                 }
-                SettingsField::Player => "mpv vlc браузер player",
-                SettingsField::Quality => "разрешение 720p 1080p 2160p 4k",
-                SettingsField::Audio => "звук озвучка дорожка",
-                SettingsField::PrefetchNextEpisode => "следующий эпизод буфер",
-                SettingsField::CatalogEnabled => "trakt popcorn метаданные",
-                SettingsField::TorrentsEnabled => "торрент torrent согласие",
-                SettingsField::Download => "скачивание скорость миБ",
-                SettingsField::Upload => "выгрузка скорость раздача миБ",
-                SettingsField::MaxPeers => "лимит соединения участники",
+                SettingsField::Player => {
+                    language.text("mpv vlc браузер player", "mpv vlc browser player")
+                }
+                SettingsField::Quality => language.text(
+                    "разрешение 720p 1080p 2160p 4k",
+                    "resolution 720p 1080p 2160p 4k",
+                ),
+                SettingsField::Audio => {
+                    language.text("звук озвучка дорожка", "sound audio track dub")
+                }
+                SettingsField::PrefetchNextEpisode => {
+                    language.text("следующий эпизод буфер", "next episode buffer")
+                }
+                SettingsField::CatalogEnabled => {
+                    language.text("trakt popcorn метаданные", "trakt popcorn metadata")
+                }
+                SettingsField::TorrentsEnabled => {
+                    language.text("торрент torrent согласие", "torrent sharing permission")
+                }
+                SettingsField::Download => {
+                    language.text("скачивание скорость миБ", "downloading speed mib")
+                }
+                SettingsField::Upload => language.text(
+                    "выгрузка скорость раздача миБ",
+                    "uploading speed seeding mib",
+                ),
+                SettingsField::MaxPeers => {
+                    language.text("лимит соединения участники", "limit connections peers")
+                }
                 SettingsField::Proxy => "proxy http https socks5",
-                SettingsField::CacheLimit => "лимит объём гиб",
-                SettingsField::CacheFolder => "каталог путь директория кеша",
+                SettingsField::CacheLimit => language.text("лимит объём гиб", "limit size gib"),
+                SettingsField::CacheFolder => {
+                    language.text("каталог путь директория кеша", "path directory cache")
+                }
                 SettingsField::Subtitles => "",
             },
-            Self::Providers => "trakt popcorn источники атрибуция",
-            Self::Disk => "занято свободно объём",
-            Self::ClearCache => "очистить удалить кеш",
-            Self::DownloadsFolder => "каталог путь директория загрузок",
-            Self::ClearDownloads => "очистить скачанное удалить загрузки",
-            Self::ClearHistory => "очистить удалить просмотры",
-            Self::Config => "settings.toml конфигурация открыть копировать путь восстановить",
-            Self::Application => "версия github лицензия",
-            Self::Notices => "third party notices зависимости",
-            Self::Reset(_) => "по умолчанию сбросить",
+            Self::Providers => language.text(
+                "trakt popcorn источники атрибуция",
+                "trakt popcorn sources attribution",
+            ),
+            Self::Disk => language.text("занято свободно объём", "used free space size storage"),
+            Self::ClearCache => language.text("очистить удалить кеш", "clear delete cache"),
+            Self::DownloadsFolder => language.text(
+                "каталог путь директория загрузок",
+                "path directory downloads",
+            ),
+            Self::ClearDownloads => language.text(
+                "очистить скачанное удалить загрузки",
+                "clear delete downloads",
+            ),
+            Self::ClearHistory => {
+                language.text("очистить удалить просмотры", "clear delete watch history")
+            }
+            Self::Config => language.text(
+                "settings.toml конфигурация открыть копировать путь восстановить",
+                "settings.toml configuration open copy path recover",
+            ),
+            Self::Application => language.text("версия github лицензия", "version github license"),
+            Self::Notices => language.text(
+                "third party notices зависимости",
+                "third party notices dependencies",
+            ),
+            Self::Reset(_) => language.text("по умолчанию сбросить", "restore defaults reset"),
         }
     }
 }
@@ -315,24 +387,24 @@ pub(super) fn settings(section: SettingsSection) -> &'static [Setting] {
             ClearHistory,
             Setting::Reset(SettingsSection::Cache),
         ],
-        SettingsSection::About => &[Field(Theme), Application, Config, Notices],
+        SettingsSection::About => &[Field(Theme), Field(Language), Application, Config, Notices],
     }
 }
 
-pub(super) fn matching(section: SettingsSection, query: &str) -> Vec<Setting> {
+pub(super) fn matching(language: Language, section: SettingsSection, query: &str) -> Vec<Setting> {
     fn normalized(text: &str) -> String {
         text.to_lowercase().replace('ё', "е")
     }
     let query = normalized(query);
-    let section_title = normalized(section.title());
+    let section_title = normalized(section.title(language));
     settings(section)
         .iter()
         .copied()
         .filter(|setting| {
             let haystack = normalized(&format!(
                 "{section_title} {} {}",
-                setting.title(),
-                setting.keywords(),
+                setting.title(language),
+                setting.keywords(language),
             ));
             query.split_whitespace().all(|word| haystack.contains(word))
         })
@@ -346,16 +418,16 @@ mod tests {
     #[test]
     fn searches_multiple_words_across_section_and_setting_titles() {
         assert_eq!(
-            matching(SettingsSection::Network, "СЕТЬ ПРоксИ"),
+            matching(Language::Russian, SettingsSection::Network, "СЕТЬ ПРоксИ"),
             [Setting::Field(SettingsField::Proxy)]
         );
         assert_eq!(
-            matching(SettingsSection::Cache, "объем кЭша"),
+            matching(Language::Russian, SettingsSection::Cache, "объем кЭша"),
             [Setting::Field(SettingsField::CacheLimit)]
         );
-        assert!(matching(SettingsSection::Catalog, "Trakt ID").is_empty());
+        assert!(matching(Language::Russian, SettingsSection::Catalog, "Trakt ID").is_empty());
         assert_eq!(
-            matching(SettingsSection::About, "  "),
+            matching(Language::Russian, SettingsSection::About, "  "),
             settings(SettingsSection::About)
         );
     }
@@ -365,19 +437,44 @@ mod tests {
         let theme = Setting::Field(SettingsField::Theme);
         assert_eq!(settings(SettingsSection::About).first(), Some(&theme));
         assert_eq!(
-            matching(SettingsSection::About, "приложение темная"),
+            matching(
+                Language::Russian,
+                SettingsSection::About,
+                "приложение темная"
+            ),
             [theme]
+        );
+    }
+
+    #[test]
+    fn interface_language_is_searchable_in_both_languages() {
+        let field = Setting::Field(SettingsField::Language);
+        assert_eq!(
+            matching(Language::Russian, SettingsSection::About, "язык интерфейса"),
+            [field]
+        );
+        assert_eq!(
+            matching(
+                Language::English,
+                SettingsSection::About,
+                "interface language"
+            ),
+            [field]
         );
     }
 
     #[test]
     fn downloads_controls_are_searchable_in_cache_and_data() {
         assert_eq!(
-            matching(SettingsSection::Cache, "папка загрузок"),
+            matching(Language::Russian, SettingsSection::Cache, "папка загрузок"),
             [Setting::DownloadsFolder]
         );
         assert_eq!(
-            matching(SettingsSection::Cache, "очистить скачанное"),
+            matching(
+                Language::Russian,
+                SettingsSection::Cache,
+                "очистить скачанное"
+            ),
             [Setting::ClearDownloads]
         );
     }
@@ -386,7 +483,12 @@ mod tests {
     fn settings_units_round_trip_legacy_byte_counts() {
         for unit in [MIB, GIB] {
             for bytes in [1, 16_384, 10 * MIB + 3, u32::MAX.into(), i64::MAX as u64] {
-                assert_eq!(parse_units(&format_units(bytes, unit), unit), Some(bytes));
+                for language in [Language::Russian, Language::English] {
+                    assert_eq!(
+                        parse_units(&format_units(bytes, unit, language), unit),
+                        Some(bytes)
+                    );
+                }
             }
         }
         assert_eq!(parse_units("1,5", MIB), Some(MIB + MIB / 2));
@@ -399,13 +501,33 @@ mod tests {
 
     #[test]
     fn validates_limits_before_emitting_changes() {
-        assert!(EditField::Download.parse("0").is_err());
-        assert!(EditField::Upload.parse("0,015625").is_ok());
-        assert!(EditField::Download.parse("4096").is_err());
-        assert!(EditField::CacheLimit.parse("0,0009").is_err());
-        assert!(EditField::CacheLimit.parse("0,0009765625").is_ok());
-        assert!(EditField::MaxPeers.parse("4096").is_ok());
-        assert!(EditField::MaxPeers.parse("4097").is_err());
+        assert!(EditField::Download.parse("0", Language::Russian).is_err());
+        assert!(
+            EditField::Upload
+                .parse("0,015625", Language::Russian)
+                .is_ok()
+        );
+        assert!(
+            EditField::Download
+                .parse("4096", Language::Russian)
+                .is_err()
+        );
+        assert!(
+            EditField::CacheLimit
+                .parse("0,0009", Language::Russian)
+                .is_err()
+        );
+        assert!(
+            EditField::CacheLimit
+                .parse("0,0009765625", Language::Russian)
+                .is_ok()
+        );
+        assert!(EditField::MaxPeers.parse("4096", Language::Russian).is_ok());
+        assert!(
+            EditField::MaxPeers
+                .parse("4097", Language::Russian)
+                .is_err()
+        );
     }
 
     #[test]

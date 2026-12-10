@@ -70,12 +70,18 @@ impl SearchState {
         }
     }
 
-    fn record_tracker_empty(&mut self, had_topics: bool) {
+    fn record_tracker_empty(&mut self, had_topics: bool, language: Language) {
         self.notices.push(
             if had_topics {
-                "RuTracker нашёл темы, но они не подходят для выбранного фильма или эпизода."
+                language.text(
+                    "RuTracker нашёл темы, но они не подходят для выбранного фильма или эпизода.",
+                    "RuTracker found topics that don’t match the selected title or episode.",
+                )
             } else {
-                "RuTracker не нашёл тем по запрошенным названиям."
+                language.text(
+                    "RuTracker не нашёл тем по запрошенным названиям.",
+                    "RuTracker found no topics matching the requested titles.",
+                )
             }
             .into(),
         );
@@ -86,11 +92,12 @@ impl SearchState {
         provider: &str,
         batch: ProviderBatch,
         storage: &mut Storage,
+        language: Language,
     ) -> kadr_storage::Result<()> {
         let rows = matched(&self.query, provider, batch.rows);
         let tracker_empty = provider == "rutracker" && rows.is_empty();
         if tracker_empty {
-            self.record_tracker_empty(batch.had_results);
+            self.record_tracker_empty(batch.had_results, language);
         }
         let key = self.cache_key(provider);
         let cached = if !allows_disk_cache(provider) || batch.from_cache {
@@ -275,7 +282,12 @@ impl SourceProvider for RuTrackerProvider {
                     .search_after_login_required(&self.vault, query, cancel)
                     .await
                     .map_err(tracker_error)?,
-                other => other.map_err(|err| tracker_error(err.into()))?,
+                other => other.map_err(|err| {
+                    tracker_error(tracker::PrepareError::from_tracker(
+                        self.account.language,
+                        err,
+                    ))
+                })?,
             };
             let mut batch = tracker_batch(outcome, query);
             if query.kind == MediaKind::Movie {
@@ -417,11 +429,13 @@ impl Worker {
         popcorn_only: bool,
         download_tracker: Option<&tracker::Account>,
     ) -> ProviderRegistry {
+        let language = self.settings.language;
         let mut registry = ProviderRegistry::default();
         if popcorn_only {
             if self.settings.catalog_enabled && self.settings.network.torrents_enabled {
                 registry.register(popcorn::Provider {
                     index: kadr_catalog::popcorn::Index::Popcorn,
+                    language,
                     proxy: self.settings.catalog_proxy.clone(),
                 });
             }
@@ -430,6 +444,7 @@ impl Worker {
         if self.settings.catalog_enabled && self.source_preferences.commons_enabled {
             registry.register(commons::Provider {
                 proxy: self.settings.catalog_proxy.clone(),
+                language,
             });
         }
         let target = PlaybackTarget {
@@ -455,12 +470,18 @@ impl Worker {
             Ok(Some(source)) => source.manual_source().ok().map(|s| (s, None)),
             Ok(None) => None,
             Err(_) => {
-                self.status(Level::Warning, "Не удалось прочитать сохранённый источник.");
+                self.status(
+                    Level::Warning,
+                    language.text(
+                        "Не удалось прочитать сохранённый источник.",
+                        "Couldn’t read the saved source.",
+                    ),
+                );
                 None
             }
         });
         if let Some((input, hash)) = local
-            && let Ok(provider) = manual::ManualProvider::new(query.clone(), input, hash)
+            && let Ok(provider) = manual::ManualProvider::new(query.clone(), input, hash, language)
         {
             registry.register(provider);
         }
@@ -489,6 +510,7 @@ impl Worker {
                 ] {
                     registry.register(popcorn::Provider {
                         index,
+                        language,
                         proxy: self.settings.catalog_proxy.clone(),
                     });
                 }
@@ -499,6 +521,7 @@ impl Worker {
                         config,
                         position,
                         self.settings.catalog_proxy.as_deref(),
+                        language,
                     ));
                 }
             }
@@ -507,15 +530,19 @@ impl Worker {
     }
 
     pub(super) fn resolve_sources(&mut self, token: CancellationToken, force: bool) {
+        let language = self.settings.language;
         let Some(media) = &self.media else {
             self.source_error(
                 Level::Warning,
-                "Сначала откройте карточку фильма или эпизода.",
+                language.text(
+                    "Сначала откройте карточку фильма или эпизода.",
+                    "Open a movie or episode first.",
+                ),
             );
             return;
         };
         let Some(query) = MediaQuery::from_media(media, self.catalog_episode().as_ref()) else {
-            self.source_error(Level::Warning, "Для поиска откройте фильм из Trakt или выберите эпизод сериала. Свой источник можно открыть без каталога.");
+            self.source_error(Level::Warning, language.text("Для поиска откройте фильм из Trakt или выберите эпизод сериала. Свой источник можно открыть без каталога.", "Open a Trakt movie or select a TV episode to search. You can also open your own source."));
             return;
         };
         let key = query_key(&query);
@@ -541,7 +568,7 @@ impl Worker {
             && self.settings.catalog_enabled
             && self.settings.network.torrents_enabled
             && query.external.imdb_id.is_none();
-        let imdb_notice = "В карточке нет IMDb ID для поиска по киноиндексам. Откройте карточку в каталоге Trakt или выберите другой источник.";
+        let imdb_notice = language.text("В карточке нет IMDb ID для поиска по киноиндексам. Откройте карточку в каталоге Trakt или выберите другой источник.", "This title has no IMDb ID for searching movie indexes. Open it in the Trakt catalog or choose a different source.");
         let mut previous_magnets = self
             .discovery
             .current
@@ -551,7 +578,7 @@ impl Worker {
             .unwrap_or_default();
         if providers.is_empty() {
             self.source_error(Level::Warning, if popcorn_missing_id { imdb_notice } else {
-                "Нет включённых поставщиков для этого фильма или эпизода. Проверьте настройки источников или откройте свой файл или ссылку."
+                language.text("Нет включённых поставщиков для этого фильма или эпизода. Проверьте настройки источников или откройте свой файл или ссылку.", "No providers are enabled for this movie or episode. Check source settings or open your own file or link.")
             });
             return;
         }
@@ -628,7 +655,7 @@ impl Worker {
                             // card metadata, perform a fresh search.
                             if provider.id() != "rutracker" || was_empty || !rows.is_empty() {
                                 if provider.id() == "rutracker" && was_empty {
-                                    state.record_tracker_empty(false);
+                                    state.record_tracker_empty(false, language);
                                 }
                                 if provider.id() == "rutracker" {
                                     // The descriptor cache never contains private links. Reuse
@@ -649,7 +676,10 @@ impl Worker {
                     }
                     Err(_) => self.status(
                         Level::Warning,
-                        "Кэш источников недоступен; выполняется сетевой поиск.",
+                        language.text(
+                            "Кэш источников недоступен; выполняется сетевой поиск.",
+                            "The source cache is unavailable. Searching online.",
+                        ),
                     ),
                     Ok(None) => {}
                 }
@@ -686,6 +716,7 @@ impl Worker {
     }
 
     pub(super) fn provider_answer(&mut self, answer: ProviderResult) {
+        let language = self.settings.language;
         if answer.id == "rutracker" {
             // The foreground receiver now owns the result, including any successful
             // login after an unauthenticated prefetch. Never replay the old failure.
@@ -710,14 +741,15 @@ impl Worker {
                     state.succeeded -= 1;
                 }
                 cache_failed = state
-                    .accept_live_batch(&answer.id, batch, &mut self.storage)
+                    .accept_live_batch(&answer.id, batch, &mut self.storage, language)
                     .is_err();
             }
             Err(_) if had_cached => {}
             Err(error) => {
-                state
-                    .failures
-                    .insert(answer.id, format!("{}: {}", answer.name, error.message()));
+                state.failures.insert(
+                    answer.id,
+                    format!("{}: {}", answer.name, error.message(language)),
+                );
                 if let ProviderError::Login(message) = error {
                     login = Some(message);
                 }
@@ -726,7 +758,13 @@ impl Worker {
         self.discovery.rank(&self.source_preferences);
         self.publish_discovery();
         if cache_failed {
-            self.status(Level::Warning, "Не удалось сохранить результаты в кэше.");
+            self.status(
+                Level::Warning,
+                language.text(
+                    "Не удалось сохранить результаты в кэше.",
+                    "Couldn’t cache the search results.",
+                ),
+            );
         }
         if let Some(message) = login {
             self.request_tracker_discovery_login(message);
@@ -734,6 +772,7 @@ impl Worker {
     }
 
     pub(super) fn set_source_preferences(&mut self, mut preferences: crate::SourcePreferences) {
+        let language = self.settings.language;
         self.tracker_search.cancel();
         self.discovery.clear();
         self.reset_tracker_prompt();
@@ -755,9 +794,12 @@ impl Worker {
                 self.download_network_changed(false, true);
                 self.publish_downloads();
             }
-            self.status(Level::Info, "Настройки источников сохранены.");
+            self.status(
+                Level::Info,
+                language.text("Настройки источников сохранены.", "Source settings saved."),
+            );
         } else {
-            self.status(Level::Error, "Настройки источников не сохранены. Проверьте адреса, названия и имена переменных API-ключей.");
+            self.status(Level::Error, language.text("Настройки источников не сохранены. Проверьте адреса, названия и имена переменных API-ключей.", "Couldn’t save source settings. Check the addresses, names, and API key variable names."));
         }
         self.send(Event::SourcePreferences(self.source_preferences.clone()));
     }
@@ -789,6 +831,7 @@ impl Worker {
     }
 
     pub(super) async fn choose_offer(&mut self, index: usize, cancel: CancellationToken) {
+        let language = self.settings.language;
         let source = self
             .discovery
             .current
@@ -796,7 +839,13 @@ impl Worker {
             .and_then(|s| s.ranked.iter().find(|(handle, _)| *handle == index))
             .map(|(_, s)| s.clone());
         let Some(source) = source else {
-            self.source_error(Level::Error, "Источник больше недоступен; повторите поиск.");
+            self.source_error(
+                Level::Error,
+                language.text(
+                    "Источник больше недоступен; повторите поиск.",
+                    "The source is no longer available. Search again.",
+                ),
+            );
             return;
         };
         if let Some(episode) = self
@@ -844,14 +893,23 @@ impl Worker {
                     self.select_source(manual, None, None, source.seeds, false, cancel)
                         .await
                 }
-                Err(_) => self.source_error(Level::Error, "Некорректный URI источника."),
+                Err(_) => self.source_error(
+                    Level::Error,
+                    language.text("Некорректный URI источника.", "Invalid source URI."),
+                ),
             },
             Locator::TorrentFile(path) => match ManualSource::torrent_file(path) {
                 Ok(manual) => {
                     self.select_source(manual, None, None, source.seeds, false, cancel)
                         .await
                 }
-                Err(_) => self.source_error(Level::Error, "Некорректный путь к файлу торрента."),
+                Err(_) => self.source_error(
+                    Level::Error,
+                    language.text(
+                        "Некорректный путь к файлу торрента.",
+                        "Invalid path to the torrent file.",
+                    ),
+                ),
             },
             Locator::TorrentUrl(url) => self.select_torznab(source, &url, cancel).await,
         }

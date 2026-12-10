@@ -9,11 +9,13 @@ use kadr_core::{
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::Language;
 use crate::resolver::{ProviderError, Search, SourceProvider};
 
 /// Construct only from the current target's validated user attachment. These
 /// offers must bypass both cache reads and writes; a locator is not authorization.
 pub(super) struct ManualProvider {
+    language: Language,
     query: MediaQuery,
     id: &'static str,
     offer: MediaSource,
@@ -26,6 +28,7 @@ impl ManualProvider {
         query: MediaQuery,
         source: ManualSource,
         info_hash: Option<String>,
+        language: Language,
     ) -> Result<Self, ProviderError> {
         let kind = source.kind();
         let (id, locator) = match kind {
@@ -60,20 +63,34 @@ impl ManualProvider {
         // The catalogue title is safe for display; never use a path, URL, magnet
         // display name or backend filename as a release title.
         let mut offer = MediaSource::new(id, locator, query.title.clone(), query.kind)
-            .map_err(|_| invalid_attachment())?;
+            .map_err(|_| invalid_attachment(language))?;
         offer.year = query.year;
         offer.episode = query.episode;
         offer.external = query.external.clone();
         offer.info_hash = info_hash;
         // Explicit binding, not inferred title/episode matching.
         offer.match_score = 100;
-        let offer = offer.normalize().map_err(|_| invalid_attachment())?;
-        Ok(Self { query, id, offer })
+        let offer = offer
+            .normalize()
+            .map_err(|_| invalid_attachment(language))?;
+        Ok(Self {
+            language,
+            query,
+            id,
+            offer,
+        })
     }
 }
 
-fn invalid_attachment() -> ProviderError {
-    ProviderError::Failed("Не удалось добавить привязанный источник.".into())
+fn invalid_attachment(language: Language) -> ProviderError {
+    ProviderError::Failed(
+        language
+            .text(
+                "Не удалось добавить привязанный источник.",
+                "Couldn’t add the attached source.",
+            )
+            .into(),
+    )
 }
 
 impl SourceProvider for ManualProvider {
@@ -83,8 +100,8 @@ impl SourceProvider for ManualProvider {
 
     fn name(&self) -> &str {
         match self.offer.locator {
-            Locator::Http(_) => "Свой HTTP-источник",
-            _ => "Свой торрент",
+            Locator::Http(_) => self.language.text("Свой HTTP-источник", "Your HTTP source"),
+            _ => self.language.text("Свой торрент", "Your torrent"),
         }
     }
 
@@ -133,7 +150,8 @@ mod tests {
     }
 
     fn provider(query: MediaQuery, source: ManualSource, hash: Option<String>) -> ManualProvider {
-        ManualProvider::new(query, source, hash).unwrap_or_else(|_| panic!("valid attachment"))
+        ManualProvider::new(query, source, hash, Language::Russian)
+            .unwrap_or_else(|_| panic!("valid attachment"))
     }
 
     async fn offers(provider: &ManualProvider, query: &MediaQuery) -> Vec<MediaSource> {
@@ -247,10 +265,14 @@ mod tests {
         let hash = "b".repeat(40);
         let source = ManualSource::parse_link(&format!("magnet:?xt=urn:btih:{hash}")).unwrap();
         for hash in ["private-user-path".into(), "a".repeat(40)] {
-            let result = ManualProvider::new(query(), source.clone(), Some(hash));
+            let result =
+                ManualProvider::new(query(), source.clone(), Some(hash), Language::Russian);
             match result {
                 Err(error) => {
-                    assert_eq!(error.message(), "Не удалось добавить привязанный источник.")
+                    assert_eq!(
+                        error.message(Language::Russian),
+                        "Не удалось добавить привязанный источник."
+                    )
                 }
                 Ok(_) => panic!("invalid hash accepted"),
             }

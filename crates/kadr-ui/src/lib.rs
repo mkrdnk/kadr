@@ -32,6 +32,7 @@ pub use downloads::{
     DownloadsView,
 };
 pub use icons::IconAssets;
+pub use kadr_core::{language::Language, localized_format};
 pub use model::*;
 pub use palette::set_theme;
 
@@ -49,8 +50,13 @@ actions!(kadr, [Quit, OpenRelease]);
 
 pub const MAIN_WINDOW_TITLE: &str = "kadr";
 
-const CATALOG_UNAVAILABLE: &str =
-    "В этой сборке каталог Trakt недоступен. Можно открыть свой источник или локальную библиотеку.";
+const CATALOG_UNAVAILABLE: UiText = UiText::localized(
+    "В этой сборке каталог Trakt недоступен. Можно открыть свой источник или локальную библиотеку.",
+    "Trakt is unavailable in this build. You can open your own source or use your local library.",
+);
+
+const CATALOG_NOT_LOADED: UiText =
+    UiText::localized("Каталог ещё не загружен.", "The catalog hasn’t loaded yet.");
 
 /// Reusable root view. Playback URIs remain controller-owned; configured
 /// provider URLs are transient preferences input.
@@ -60,6 +66,7 @@ const CATALOG_UNAVAILABLE: &str =
 #[derive(Default)]
 pub struct KadrView {
     model: ShellModel,
+    language: Language,
     palette: Palette,
     keyboard_focus: bool,
     appearance_subscription: Option<Subscription>,
@@ -148,9 +155,9 @@ enum SourceQuality {
 impl SourceQuality {
     const ALL: [Self; 4] = [Self::All, Self::Hd, Self::FullHd, Self::UltraHd];
 
-    fn label(self) -> &'static str {
+    fn label(self, language: Language) -> &'static str {
         match self {
-            Self::All => "Все",
+            Self::All => language.text("Все", "All"),
             Self::Hd => "720p",
             Self::FullHd => "1080p",
             Self::UltraHd => "4K",
@@ -210,10 +217,14 @@ impl KadrView {
                 .border_b_1()
                 .border_color(rgb(palette.border))
                 .bg(rgb(palette.sidebar))
-                .child(div().flex_1().child(format!("Доступна версия {version}")))
+                .child(div().flex_1().child(crate::localized_format!(
+                    self.language(),
+                    "Доступна версия {version}",
+                    "Version {version} is available"
+                )))
                 .child(self.button(
                     "open-release",
-                    "Открыть релиз",
+                    self.language().text("Открыть релиз", "Open release"),
                     Command::OpenRelease,
                     false,
                     true,
@@ -221,7 +232,7 @@ impl KadrView {
                 ))
                 .child(self.button(
                     "dismiss-release",
-                    "Закрыть",
+                    self.language().text("Закрыть", "Close"),
                     Command::DismissRelease,
                     false,
                     true,
@@ -232,6 +243,17 @@ impl KadrView {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_language(language: Language) -> Self {
+        Self {
+            language,
+            ..Self::default()
+        }
+    }
+
+    fn language(&self) -> Language {
+        self.language
     }
 
     /// Capture when starting asynchronous work; only explicitly navigate on its
@@ -822,7 +844,10 @@ impl KadrView {
     /// Unlike preparation, this keeps manual source actions and arrived rows usable.
     pub fn begin_source_discovery(&mut self, cx: &mut Context<Self>) {
         self.source_dialog.reset();
-        self.model.status = UiStatus::info("Поиск раздач…");
+        self.model.status = UiStatus::info(crate::UiText::localized(
+            "Поиск раздач…",
+            "Finding releases…",
+        ));
         self.model.source_discovery = None;
         self.model.source_discovery_starting = true;
         cx.notify();
@@ -923,6 +948,13 @@ impl KadrView {
         settings: SettingsValues,
         cx: &mut Context<Self>,
     ) {
+        if self.language != settings.language {
+            self.language = settings.language;
+            if let Some(inputs) = &self.inputs {
+                inputs.set_language(self.language, cx);
+            }
+            self.source_dialog.set_language(self.language, cx);
+        }
         let catalog_changed = self.catalog_available != catalog_available
             || self.settings.as_ref().is_none_or(|old| {
                 old.catalog_enabled != settings.catalog_enabled || old.proxy != settings.proxy
@@ -945,9 +977,15 @@ impl KadrView {
             {
                 self.set_detail_error(
                     if self.catalog_enabled() {
-                        "Настройки каталога изменились. Повторите запрос."
+                        self.language().text(
+                            "Настройки каталога изменились. Повторите запрос.",
+                            "Catalog settings have changed. Try again.",
+                        )
                     } else {
-                        "Сетевой каталог отключён или недоступен."
+                        self.language().text(
+                            "Сетевой каталог отключён или недоступен.",
+                            "The online catalog is disabled or unavailable.",
+                        )
                     },
                     cx,
                 );
@@ -957,11 +995,14 @@ impl KadrView {
             self.model.shows.clear();
             self.search_settings_changed(cx);
             self.model.browse_state = if !catalog_available {
-                SectionState::Unavailable(CATALOG_UNAVAILABLE.into())
+                SectionState::Unavailable(CATALOG_UNAVAILABLE)
             } else if self.catalog_enabled() {
-                SectionState::Empty("Каталог ещё не загружен.".into())
+                SectionState::Empty(CATALOG_NOT_LOADED)
             } else {
-                SectionState::Unavailable("Сетевой каталог отключён.".into())
+                SectionState::Unavailable(UiText::localized(
+                    "Сетевой каталог отключён.",
+                    "The online catalog is disabled.",
+                ))
             };
             if !self.catalog_enabled() {
                 if self.page() == Section::Search || catalog_kind(self.page()).is_some() {
@@ -1418,9 +1459,9 @@ impl KadrView {
                 div()
                     .text_lg()
                     .text_color(rgb(color))
-                    .child(state.heading()),
+                    .child(state.heading(self.language())),
             )
-            .child(body(palette, state.message()))
+            .child(body(palette, state.message(self.language())))
             .when(
                 section == Section::Sources && !matches!(state, SectionState::Loading(_)),
                 |card| {
@@ -1432,7 +1473,7 @@ impl KadrView {
             .when(matches!(state, SectionState::Error(_)), |card| {
                 card.child(self.button(
                     "retry-section",
-                    "Повторить",
+                    self.language().text("Повторить", "Retry"),
                     Command::Emit(UiEvent::Retry(section)),
                     false,
                     true,
@@ -1444,7 +1485,7 @@ impl KadrView {
                 |card| {
                     card.child(self.button(
                         "cancel-section",
-                        "Отменить",
+                        self.language().text("Отменить", "Cancel"),
                         Command::Emit(UiEvent::Cancel(section)),
                         false,
                         true,
@@ -1671,7 +1712,13 @@ impl Render for KadrView {
                                             .border_color(rgb(palette.border))
                                             .text_size(px(11.))
                                             .text_color(rgb(status_color))
-                                            .child(self.model.status.message.clone()),
+                                            .child(
+                                                self.model
+                                                    .status
+                                                    .message
+                                                    .as_str(self.language())
+                                                    .to_owned(),
+                                            ),
                                     )
                                 },
                             ),
@@ -1710,7 +1757,7 @@ fn catalog_kind(section: Section) -> Option<MediaKind> {
     }
 }
 
-fn utility_page(section: Section, content: Div) -> Div {
+fn utility_page(language: Language, section: Section, content: Div) -> Div {
     column()
         .gap(px(20.))
         .max_w(px(1400.))
@@ -1718,7 +1765,7 @@ fn utility_page(section: Section, content: Div) -> Div {
         .px(px(30.))
         .pt(px(28.))
         .pb(px(48.))
-        .child(page_title(section.title()))
+        .child(page_title(section.title(language)))
         .child(content)
 }
 
@@ -1820,19 +1867,19 @@ fn body(palette: Palette, text: impl Into<String>) -> Div {
         .child(text.into())
 }
 
-fn browser_warning(palette: Palette) -> Div {
+fn browser_warning(language: Language, palette: Palette) -> Div {
     tonal_panel(palette)
         .bg(rgb(palette.warning_panel))
         .child(
             div()
                 .text_sm()
                 .text_color(rgb(palette.warning))
-                .child("Браузер: ограниченная совместимость"),
+                .child(language.text("Браузер: ограниченная совместимость", "Browser compatibility is limited")),
         )
         .child(body(
             palette,
-            "Контейнер или кодек может не поддерживаться. Открытие потока не \
-             гарантирует воспроизведение; автоматическая позиция просмотра недоступна.",
+            language.text("Контейнер или кодек может не поддерживаться. Открытие потока не \
+             гарантирует воспроизведение; автоматическая позиция просмотра недоступна.", "The browser may not support this container or codec. The stream may fail to play, and watch progress won’t be saved automatically."),
         ))
 }
 
@@ -1929,6 +1976,44 @@ mod shell_tests {
         view.catalogs.reset();
         assert!(!view.accepts(&open_movie));
         assert!(!view.accepts(&open_show));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn acknowledged_language_updates_existing_view_and_inputs() {
+        gpui::Application::headless().run(|cx| {
+            let view = cx.new(|_| KadrView::new());
+            view.update(cx, |view, cx| {
+                view.init_inputs(cx);
+                let search = view.inputs.as_ref().unwrap().home_search.clone();
+                search.update(cx, |input, cx| input.set_value("Solaris".into(), cx));
+
+                view.set_settings(false, SettingsValues::default(), cx);
+                view.set_settings(
+                    false,
+                    SettingsValues {
+                        language: Language::English,
+                        ..SettingsValues::default()
+                    },
+                    cx,
+                );
+                assert_eq!(view.language(), Language::English);
+                assert_eq!(Section::Home.title(view.language()), "Home");
+                assert_eq!(search.read(cx).value(), "Solaris");
+                assert!(
+                    view.model
+                        .browse_state
+                        .message(view.language())
+                        .starts_with("Trakt is unavailable")
+                );
+
+                view.set_settings(false, SettingsValues::default(), cx);
+                assert_eq!(Section::Home.title(view.language()), "Главная");
+                assert_eq!(search.read(cx).value(), "Solaris");
+            });
+            cx.spawn(async |cx| cx.update(|cx| cx.quit()).unwrap())
+                .detach();
+        });
     }
 
     #[cfg(target_os = "linux")]
@@ -2204,7 +2289,7 @@ mod shell_tests {
             external_ratings: Vec::new(),
             kind: MediaKind::Movie,
             episodes: vec![],
-            attribution: String::new(),
+            attribution: UiText::default(),
         });
         assert!(!view.movie_card_open());
         view.detail_open = true;
@@ -2328,7 +2413,7 @@ mod shell_tests {
             external_ratings: Vec::new(),
             kind: MediaKind::Movie,
             episodes: vec![],
-            attribution: String::new(),
+            attribution: UiText::default(),
         });
         for state in [
             SectionState::Empty("No sources".into()),

@@ -19,11 +19,37 @@ use gpui::{
 };
 use kadr_engine::usage_policy;
 use kadr_ui::{
-    KadrView, MAIN_WINDOW_TITLE, Quit, UiStatus,
-    usage_policy::{AgreeToUsagePolicy, USAGE_POLICY_TITLE, UsagePolicyView},
+    KadrView, Language, MAIN_WINDOW_TITLE, Quit, UiStatus, localized_format,
+    usage_policy::{AgreeToUsagePolicy, UsagePolicyView, usage_policy_title},
 };
 
 actions!(kadr, [OpenSettings]);
+
+struct AppLanguage(Language);
+
+impl gpui::Global for AppLanguage {}
+
+fn interface_language(cx: &App) -> Language {
+    cx.try_global::<AppLanguage>()
+        .map_or_else(Language::default, |language| language.0)
+}
+
+fn set_interface_language(language: Language, cx: &mut App) {
+    if cx
+        .try_global::<AppLanguage>()
+        .is_some_and(|current| current.0 == language)
+    {
+        return;
+    }
+    cx.set_global(AppLanguage(language));
+    cx.set_menus(vec![Menu {
+        name: "kadr".into(),
+        items: vec![
+            MenuItem::action(language.text("Настройки…", "Settings…"), OpenSettings),
+            MenuItem::action(language.text("Выйти из kadr", "Quit kadr"), Quit),
+        ],
+    }]);
+}
 
 fn desktop_window_options(cx: &App, title: &'static str) -> WindowOptions {
     WindowOptions {
@@ -96,6 +122,7 @@ fn main() -> ExitCode {
     // It never opens a source or sends a catalogue query.
     let smoke_ui = std::env::args_os().any(|argument| argument == "--smoke-ui");
     let policy_accepted = usage_policy::has_accepted().unwrap_or(false);
+    let language = kadr_engine::startup_interface_language().unwrap_or_default();
     let exit_code = Rc::new(Cell::new(ExitCode::SUCCESS));
     let startup_exit_code = Rc::clone(&exit_code);
     let desktop = RunningDesktop::default();
@@ -128,13 +155,7 @@ fn main() -> ExitCode {
             KeyBinding::new("ctrl-,", OpenSettings, None),
             KeyBinding::new("cmd-,", OpenSettings, None),
         ]);
-        cx.set_menus(vec![Menu {
-            name: "kadr".into(),
-            items: vec![
-                MenuItem::action("Настройки…", OpenSettings),
-                MenuItem::action("Выйти из kadr", Quit),
-            ],
-        }]);
+        set_interface_language(language, cx);
         let quit_desktop = running_desktop.clone();
         cx.on_window_closed(move |cx| {
             if cx.windows().is_empty() {
@@ -161,7 +182,13 @@ fn main() -> ExitCode {
     if let Some(desktop) = desktop.borrow_mut().take()
         && !desktop.borrow_mut().join()
     {
-        eprintln!("Фоновый поток kadr завершился с ошибкой.");
+        eprintln!(
+            "{}",
+            language.text(
+                "Фоновый поток kadr завершился с ошибкой.",
+                "The kadr background worker failed."
+            )
+        );
         exit_code.set(ExitCode::FAILURE);
     }
     exit_code.get()
@@ -177,15 +204,17 @@ struct Startup {
 
 impl Startup {
     fn open_policy(self, cx: &mut App) {
+        let language = interface_language(cx);
+        let title = usage_policy_title(language);
         let bounds = Bounds::centered(None, size(px(490.), px(225.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(bounds.size),
             is_resizable: false,
-            ..desktop_window_options(cx, USAGE_POLICY_TITLE)
+            ..desktop_window_options(cx, title)
         };
         if let Err(error) = cx.open_window(options, |window, cx| {
-            window.set_window_title(USAGE_POLICY_TITLE);
+            window.set_window_title(title);
             let desktop = self.desktop.clone();
             window.on_window_should_close(cx, move |_, cx| {
                 request_quit(&desktop, cx);
@@ -195,7 +224,7 @@ impl Startup {
                 window.on_next_frame(|_, _| eprintln!("kadr-ui-smoke: policy-frame"));
             }
             let handle = window.window_handle();
-            let view = cx.new(|cx| UsagePolicyView::new(window, cx));
+            let view = cx.new(|cx| UsagePolicyView::new(language, window, cx));
             let startup = self.clone();
             cx.subscribe(&view, move |view, _: &AgreeToUsagePolicy, cx| {
                 let view = view.downgrade();
@@ -231,6 +260,7 @@ impl Startup {
     }
 
     fn open_main(&self, cx: &mut App) {
+        let language = interface_language(cx);
         let smoke_ui = self.smoke_ui;
         let running_desktop = &self.desktop;
         let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
@@ -250,7 +280,7 @@ impl Startup {
             #[cfg(target_os = "macos")]
             window
                 .on_next_frame(move |window, cx| sync_initial_backing_scale(window, cx, smoke_ui));
-            let view = cx.new(|_| KadrView::new());
+            let view = cx.new(|_| KadrView::with_language(language));
             match desktop::attach(
                 &view,
                 window.window_handle(),
@@ -261,7 +291,10 @@ impl Startup {
                 Ok(desktop) => *running_desktop.borrow_mut() = Some(desktop),
                 Err(_) => view.update(cx, |view, cx| {
                     view.set_status(
-                        UiStatus::error("Не удалось запустить фоновый поток приложения."),
+                        UiStatus::error(kadr_ui::UiText::localized(
+                            "Не удалось запустить фоновый поток приложения.",
+                            "Couldn’t start the background worker.",
+                        )),
                         cx,
                     );
                 }),
@@ -292,7 +325,14 @@ impl Startup {
     }
 
     fn startup_error(&self, error: impl std::fmt::Display, cx: &App) {
-        eprintln!("Не удалось открыть окно kadr: {error:#}");
+        eprintln!(
+            "{}",
+            localized_format!(
+                interface_language(cx),
+                "Не удалось открыть окно kadr: {error:#}",
+                "Couldn’t open the kadr window: {error:#}"
+            )
+        );
         self.exit_code.set(ExitCode::FAILURE);
         request_quit(&self.desktop, cx);
     }

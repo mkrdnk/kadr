@@ -120,12 +120,20 @@ impl Worker {
         selection: DownloadSelection,
         cancel: CancellationToken,
     ) {
+        let language = self.settings.language;
         self.download_sources.cancel();
         let Some(media) = self.media.clone().filter(|media| media.id == media_id) else {
             self.send(Event::DownloadSourceOptions {
                 request,
                 stamp: DiscoveryStamp(cancel),
-                state: AsyncState::Error("Откройте карточку перед выбором загрузок.".into()),
+                state: AsyncState::Error(
+                    language
+                        .text(
+                            "Откройте карточку перед выбором загрузок.",
+                            "Open a title before selecting downloads.",
+                        )
+                        .into(),
+                ),
             });
             return;
         };
@@ -134,7 +142,7 @@ impl Worker {
             request,
             media,
             cancel: cancel.clone(),
-            tracker: tracker::Account::new(self.settings.catalog_proxy.clone()),
+            tracker: tracker::Account::new(self.settings.catalog_proxy.clone(), language),
             targets: Vec::new(),
             issues: Vec::new(),
             offers: HashMap::new(),
@@ -163,7 +171,7 @@ impl Worker {
                 let result = client
                     .episode_details(&media_id, &cancel)
                     .await
-                    .map_err(settings::catalog_error);
+                    .map_err(|error| settings::catalog_error(language, error));
                 if !cancel.is_cancelled() {
                     let _ = output.send(CatalogResult {
                         revision,
@@ -192,32 +200,44 @@ impl Worker {
         airings: &[EpisodeAiring],
         cancel: CancellationToken,
     ) {
+        let language = self.settings.language;
         let Some(state) = self.download_sources.current(request) else {
             return;
         };
-        let targets = target_queries(&state.media, airings, selection, now()).and_then(
-            |(targets, issues)| {
-                state.issues.extend(issues);
-                let jobs = self
-                    .storage
-                    .download_jobs()
-                    .map_err(|_| "Не удалось прочитать очередь загрузок.")?;
-                let queued: HashSet<_> = jobs.into_iter().map(|job| job.target).collect();
-                Ok(targets
-                    .into_iter()
-                    .filter(|(target, _)| {
-                        if queued.contains(target) {
-                            state
-                                .issues
-                                .push(issue(target.episode, "Этот файл уже в очереди загрузок."));
-                            false
-                        } else {
-                            true
-                        }
-                    })
-                    .collect::<Vec<_>>())
-            },
-        );
+        let targets = target_queries(
+            self.settings.language,
+            &state.media,
+            airings,
+            selection,
+            now(),
+        )
+        .and_then(|(targets, issues)| {
+            state.issues.extend(issues);
+            let jobs = self.storage.download_jobs().map_err(|_| {
+                language.text(
+                    "Не удалось прочитать очередь загрузок.",
+                    "Couldn’t read the download queue.",
+                )
+            })?;
+            let queued: HashSet<_> = jobs.into_iter().map(|job| job.target).collect();
+            Ok(targets
+                .into_iter()
+                .filter(|(target, _)| {
+                    if queued.contains(target) {
+                        state.issues.push(issue(
+                            target.episode,
+                            language.text(
+                                "Этот файл уже в очереди загрузок.",
+                                "This file is already in the download queue.",
+                            ),
+                        ));
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .collect::<Vec<_>>())
+        });
         let account = state.tracker.clone();
         let targets = match targets {
             Ok(targets) => targets,
@@ -274,7 +294,7 @@ impl Worker {
             return;
         };
         state.review = None;
-        let choices = match selected_choices(state, &handles) {
+        let choices = match selected_choices(self.settings.language, state, &handles) {
             Ok(choices) => choices,
             Err(message) => {
                 self.send(Event::DownloadSourceReview {
@@ -413,6 +433,7 @@ impl Worker {
         dispositions: Vec<Disposition>,
         cancel: CancellationToken,
     ) {
+        let language = self.settings.language;
         let confirmation = self.download_sources.confirmation();
         let mut review = DownloadSourceReview {
             confirmation,
@@ -428,12 +449,19 @@ impl Worker {
                     review.ready.push(episode);
                     review.replacements.push(episode);
                 }
-                Disposition::AlreadyReady(_) => review
-                    .issues
-                    .push(issue(entry.target.episode, "Этот источник уже скачан.")),
+                Disposition::AlreadyReady(_) => review.issues.push(issue(
+                    entry.target.episode,
+                    language.text(
+                        "Этот источник уже скачан.",
+                        "This source has already been downloaded.",
+                    ),
+                )),
                 Disposition::Pending(_) => review.issues.push(issue(
                     entry.target.episode,
-                    "Этот файл уже в очереди загрузок.",
+                    language.text(
+                        "Этот файл уже в очереди загрузок.",
+                        "This file is already in the download queue.",
+                    ),
                 )),
             }
         }
@@ -453,6 +481,7 @@ impl Worker {
     }
 
     pub(in crate::worker) fn confirm_download_sources(&mut self, request: u64, confirmation: u64) {
+        let language = self.settings.language;
         let Some(state) = self.download_sources.current(request) else {
             return;
         };
@@ -488,7 +517,12 @@ impl Worker {
                     .map(|(entry, _)| entry)
                     .collect::<Vec<_>>();
                 if entries.is_empty() {
-                    Err("Нет проверенных файлов для добавления в очередь.".into())
+                    Err(language
+                        .text(
+                            "Нет проверенных файлов для добавления в очередь.",
+                            "No verified files are available to add to the queue.",
+                        )
+                        .into())
                 } else if review.cancel.is_cancelled() {
                     return;
                 } else {
@@ -507,14 +541,19 @@ impl Worker {
         &self,
         entries: &[ResolvedDownload],
     ) -> Result<Vec<Disposition>, String> {
-        let jobs = self
-            .storage
-            .download_jobs()
-            .map_err(|_| "Не удалось прочитать очередь загрузок.")?;
-        let copies = self
-            .storage
-            .download_copies()
-            .map_err(|_| "Не удалось прочитать скачанные копии.")?;
+        let language = self.settings.language;
+        let jobs = self.storage.download_jobs().map_err(|_| {
+            language.text(
+                "Не удалось прочитать очередь загрузок.",
+                "Couldn’t read the download queue.",
+            )
+        })?;
+        let copies = self.storage.download_copies().map_err(|_| {
+            language.text(
+                "Не удалось прочитать скачанные копии.",
+                "Couldn’t read the downloaded copies.",
+            )
+        })?;
         let jobs: HashMap<_, _> = jobs.iter().map(|job| (&job.target, job.id)).collect();
         let copies: HashMap<_, _> = copies.iter().map(|copy| (&copy.target, copy)).collect();
         entries
@@ -526,10 +565,12 @@ impl Worker {
                 let Some(copy) = copies.get(&entry.target) else {
                     return Ok(Disposition::New);
                 };
-                let id = entry
-                    .selection
-                    .source_id()
-                    .map_err(|_| "Не удалось проверить источник загрузки.")?;
+                let id = entry.selection.source_id(language).map_err(|_| {
+                    language.text(
+                        "Не удалось проверить источник загрузки.",
+                        "Couldn’t verify the download source.",
+                    )
+                })?;
                 if id == copy.source_id
                     && verified_copy_identity(entry)
                     && downloads::download_copy_present(copy)
@@ -553,16 +594,18 @@ fn issue(episode: Option<EpisodeKey>, message: impl Into<String>) -> DownloadSou
 type TargetQueries = Vec<(PlaybackTarget, MediaQuery)>;
 
 fn target_queries(
+    language: Language,
     media: &Media,
     airings: &[EpisodeAiring],
     selection: DownloadSelection,
     now: i64,
 ) -> Result<(TargetQueries, Vec<DownloadSourceIssue>), &'static str> {
-    let media_id = MediaId::new(&media.id).map_err(|_| "Карточка недействительна.")?;
+    let media_id = MediaId::new(&media.id)
+        .map_err(|_| language.text("Карточка недействительна.", "Invalid title."))?;
     let requested = match (media.kind, selection) {
         (MediaKind::Movie, DownloadSelection::Film) => {
-            let query =
-                MediaQuery::from_media(media, None).ok_or("Карточка фильма недействительна.")?;
+            let query = MediaQuery::from_media(media, None)
+                .ok_or(language.text("Карточка фильма недействительна.", "Invalid movie."))?;
             return Ok((
                 vec![(
                     PlaybackTarget {
@@ -590,10 +633,18 @@ fn target_queries(
                 episode: number,
             })
             .collect(),
-        _ => return Err("Выбор загрузок не соответствует карточке."),
+        _ => {
+            return Err(language.text(
+                "Выбор загрузок не соответствует карточке.",
+                "The download selection doesn’t match the title.",
+            ));
+        }
     };
     if requested.is_empty() {
-        return Err("Выберите эпизоды из открытой карточки.");
+        return Err(language.text(
+            "Выберите эпизоды из открытой карточки.",
+            "Select episodes from this title.",
+        ));
     }
     let airings: HashMap<_, _> = airings
         .iter()
@@ -613,22 +664,37 @@ fn target_queries(
         }
         let coordinate = (key.season, key.episode);
         let Some(episode) = episodes.get(&coordinate) else {
-            issues.push(issue(Some(key), "Эпизод отсутствует в открытой карточке."));
+            issues.push(issue(
+                Some(key),
+                language.text(
+                    "Эпизод отсутствует в открытой карточке.",
+                    "The episode is missing from this title.",
+                ),
+            ));
             continue;
         };
         match airings.get(&coordinate) {
             None => {
-                issues.push(issue(Some(key), "Trakt не указал дату выхода эпизода."));
+                issues.push(issue(
+                    Some(key),
+                    language.text(
+                        "Trakt не указал дату выхода эпизода.",
+                        "Trakt didn’t provide an air date for the episode.",
+                    ),
+                ));
                 continue;
             }
             Some(first_aired) if *first_aired > now => {
-                issues.push(issue(Some(key), "Эпизод ещё не вышел."));
+                issues.push(issue(
+                    Some(key),
+                    language.text("Эпизод ещё не вышел.", "The episode hasn’t aired yet."),
+                ));
                 continue;
             }
             _ => {}
         }
         let query = MediaQuery::from_media(media, Some(episode))
-            .ok_or("Карточка сериала недействительна.")?;
+            .ok_or(language.text("Карточка сериала недействительна.", "Invalid TV show."))?;
         targets.push((
             PlaybackTarget {
                 media_id: media_id.clone(),
@@ -640,21 +706,33 @@ fn target_queries(
     Ok((targets, issues))
 }
 
-fn selected_choices(state: &RequestState, handles: &[usize]) -> Result<Vec<Choice>, &'static str> {
+fn selected_choices(
+    language: Language,
+    state: &RequestState,
+    handles: &[usize],
+) -> Result<Vec<Choice>, &'static str> {
     if handles.is_empty() {
-        return Err("Выберите хотя бы один источник для загрузки.");
+        return Err(language.text(
+            "Выберите хотя бы один источник для загрузки.",
+            "Choose at least one download source.",
+        ));
     }
     let mut targets = HashSet::new();
     let mut choices = Vec::new();
     for handle in handles {
-        let choice = state
-            .offers
-            .get(handle)
-            .ok_or("Источник больше недоступен. Повторите поиск.")?;
+        let choice = state.offers.get(handle).ok_or(language.text(
+            "Источник больше недоступен. Повторите поиск.",
+            "The source is no longer available. Search again.",
+        ))?;
         match choice {
             Choice::Common(_) if handles.len() == 1 => {}
             Choice::Single(target, _) if targets.insert(target) => {}
-            _ => return Err("Выберите одну общую раздачу или по одному источнику на эпизод."),
+            _ => {
+                return Err(language.text(
+                    "Выберите одну общую раздачу или по одному источнику на эпизод.",
+                    "Choose one shared release or one source per episode.",
+                ));
+            }
         }
         choices.push(choice.clone());
     }

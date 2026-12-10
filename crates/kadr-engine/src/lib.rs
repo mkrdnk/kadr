@@ -45,8 +45,8 @@ pub use dto::{
 pub use kadr_catalog::BrowseCatalog;
 pub use kadr_core::source;
 pub use kadr_storage::{
-    AppState, AppStatePatch, ResumeAction, SettingsSection, SourcePreferences, TorznabConfig,
-    WindowBounds,
+    AppState, AppStatePatch, Language, ResumeAction, SettingsSection, SourcePreferences,
+    TorznabConfig, WindowBounds,
 };
 pub use settings::{
     CacheLimit, PlaybackOverrides, PlayerChoice, SettingsPatch, SettingsResult, SettingsState,
@@ -79,13 +79,36 @@ pub mod catalog {
 use std::{path::PathBuf, thread};
 
 use futures_channel::mpsc::{UnboundedReceiver, unbounded};
+use kadr_core::localized_format;
 use kadr_core::{
     catalog::Media,
     source::{ManualSource, SourceKind},
 };
-use kadr_storage::AppPaths;
+use kadr_storage::{AppPaths, SettingsFile};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+/// Display the saved language or the first supported system language at launch.
+pub fn startup_interface_language() -> kadr_storage::Result<Language> {
+    let paths = AppPaths::discover()?;
+    Ok(platform_settings_file(&paths).startup_language())
+}
+
+fn platform_settings_file(paths: &AppPaths) -> SettingsFile {
+    let language = sys_locale::get_locales()
+        .find_map(|locale| {
+            let code = locale.split(['-', '_']).next()?;
+            if code.eq_ignore_ascii_case("ru") {
+                Some(Language::Russian)
+            } else if code.eq_ignore_ascii_case("en") {
+                Some(Language::English)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_default();
+    SettingsFile::new(paths).with_initial_language(language)
+}
 
 pub enum AsyncState<T> {
     Loading,

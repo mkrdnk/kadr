@@ -3,7 +3,7 @@ mod common;
 use std::{fs, path::PathBuf, sync::Barrier};
 
 use kadr_storage::{
-    AppPaths, AppState, AppStatePatch, CacheLimit, Error, PlayerChoice, PlayerPreference,
+    AppPaths, AppState, AppStatePatch, CacheLimit, Error, Language, PlayerChoice, PlayerPreference,
     RateLimit, Settings, SettingsFile, SettingsPatch, SettingsSection, SourcePreferences, Storage,
     SubtitlePreference, ThemePreference, TorznabConfig, UserSettings, WindowBounds,
 };
@@ -19,6 +19,47 @@ fn profile() -> (tempfile::TempDir, AppPaths, SettingsFile) {
     .unwrap();
     let file = SettingsFile::new(&paths);
     (root, paths, file)
+}
+
+#[test]
+fn interface_language_is_independent_of_audio_and_survives_reopening() {
+    let (_root, paths, file) = profile();
+    let file = file.with_initial_language(Language::English);
+    assert_eq!(file.read_existing().unwrap(), None);
+    fs::create_dir_all(paths.config_dir()).unwrap();
+    fs::write(file.path(), "[playback]\nlanguage = \"ru\"\n").unwrap();
+
+    let mut storage = Storage::open_default(&paths).unwrap();
+    assert_eq!(
+        file.load_or_migrate(&mut storage).unwrap().language,
+        Language::Russian
+    );
+    file.patch(&mut storage, SettingsPatch::Language(Language::English))
+        .unwrap();
+    drop(storage);
+
+    let saved = file.read_existing().unwrap().unwrap();
+    assert_eq!(saved.language, Language::English);
+    assert_eq!(saved.preferred_language.as_deref(), Some("ru"));
+    let document = fs::read_to_string(file.path()).unwrap();
+    assert!(document.contains("[appearance]\nlanguage = \"en\""));
+    assert!(document.contains("[playback]\nlanguage = \"ru\""));
+}
+
+#[test]
+fn fresh_profile_saves_the_initial_language() {
+    let (_root, paths, file) = profile();
+    let file = file.with_initial_language(Language::English);
+    assert_eq!(file.startup_language(), Language::English);
+    assert!(!file.path().exists());
+
+    let mut storage = Storage::open_default(&paths).unwrap();
+    let settings = file.load_or_migrate(&mut storage).unwrap();
+    assert_eq!(settings.language, Language::English);
+
+    let reopened = SettingsFile::new(&paths).with_initial_language(Language::Russian);
+    assert_eq!(reopened.startup_language(), Language::English);
+    assert_eq!(reopened.load_or_migrate(&mut storage).unwrap(), settings);
 }
 
 #[test]

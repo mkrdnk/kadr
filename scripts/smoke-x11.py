@@ -85,6 +85,7 @@ def exercise(binary, env, close, logs, screenshot):
 def exercise_policy(binary, env, logs):
     policy_title = "Политика использования"
     env = dict(env)
+    env["LANGUAGE"] = "ru"
     for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
         env[key] = str(Path(env[key]) / "first-run")
     marker = policy_file(env)

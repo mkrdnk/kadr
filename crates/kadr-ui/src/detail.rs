@@ -3,8 +3,8 @@
 use gpui::{Context, Div, FontWeight, Stateful, div, prelude::*, px, relative, rgb};
 
 use super::{
-    Command, DownloadAction, DownloadId, EpisodeRow, KadrView, MediaCard, MediaKind, Palette,
-    PlayerChoice, SourceRow, UiEvent, icon, section_heading, tonal_panel,
+    Command, DownloadAction, DownloadId, EpisodeRow, KadrView, Language, MediaCard, MediaKind,
+    Palette, PlayerChoice, SourceRow, UiEvent, icon, section_heading, tonal_panel,
 };
 
 /// A provider-labelled, already formatted rating. Missing ratings are omitted.
@@ -41,12 +41,18 @@ impl PlaybackProgress {
         }
     }
 
-    fn label(&self) -> Option<String> {
+    fn label(&self, language: Language) -> Option<String> {
         if self.completed {
-            Some("Просмотрено".into())
+            Some(language.text("Просмотрено", "Watched").into())
         } else {
             self.measured().map(|(position, duration)| {
-                format!("{} из {}", time_label(position), time_label(duration))
+                crate::localized_format!(
+                    language,
+                    "{} из {}",
+                    "{} of {}",
+                    time_label(language, position),
+                    time_label(language, duration)
+                )
             })
         }
     }
@@ -118,7 +124,7 @@ impl KadrView {
             .text_color(rgb(palette.text));
         let back = self.button(
             "detail-back",
-            format!("‹ {}", self.detail_from.title()),
+            format!("‹ {}", self.detail_from.title(self.language())),
             Command::BackToResults,
             false,
             true,
@@ -151,14 +157,17 @@ impl KadrView {
                                     preview
                                         .error
                                         .as_deref()
-                                        .unwrap_or("Загружаем карточку…")
+                                        .unwrap_or(
+                                            self.language()
+                                                .text("Загружаем карточку…", "Loading title…"),
+                                        )
                                         .to_owned(),
                                 ),
                         )
                         .when(preview.error.is_some(), |content| {
                             content.child(self.button(
                                 "detail-retry",
-                                "Повторить",
+                                self.language().text("Повторить", "Retry"),
                                 Command::RetryDetail,
                                 false,
                                 self.can_retry_detail(preview),
@@ -169,15 +178,15 @@ impl KadrView {
         }
         let Some(media) = &self.model.media else {
             return page.child(back).child(
-                div()
-                    .py_8()
-                    .text_color(rgb(palette.muted))
-                    .child("Карточка ещё не загружена."),
+                div().py_8().text_color(rgb(palette.muted)).child(
+                    self.language()
+                        .text("Карточка ещё не загружена.", "The title hasn’t loaded yet."),
+                ),
             );
         };
 
         let ratings = rating_values(media);
-        let metadata = metadata(media);
+        let metadata = metadata(self.language(), media);
         let copy = div()
             .flex()
             .flex_col()
@@ -187,8 +196,8 @@ impl KadrView {
             .child(kicker(
                 palette,
                 match media.kind {
-                    MediaKind::Movie => "ФИЛЬМ",
-                    MediaKind::Series => "СЕРИАЛ",
+                    MediaKind::Movie => self.language().text("ФИЛЬМ", "MOVIE"),
+                    MediaKind::Series => self.language().text("СЕРИАЛ", "TV SHOW"),
                 },
             ))
             .child(
@@ -243,7 +252,7 @@ impl KadrView {
                 )
             })
             .when_some(self.detail_current_progress(media), |copy, progress| {
-                copy.when_some(progress.label(), |copy, label| {
+                copy.when_some(progress.label(self.language()), |copy, label| {
                     copy.child(
                         div()
                             .flex()
@@ -279,16 +288,20 @@ impl KadrView {
                     )
                 },
             )
-            .when(!media.attribution.trim().is_empty(), |copy| {
-                copy.child(
-                    div()
-                        .max_w(px(750.))
-                        .text_size(px(10.))
-                        .line_height(px(16.))
-                        .text_color(rgb(palette.muted))
-                        .child(media.attribution.trim().to_owned()),
-                )
-            });
+            .when_some(
+                Some(media.attribution.as_str(self.language()).trim())
+                    .filter(|attribution| !attribution.is_empty()),
+                |copy, attribution| {
+                    copy.child(
+                        div()
+                            .max_w(px(750.))
+                            .text_size(px(10.))
+                            .line_height(px(16.))
+                            .text_color(rgb(palette.muted))
+                            .child(attribution.to_owned()),
+                    )
+                },
+            );
 
         let backdrop = self.backdrop_source(
             &media.id,
@@ -365,14 +378,18 @@ impl KadrView {
             .detail_current_progress(media)
             .is_some_and(PlaybackProgress::is_resumable);
         let label = if self.model.movie_watch_pending && !ready {
-            "Подбираем источник…".into()
+            self.language()
+                .text("Подбираем источник…", "Finding a source…")
+                .into()
         } else if needs_episode {
-            "Выберите эпизод".into()
+            self.language()
+                .text("Выберите эпизод", "Select an episode")
+                .into()
         } else {
             let verb = if resumable {
-                "Продолжить"
+                self.language().text("Продолжить", "Continue")
             } else {
-                "Смотреть"
+                self.language().text("Смотреть", "Watch")
             };
             match selected.filter(|_| media.kind == MediaKind::Series) {
                 Some((season, number)) => format!("{verb} · S{season:02}E{number:02}"),
@@ -398,7 +415,7 @@ impl KadrView {
                 .when(resumable, |actions| {
                     actions.child(self.button(
                         "detail-start-over",
-                        "С начала",
+                        self.language().text("С начала", "Start over"),
                         Command::WatchDetailFromStart,
                         false,
                         !needs_episode && self.model.accepts(&watch_event),
@@ -410,7 +427,7 @@ impl KadrView {
                     |actions| {
                         actions.child(self.button(
                             "detail-download",
-                            "Скачать",
+                            self.language().text("Скачать", "Download"),
                             Command::DownloadDialog(
                                 super::download_source_dialog::DownloadDialogCommand::Open,
                             ),
@@ -429,7 +446,7 @@ impl KadrView {
                             .px_2()
                             .text_color(rgb(self.palette.accent))
                             .child(icon("check", 14., self.palette.accent))
-                            .child("Скачано"),
+                            .child(self.language().text("Скачано", "Downloaded")),
                     )
                 })
                 .when(
@@ -438,9 +455,10 @@ impl KadrView {
                         actions.child(self.button(
                             "detail-favorite",
                             if self.model.media_favorite {
-                                "Убрать из библиотеки"
+                                self.language()
+                                    .text("Убрать из библиотеки", "Remove from library")
                             } else {
-                                "В библиотеку"
+                                self.language().text("В библиотеку", "Add to library")
                             },
                             Command::Emit(UiEvent::ToggleFavorite),
                             false,
@@ -451,7 +469,7 @@ impl KadrView {
                 )
                 .child(self.choice(
                     "detail-options",
-                    "Параметры плеера",
+                    self.language().text("Параметры плеера", "Playback options"),
                     Command::TogglePlaybackOptions,
                     self.detail.options_open,
                     true,
@@ -468,11 +486,13 @@ impl KadrView {
         let language = &self.detail.preferred_language;
         let defaults = self.settings.as_ref();
         let quality_options = preference_options(
+            self.language(),
             source_resolutions(&self.model.sources),
             resolution,
             defaults.and_then(|settings| settings.quality.as_deref()),
         );
         let language_options = preference_options(
+            self.language(),
             source_languages(&self.model.sources),
             language,
             defaults.and_then(|settings| settings.audio.as_deref()),
@@ -487,8 +507,12 @@ impl KadrView {
                     .flex()
                     .when(narrow, |options| options.flex_col())
                     .gap_5()
-                    .child(option_group(palette, "Качество источника").child(
-                        div().flex().flex_wrap().gap_2().children(
+                    .child(
+                        option_group(
+                            palette,
+                            self.language().text("Качество источника", "Source quality"),
+                        )
+                        .child(div().flex().flex_wrap().gap_2().children(
                             quality_options.into_iter().enumerate().map(
                                 |(index, (value, label))| {
                                     self.choice(
@@ -504,10 +528,15 @@ impl KadrView {
                                     .text_size(px(11.))
                                 },
                             ),
-                        ),
-                    ))
-                    .child(option_group(palette, "Предпочтительный язык аудио").child(
-                        div().flex().flex_wrap().gap_2().children(
+                        )),
+                    )
+                    .child(
+                        option_group(
+                            palette,
+                            self.language()
+                                .text("Предпочтительный язык аудио", "Preferred audio language"),
+                        )
+                        .child(div().flex().flex_wrap().gap_2().children(
                             language_options.into_iter().enumerate().map(
                                 |(index, (value, label))| {
                                     self.choice(
@@ -523,12 +552,12 @@ impl KadrView {
                                     .text_size(px(11.))
                                 },
                             ),
-                        ),
-                    )),
+                        )),
+                    ),
             )
             .when(subtitles_supported, |options| {
                 options.child(
-                    option_group(palette, "Субтитры").child(
+                    option_group(palette, self.language().text("Субтитры", "Subtitles")).child(
                         div()
                             .flex()
                             .flex_wrap()
@@ -539,14 +568,26 @@ impl KadrView {
                                     (
                                         "detail-subtitles-inherit",
                                         if defaults.is_some_and(|settings| settings.subtitles_off) {
-                                            "Из настроек · выключены"
+                                            self.language()
+                                                .text("Из настроек · выключены", "Settings · Off")
                                         } else {
-                                            "Из настроек · в плеере"
+                                            self.language().text(
+                                                "Из настроек · в плеере",
+                                                "Settings · Player default",
+                                            )
                                         },
                                         None,
                                     ),
-                                    ("detail-subtitles-player", "В плеере", Some(false)),
-                                    ("detail-subtitles-off", "Выключены", Some(true)),
+                                    (
+                                        "detail-subtitles-player",
+                                        self.language().text("В плеере", "Player default"),
+                                        Some(false),
+                                    ),
+                                    (
+                                        "detail-subtitles-off",
+                                        self.language().text("Выключены", "Off"),
+                                        Some(true),
+                                    ),
                                 ]
                                 .into_iter()
                                 .map(|(id, label, value)| {
@@ -567,7 +608,10 @@ impl KadrView {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(rgb(palette.muted))
-                                    .child("Выбор доступных дорожек — в плеере."),
+                                    .child(self.language().text(
+                                        "Выбор доступных дорожек — в плеере.",
+                                        "Choose from available tracks in the player.",
+                                    )),
                             ),
                     ),
                 )
@@ -597,11 +641,11 @@ impl KadrView {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(section_heading("Эпизоды"))
+                    .child(section_heading(self.language().text("Эпизоды", "Episodes")))
                     .when_some(selected_season, |header, season| {
                         header.child(self.button(
                             "detail-season-selector",
-                            format!("{}  ▾", season_label(season)),
+                            format!("{}  ▾", season_label(self.language(), season)),
                             Command::ToggleDetailSeasons,
                             false,
                             !self.model.playback_active,
@@ -613,7 +657,7 @@ impl KadrView {
                             div()
                                 .text_size(px(11.))
                                 .text_color(rgb(palette.muted))
-                                .child(episode_count(episodes.len())),
+                                .child(episode_count(self.language(), episodes.len())),
                         )
                     }),
             )
@@ -623,7 +667,7 @@ impl KadrView {
                     seasons(&media.episodes).into_iter().map(|season| {
                         self.choice(
                             ("detail-season", usize::from(season)),
-                            season_label(season),
+                            season_label(self.language(), season),
                             Command::SelectDetailSeason(season),
                             Some(season) == selected_season,
                             true,
@@ -641,7 +685,7 @@ impl KadrView {
                         .text_size(px(12.))
                         .line_height(px(19.))
                         .text_color(rgb(palette.muted))
-                        .child("Список эпизодов отсутствует. Сезон и эпизод можно указать при выборе файла источника."),
+                        .child(self.language().text("Список эпизодов отсутствует. Сезон и эпизод можно указать при выборе файла источника.", "No episode list is available. You can specify the season and episode when choosing a source file.")),
                 )
             })
             .child(
@@ -762,7 +806,12 @@ impl KadrView {
                             FontWeight::NORMAL
                         })
                         .child(if episode.title.trim().is_empty() {
-                            format!("Эпизод {}", episode.number)
+                            crate::localized_format!(
+                                self.language(),
+                                "Эпизод {}",
+                                "Episode {}",
+                                episode.number
+                            )
                         } else {
                             episode.title.clone()
                         }),
@@ -777,13 +826,24 @@ impl KadrView {
                         .text_color(rgb(palette.muted))
                         .when_some(
                             episode.runtime_minutes.filter(|minutes| *minutes > 0),
-                            |meta, minutes| meta.child(format!("{minutes} мин")),
+                            |meta, minutes| {
+                                meta.child(crate::localized_format!(
+                                    self.language(),
+                                    "{minutes} мин",
+                                    "{minutes} min"
+                                ))
+                            },
                         )
-                        .when_some(progress.and_then(PlaybackProgress::label), |meta, label| {
-                            meta.child(label)
-                        })
+                        .when_some(
+                            progress.and_then(|progress| progress.label(self.language())),
+                            |meta, label| meta.child(label),
+                        )
                         .when(downloaded, |meta| {
-                            meta.child(div().text_color(rgb(palette.accent)).child("Скачано"))
+                            meta.child(
+                                div()
+                                    .text_color(rgb(palette.accent))
+                                    .child(self.language().text("Скачано", "Downloaded")),
+                            )
                         }),
                 )
                 .when_some(
@@ -806,7 +866,9 @@ impl KadrView {
                     .gap_1()
                     .text_size(px(10.))
                     .text_color(rgb(palette.accent))
-                    .when(!narrow, |status| status.child("Выбран"))
+                    .when(!narrow, |status| {
+                        status.child(self.language().text("Выбран", "Selected"))
+                    })
                     .child(icon("play", 14., palette.accent)),
             )
         })
@@ -856,13 +918,17 @@ fn distinct_original_title(media: &MediaCard) -> Option<&str> {
     (!original.is_empty() && normalized(original) != normalized(&media.title)).then_some(original)
 }
 
-fn metadata(media: &MediaCard) -> String {
+fn metadata(language: Language, media: &MediaCard) -> String {
     let mut parts = Vec::new();
     if let Some(year) = media.year {
         parts.push(year.to_string());
     }
     if let Some(minutes) = media.runtime_minutes.filter(|minutes| *minutes > 0) {
-        parts.push(format!("{minutes} мин"));
+        parts.push(crate::localized_format!(
+            language,
+            "{minutes} мин",
+            "{minutes} min"
+        ));
     }
     parts.extend(
         media
@@ -910,6 +976,7 @@ fn rating_values(media: &MediaCard) -> Vec<DetailRating> {
 }
 
 fn preference_options(
+    language: Language,
     choices: Vec<(String, String)>,
     selected: &Option<Option<String>>,
     default: Option<&str>,
@@ -917,9 +984,17 @@ fn preference_options(
     let mut options = vec![
         (
             None,
-            format!("Из настроек · {}", default.unwrap_or("автоматически")),
+            crate::localized_format!(
+                language,
+                "Из настроек · {}",
+                "Settings · {}",
+                default.unwrap_or(language.text("автоматически", "Auto"))
+            ),
         ),
-        (Some(None), "Автоматически".into()),
+        (
+            Some(None),
+            language.text("Автоматически", "Automatic").into(),
+        ),
     ];
     options.extend(
         choices
@@ -933,7 +1008,11 @@ fn preference_options(
     {
         options.push((
             Some(Some(selected.clone())),
-            format!("{selected} · предпочтение"),
+            crate::localized_format!(
+                language,
+                "{selected} · предпочтение",
+                "{selected} · preferred"
+            ),
         ));
     }
     options
@@ -1007,29 +1086,39 @@ pub(super) fn season_episodes(episodes: &[EpisodeRow], season: Option<u16>) -> V
     rows
 }
 
-pub(super) fn season_label(season: u16) -> String {
+pub(super) fn season_label(language: Language, season: u16) -> String {
     if season == 0 {
-        "Спецвыпуски".into()
+        language.text("Спецвыпуски", "Specials").into()
     } else {
-        format!("Сезон {season}")
+        crate::localized_format!(language, "Сезон {season}", "Season {season}")
     }
 }
 
-pub(super) fn episode_count(count: usize) -> String {
-    let suffix = match (count % 100, count % 10) {
-        (11..=14, _) => "эпизодов",
-        (_, 1) => "эпизод",
-        (_, 2..=4) => "эпизода",
-        _ => "эпизодов",
+pub(super) fn episode_count(language: Language, count: usize) -> String {
+    let suffix = match language {
+        Language::Russian => match (count % 100, count % 10) {
+            (11..=14, _) => "эпизодов",
+            (_, 1) => "эпизод",
+            (_, 2..=4) => "эпизода",
+            _ => "эпизодов",
+        },
+        Language::English if count == 1 => "episode",
+        Language::English => "episodes",
     };
     format!("{count} {suffix}")
 }
 
-fn time_label(seconds: u64) -> String {
+fn time_label(language: Language, seconds: u64) -> String {
     match seconds {
-        0..60 => format!("{seconds} сек"),
-        60..3600 => format!("{} мин", seconds / 60),
-        _ => format!("{} ч {} мин", seconds / 3600, seconds % 3600 / 60),
+        0..60 => crate::localized_format!(language, "{seconds} сек", "{seconds} sec"),
+        60..3600 => crate::localized_format!(language, "{} мин", "{} min", seconds / 60),
+        _ => crate::localized_format!(
+            language,
+            "{} ч {} мин",
+            "{} hr {} min",
+            seconds / 3600,
+            seconds % 3600 / 60
+        ),
     }
 }
 
@@ -1053,7 +1142,7 @@ mod tests {
             external_ratings: Vec::new(),
             kind: MediaKind::Movie,
             episodes: Vec::new(),
-            attribution: String::new(),
+            attribution: crate::UiText::default(),
         }
     }
 
@@ -1086,13 +1175,13 @@ mod tests {
     #[test]
     fn metadata_and_ratings_only_include_actual_nonempty_data() {
         let mut media = media();
-        assert!(metadata(&media).is_empty());
+        assert!(metadata(Language::Russian, &media).is_empty());
         assert!(rating_values(&media).is_empty());
         media.year = Some(2024);
         media.runtime_minutes = Some(0);
         media.genres = vec![" Drama ".into(), " ".into()];
         media.certification = Some(" TV-14 ".into());
-        assert_eq!(metadata(&media), "2024 · Drama · TV-14");
+        assert_eq!(metadata(Language::Russian, &media), "2024 · Drama · TV-14");
         media.rating_tenths = Some(85);
         media.external_ratings = vec![
             DetailRating {
@@ -1128,8 +1217,8 @@ mod tests {
         assert_eq!(selected_season(&seasons, Some(0), Some((2, 1))), Some(0));
         assert_eq!(selected_season(&seasons, Some(8), Some((2, 1))), Some(2));
         assert_eq!(selected_season(&[], Some(1), Some((1, 1))), None);
-        assert_eq!(season_label(0), "Спецвыпуски");
-        assert_eq!(season_label(2), "Сезон 2");
+        assert_eq!(season_label(Language::Russian, 0), "Спецвыпуски");
+        assert_eq!(season_label(Language::Russian, 2), "Сезон 2");
         assert_eq!(selected_season(&[0], None, None), Some(0));
         assert_eq!(
             season_episodes(&rows, Some(1))
@@ -1145,28 +1234,38 @@ mod tests {
     #[test]
     fn progress_requires_real_incomplete_measurements_or_explicit_completion() {
         let mut progress = PlaybackProgress::default();
-        assert_eq!(progress.label(), None);
+        assert_eq!(progress.label(Language::Russian), None);
         for (position, duration) in [(0, 100), (50, 0), (100, 100), (101, 100)] {
             progress.position = Some(position);
             progress.duration = Some(duration);
             assert_eq!(progress.measured(), None);
-            assert_eq!(progress.label(), None);
+            assert_eq!(progress.label(Language::Russian), None);
         }
         progress.position = Some(75);
         progress.duration = Some(600);
         assert_eq!(progress.measured(), Some((75, 600)));
-        assert_eq!(progress.label().as_deref(), Some("1 мин из 10 мин"));
+        assert_eq!(
+            progress.label(Language::Russian).as_deref(),
+            Some("1 мин из 10 мин")
+        );
         progress.completed = true;
         assert_eq!(progress.measured(), None);
-        assert_eq!(progress.label().as_deref(), Some("Просмотрено"));
+        assert_eq!(
+            progress.label(Language::Russian).as_deref(),
+            Some("Просмотрено")
+        );
         progress.position = None;
         progress.duration = None;
-        assert_eq!(progress.label().as_deref(), Some("Просмотрено"));
+        assert_eq!(
+            progress.label(Language::Russian).as_deref(),
+            Some("Просмотрено")
+        );
     }
 
     #[test]
     fn preference_options_preserve_actual_custom_values_without_claiming_tracks() {
         let options = preference_options(
+            Language::Russian,
             vec![("ru".into(), "ru".into()), ("en".into(), "en".into())],
             &Some(Some("ja".into())),
             Some("ru"),
@@ -1179,6 +1278,7 @@ mod tests {
         );
         assert_eq!(
             preference_options(
+                Language::Russian,
                 vec![("ru".into(), "ru".into())],
                 &Some(Some("ru".into())),
                 None
@@ -1188,10 +1288,13 @@ mod tests {
         );
         assert!(source_languages(&[]).is_empty());
         assert!(source_resolutions(&[]).is_empty());
-        assert_eq!(preference_options(Vec::new(), &None, None).len(), 2);
-        assert_eq!(episode_count(1), "1 эпизод");
-        assert_eq!(episode_count(12), "12 эпизодов");
-        assert_eq!(episode_count(23), "23 эпизода");
+        assert_eq!(
+            preference_options(Language::Russian, Vec::new(), &None, None).len(),
+            2
+        );
+        assert_eq!(episode_count(Language::Russian, 1), "1 эпизод");
+        assert_eq!(episode_count(Language::Russian, 12), "12 эпизодов");
+        assert_eq!(episode_count(Language::Russian, 23), "23 эпизода");
     }
 
     #[test]

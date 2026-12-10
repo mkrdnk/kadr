@@ -4,10 +4,15 @@ use tokio::sync::{MappedMutexGuard, Mutex as AsyncMutex, MutexGuard};
 
 use super::*;
 
-const LOGIN_REQUIRED: &str =
-    "RuTracker требует вход для доступа к раздаче. После входа kadr проверит её вложение.";
-const SEARCH_LOGIN_REQUIRED: &str =
-    "RuTracker требует вход для поиска раздач. Войдите, чтобы продолжить поиск.";
+fn login_required(language: Language) -> &'static str {
+    language.text("RuTracker требует вход для доступа к раздаче. После входа kadr проверит её вложение.", "RuTracker requires sign-in to access the release. Kadr will check the attachment after you sign in.")
+}
+fn search_login_required(language: Language) -> &'static str {
+    language.text(
+        "RuTracker требует вход для поиска раздач. Войдите, чтобы продолжить поиск.",
+        "Sign in to RuTracker to continue searching for releases.",
+    )
+}
 
 #[derive(Clone, Default)]
 pub(super) struct Vault(Arc<Mutex<()>>);
@@ -43,13 +48,15 @@ impl Vault {
 
 #[derive(Clone)]
 pub(super) struct Account {
+    pub(super) language: Language,
     session: Arc<AsyncMutex<Option<rutracker::Client>>>,
     proxy: Option<String>,
 }
 
 impl Account {
-    pub(super) fn new(proxy: Option<String>) -> Self {
+    pub(super) fn new(proxy: Option<String>, language: Language) -> Self {
         Self {
+            language,
             session: Arc::new(AsyncMutex::new(None)),
             proxy,
         }
@@ -80,21 +87,26 @@ impl Account {
     ) -> Result<(), PrepareError> {
         let loaded = vault.call(cancel, vault::load).await;
         if cancel.is_cancelled() {
-            return Err(rutracker::Error::Cancelled.into());
+            return Err(PrepareError::from_tracker(
+                self.language,
+                rutracker::Error::Cancelled,
+            ));
         }
         let credentials = match loaded {
             Some(Ok(Some(credentials))) => credentials,
             Some(Ok(None)) => return Err(PrepareError::Login(login_prompt)),
             _ => {
                 return Err(PrepareError::Login(
-                    "Не удалось прочитать пароль из системного хранилища. Войдите в RuTracker вручную.",
+                    self.language.text("Не удалось прочитать пароль из системного хранилища. Войдите в RuTracker вручную.", "Couldn’t read the password from system storage. Sign in to RuTracker manually."),
                 ));
             }
         };
         self.client(cancel)
-            .await?
+            .await
+            .map_err(|error| PrepareError::from_tracker(self.language, error))?
             .login(&credentials.username, &credentials.password, cancel)
-            .await?;
+            .await
+            .map_err(|error| PrepareError::from_tracker(self.language, error))?;
         Ok(())
     }
 
@@ -123,14 +135,20 @@ impl Account {
         vault: Option<&Vault>,
         cancel: &CancellationToken,
     ) -> Result<(SourceKind, PreparedTorrent), PrepareError> {
+        let language = self.language;
         let source = load_selection_source(
+            language,
             request,
             vault.is_some(),
             || self.lookup_magnet(request.topic_id, cancel),
             || async {
-                let vault = vault.ok_or(PrepareError::Login(LOGIN_REQUIRED))?;
-                self.client(cancel).await?.logout();
-                self.sign_in_saved(vault, LOGIN_REQUIRED, cancel).await
+                let vault = vault.ok_or(PrepareError::Login(login_required(language)))?;
+                self.client(cancel)
+                    .await
+                    .map_err(|error| PrepareError::from_tracker(language, error))?
+                    .logout();
+                self.sign_in_saved(vault, login_required(language), cancel)
+                    .await
             },
             || async {
                 self.client(cancel)
@@ -140,7 +158,7 @@ impl Account {
             },
         )
         .await?;
-        prepare_selection_source(request, source, options, cancel).await
+        prepare_selection_source(language, request, source, options, cancel).await
     }
 
     pub(super) async fn search_quiet(
@@ -160,14 +178,17 @@ impl Account {
         query: &MediaQuery,
         cancel: &CancellationToken,
     ) -> Result<rutracker::SearchOutcome, PrepareError> {
-        self.client(cancel).await?.logout();
-        self.sign_in_saved(vault, SEARCH_LOGIN_REQUIRED, cancel)
+        self.client(cancel)
+            .await
+            .map_err(|error| PrepareError::from_tracker(self.language, error))?
+            .logout();
+        self.sign_in_saved(vault, search_login_required(self.language), cancel)
             .await?;
         match self.search_quiet(query, cancel).await {
             Err(rutracker::Error::AuthenticationRequired) => {
-                Err(PrepareError::Login(SEARCH_LOGIN_REQUIRED))
+                Err(PrepareError::Login(search_login_required(self.language)))
             }
-            result => result.map_err(Into::into),
+            result => result.map_err(|error| PrepareError::from_tracker(self.language, error)),
         }
     }
 }
@@ -233,15 +254,16 @@ impl SelectionRequest {
         }
     }
 
-    fn check_hash(&self, info_hash: &str) -> Result<(), PrepareError> {
+    fn check_hash(&self, language: Language, info_hash: &str) -> Result<(), PrepareError> {
         if self
             .restore
             .as_ref()
             .is_some_and(|saved| saved.info_hash != info_hash)
         {
-            return Err(PrepareError::failed(
+            return Err(PrepareError::failed(language.text(
                 "Содержимое раздачи изменилось. Для просмотра выберите источник заново.",
-            ));
+                "The release contents have changed. Choose the source again to watch.",
+            )));
         }
         Ok(())
     }
@@ -258,27 +280,27 @@ impl PrepareError {
     }
 }
 
-impl From<rutracker::Error> for PrepareError {
-    fn from(error: rutracker::Error) -> Self {
+impl PrepareError {
+    pub(super) fn from_tracker(language: Language, error: rutracker::Error) -> Self {
         match error {
-            rutracker::Error::AuthenticationRequired => Self::Login(LOGIN_REQUIRED),
+            rutracker::Error::AuthenticationRequired => Self::Login(login_required(language)),
             rutracker::Error::Authorization => Self::Login(
-                "RuTracker не принял вход. Проверьте данные. Если сайт требует CAPTCHA, используйте ручное открытие .torrent.",
+                language.text("RuTracker не принял вход. Проверьте данные. Если сайт требует CAPTCHA, используйте ручное открытие .torrent.", "RuTracker rejected sign-in. Check your credentials. If the site requires a CAPTCHA, open the .torrent file manually."),
             ),
             rutracker::Error::Timeout => Self::failed(
-                "RuTracker не ответил вовремя. Проверьте доступ к сайту и адрес прокси в настройках сети.",
+                language.text("RuTracker не ответил вовремя. Проверьте доступ к сайту и адрес прокси в настройках сети.", "RuTracker didn’t respond in time. Check access to the site and the proxy address in Network settings."),
             ),
             rutracker::Error::Network => Self::failed(
-                "Не удалось подключиться к RuTracker. Проверьте доступ к сайту и настройки прокси.",
+                language.text("Не удалось подключиться к RuTracker. Проверьте доступ к сайту и настройки прокси.", "Couldn’t connect to RuTracker. Check access to the site and your proxy settings."),
             ),
             rutracker::Error::Http(403) => Self::failed(
-                "Не удалось открыть RuTracker: доступ запрещён. Проверьте доступ к сайту и настройки прокси.",
+                language.text("Не удалось открыть RuTracker: доступ запрещён. Проверьте доступ к сайту и настройки прокси.", "Access to RuTracker was denied. Check access to the site and your proxy settings."),
             ),
             rutracker::Error::InvalidResponse => Self::failed(
-                "Не удалось разобрать ответ RuTracker: сайт вернул неожиданные данные.",
+                language.text("Не удалось разобрать ответ RuTracker: сайт вернул неожиданные данные.", "RuTracker returned an unexpected response."),
             ),
             rutracker::Error::RateLimited => {
-                Self::failed("RuTracker ограничил запросы. Повторите поиск позже.")
+                Self::failed(language.text("RuTracker ограничил запросы. Повторите поиск позже.", "RuTracker rate-limited the search. Try again later."))
             }
             error => Self::Failed(format!("RuTracker: {error}")),
         }
@@ -291,6 +313,7 @@ enum SelectionSource {
 }
 
 async fn prepare_selection_source(
+    language: Language,
     request: &SelectionRequest,
     source: SelectionSource,
     options: kadr_torrent::engine::EngineOptions,
@@ -298,31 +321,36 @@ async fn prepare_selection_source(
 ) -> Result<(SourceKind, PreparedTorrent), PrepareError> {
     let (kind, prepared) = match source {
         SelectionSource::Magnet(magnet) => {
-            let source = ManualSource::parse_link(&magnet)
-                .map_err(|_| PrepareError::from(rutracker::Error::InvalidResponse))?;
-            let uri = source
-                .magnet_uri()
-                .ok_or(rutracker::Error::InvalidResponse)?;
+            let source = ManualSource::parse_link(&magnet).map_err(|_| {
+                PrepareError::from_tracker(language, rutracker::Error::InvalidResponse)
+            })?;
+            let uri = source.magnet_uri().ok_or_else(|| {
+                PrepareError::from_tracker(language, rutracker::Error::InvalidResponse)
+            })?;
             let prepared = PreparedTorrent::from_magnet(uri, options, cancel.clone()).await
                 .map_err(|_| PrepareError::failed(
-                    "Не удалось получить magnet-метаданные RuTracker. Проверьте доступность пиров и повторите.",
+                    language.text("Не удалось получить magnet-метаданные RuTracker. Проверьте доступность пиров и повторите.", "Couldn’t retrieve RuTracker magnet metadata. Check that peers are available and try again."),
                 ))?;
             (SourceKind::Magnet, prepared)
         }
         SelectionSource::Torrent(bytes) => {
             let prepared = PreparedTorrent::from_bytes(bytes.into()).map_err(|_| {
-                PrepareError::failed("RuTracker вернул некорректный файл .torrent.")
+                PrepareError::failed(language.text(
+                    "RuTracker вернул некорректный файл .torrent.",
+                    "RuTracker returned an invalid .torrent file.",
+                ))
             })?;
             (SourceKind::TorrentFile, prepared)
         }
     };
-    request.check_hash(&prepared.info_hash)?;
+    request.check_hash(language, &prepared.info_hash)?;
     Ok((kind, prepared))
 }
 
 // Keep authentication and fallback decisions shared by the real transport and
 // offline scripts. In particular, a failed topic lookup is never an absent magnet.
 async fn load_selection_source<L, LF, S, SF, D, DF>(
+    language: Language,
     request: &SelectionRequest,
     mut try_saved_login: bool,
     mut lookup: L,
@@ -346,10 +374,10 @@ where
             Ok(None) => match download().await {
                 Ok(bytes) => return Ok(SelectionSource::Torrent(bytes)),
                 Err(rutracker::Error::AuthenticationRequired) if try_saved_login => {}
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(PrepareError::from_tracker(language, error)),
             },
             Err(rutracker::Error::AuthenticationRequired) if try_saved_login => {}
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(PrepareError::from_tracker(language, error)),
         }
         try_saved_login = false;
         sign_in().await?;
@@ -410,12 +438,18 @@ impl Worker {
         try_saved_login: bool,
         cancel: CancellationToken,
     ) {
+        let language = self.settings.language;
         let Some(Pending::Source(request)) = self.pending_tracker.clone() else {
             return;
         };
         if !self.tracker_allowed() {
             self.send(Event::SourcesState(AsyncState::Error(
-                "Для RuTracker включите сетевой каталог и BitTorrent в настройках.".into(),
+                language
+                    .text(
+                        "Для RuTracker включите сетевой каталог и BitTorrent в настройках.",
+                        "Enable the online catalog and BitTorrent in Settings to use RuTracker.",
+                    )
+                    .into(),
             )));
             return;
         }
@@ -446,7 +480,10 @@ impl Worker {
                 });
                 self.status(
                     Level::Info,
-                    "Метаданные RuTracker получены. Проверьте выбранный видеофайл.",
+                    language.text(
+                        "Метаданные RuTracker получены. Проверьте выбранный видеофайл.",
+                        "RuTracker metadata is ready. Check the selected video file.",
+                    ),
                 );
             }
             Err(PrepareError::Login(message)) => {
@@ -466,14 +503,20 @@ impl Worker {
         try_saved_login: bool,
         cancel: &CancellationToken,
     ) -> Result<(SourceKind, PreparedTorrent), PrepareError> {
+        let language = self.settings.language;
         let source = load_selection_source(
+            language,
             request,
             try_saved_login,
             || self.tracker.lookup_magnet(request.topic_id, cancel),
             || async {
-                self.tracker.client(cancel).await?.logout();
                 self.tracker
-                    .sign_in_saved(&self.tracker_vault, LOGIN_REQUIRED, cancel)
+                    .client(cancel)
+                    .await
+                    .map_err(|error| PrepareError::from_tracker(language, error))?
+                    .logout();
+                self.tracker
+                    .sign_in_saved(&self.tracker_vault, login_required(language), cancel)
                     .await
             },
             || async {
@@ -488,7 +531,7 @@ impl Worker {
         let options = self
             .torrent_options()
             .map_err(|error| PrepareError::Failed(error.to_string()))?;
-        prepare_selection_source(request, source, options, cancel).await
+        prepare_selection_source(language, request, source, options, cancel).await
     }
 
     pub(super) async fn sign_in_tracker(
@@ -497,11 +540,15 @@ impl Worker {
         password: String,
         cancel: CancellationToken,
     ) {
+        let language = self.settings.language;
         if self.pending_tracker.is_none() || !self.tracker_allowed() {
             self.tracker_login(None, false);
             return;
         }
-        self.tracker_login(Some("Вход в RuTracker…"), true);
+        self.tracker_login(
+            Some(language.text("Вход в RuTracker…", "Signing in to RuTracker…")),
+            true,
+        );
         let credentials = Credentials { username, password };
         let result = match self.tracker.client(&cancel).await {
             Ok(mut client) => {
@@ -516,7 +563,7 @@ impl Worker {
             return;
         }
         if let Err(error) = result {
-            match PrepareError::from(error) {
+            match PrepareError::from_tracker(language, error) {
                 PrepareError::Login(message) => self.tracker_login(Some(message), false),
                 PrepareError::Failed(message) => {
                     self.tracker_login(None, false);
@@ -548,21 +595,28 @@ impl Worker {
         if !saved {
             self.status(
                 Level::Warning,
-                "Вход выполнен, но системное хранилище не сохранило пароль. При следующем запуске потребуется вход.",
+                language.text("Вход выполнен, но системное хранилище не сохранило пароль. При следующем запуске потребуется вход.", "Signed in, but system storage couldn’t save the password. Sign in again after restarting."),
             );
         }
     }
 
     pub(super) async fn forget_tracker(&mut self, cancel: CancellationToken) {
+        let language = self.settings.language;
         self.download_sources.cancel();
         self.reset_tracker_prompt();
         self.tracker_search.cancel();
         self.discovery.clear();
         self.publish_source_offers();
         if self.storage.clear_provider_results("rutracker").is_err() {
-            self.status(Level::Warning, "Не удалось удалить кэш поиска RuTracker.");
+            self.status(
+                Level::Warning,
+                language.text(
+                    "Не удалось удалить кэш поиска RuTracker.",
+                    "Couldn’t clear the RuTracker search cache.",
+                ),
+            );
         }
-        self.tracker = Account::new(self.settings.catalog_proxy.clone());
+        self.tracker = Account::new(self.settings.catalog_proxy.clone(), self.settings.language);
         let result = self.tracker_vault.call(&cancel, vault::forget).await;
         if cancel.is_cancelled() {
             return;
@@ -570,11 +624,11 @@ impl Worker {
         match result {
             Some(Ok(())) => self.status(
                 Level::Info,
-                "Вход RuTracker сброшен; сохранённый пароль удалён.",
+                language.text("Вход RuTracker сброшен; сохранённый пароль удалён.", "RuTracker sign-in was reset and the saved password was removed."),
             ),
             _ => self.status(
                 Level::Error,
-                "Не удалось удалить пароль. Если открыт системный диалог, закройте его и повторите.",
+                language.text("Не удалось удалить пароль. Если открыт системный диалог, закройте его и повторите.", "Couldn’t remove the password. Close any open system prompt and try again."),
             ),
         }
     }
@@ -608,6 +662,7 @@ mod tests {
             try_saved_login: bool,
         ) -> Result<SelectionSource, PrepareError> {
             let result = load_selection_source(
+                Language::Russian,
                 request,
                 try_saved_login,
                 || {
@@ -745,11 +800,11 @@ mod tests {
     async fn failed_saved_login_does_not_fall_back_to_torrent() {
         let script = Script::new([
             Step::Lookup(Err(rutracker::Error::AuthenticationRequired)),
-            Step::Login(Err(PrepareError::Login(LOGIN_REQUIRED))),
+            Step::Login(Err(PrepareError::Login(login_required(Language::Russian)))),
         ]);
         assert!(matches!(
             script.run(&SelectionRequest::new(42), true).await,
-            Err(PrepareError::Login(LOGIN_REQUIRED))
+            Err(PrepareError::Login(message)) if message == login_required(Language::Russian)
         ));
     }
 
@@ -796,7 +851,10 @@ mod tests {
         assert_forbidden(script.run(&SelectionRequest::new(42), true).await);
         let script = Script::new([
             Step::Lookup(Err(rutracker::Error::AuthenticationRequired)),
-            Step::Login(Err(rutracker::Error::Http(403).into())),
+            Step::Login(Err(PrepareError::from_tracker(
+                Language::Russian,
+                rutracker::Error::Http(403),
+            ))),
         ]);
         assert_forbidden(script.run(&SelectionRequest::new(42), true).await);
     }
@@ -823,7 +881,7 @@ mod tests {
 
     #[tokio::test]
     async fn quiet_prefetch_respects_cancellation_without_creating_a_session() {
-        let account = Account::new(None);
+        let account = Account::new(None, Language::Russian);
         let cancel = CancellationToken::new();
         cancel.cancel();
         assert!(matches!(
@@ -859,11 +917,17 @@ mod tests {
         );
         assert!(
             saved
-                .check_hash("0123456789abcdef0123456789abcdef01234567")
+                .check_hash(
+                    Language::Russian,
+                    "0123456789abcdef0123456789abcdef01234567"
+                )
                 .is_ok()
         );
         assert!(matches!(
-            saved.check_hash("1123456789abcdef0123456789abcdef01234567"),
+            saved.check_hash(
+                Language::Russian,
+                "1123456789abcdef0123456789abcdef01234567"
+            ),
             Err(PrepareError::Failed(_))
         ));
     }

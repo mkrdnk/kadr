@@ -172,6 +172,11 @@ impl TextInput {
         &self.content
     }
 
+    pub fn set_placeholder(&mut self, placeholder: &'static str, cx: &mut Context<Self>) {
+        self.placeholder = placeholder.into();
+        cx.notify();
+    }
+
     pub fn set_value(&mut self, value: String, cx: &mut Context<Self>) {
         self.content = value.into();
         self.selected = self.content.len()..self.content.len();

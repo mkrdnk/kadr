@@ -1,12 +1,15 @@
 use gpui::{Context, EventEmitter, FocusHandle, KeyDownEvent, Window, div, prelude::*, px, rgb};
 
-use crate::{Palette, Quit, window_chrome};
+use crate::{Language, Palette, Quit, window_chrome};
 
-pub const USAGE_POLICY_TITLE: &str = "Политика использования";
+pub const fn usage_policy_title(language: Language) -> &'static str {
+    language.text("Политика использования", "Usage Policy")
+}
 
 pub struct AgreeToUsagePolicy;
 
 pub struct UsagePolicyView {
+    language: Language,
     focus: FocusHandle,
     saving: bool,
     failed: bool,
@@ -15,10 +18,11 @@ pub struct UsagePolicyView {
 impl EventEmitter<AgreeToUsagePolicy> for UsagePolicyView {}
 
 impl UsagePolicyView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(language: Language, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus);
         Self {
+            language,
             focus,
             saving: false,
             failed: false,
@@ -43,6 +47,7 @@ impl UsagePolicyView {
 
 impl Render for UsagePolicyView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let language = self.language;
         let palette = Palette::for_window(window, cx);
         let content = div()
             .relative()
@@ -54,13 +59,19 @@ impl Render for UsagePolicyView {
             .bg(rgb(palette.background))
             .text_color(rgb(palette.text))
             .text_size(px(16.))
-            .child("Kadr предназначен только для просмотра контента, на который у вас есть права")
+            .child(language.text(
+                "Kadr предназначен только для просмотра контента, на который у вас есть права",
+                "Kadr is for watching content you have permission to view.",
+            ))
             .when(self.failed, |content| {
                 content.child(
                     div()
                         .text_size(px(13.))
                         .text_color(rgb(palette.error))
-                        .child("Не удалось сохранить согласие. Попробуйте ещё раз."),
+                        .child(language.text(
+                            "Не удалось сохранить согласие. Попробуйте ещё раз.",
+                            "Couldn’t save your agreement. Try again.",
+                        )),
                 )
             })
             .child(
@@ -89,12 +100,12 @@ impl Render for UsagePolicyView {
                         }
                     }))
                     .on_click(cx.listener(|view, _, _, cx| view.agree(cx)))
-                    .child("Согласен"),
+                    .child(language.text("Согласен", "I Agree")),
             );
         window_chrome::frame(
             window,
             palette,
-            USAGE_POLICY_TITLE,
+            usage_policy_title(language),
             content,
             |_, window, cx| {
                 window.dispatch_action(Box::new(Quit), cx);

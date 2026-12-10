@@ -9,7 +9,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use toml_edit::{DocumentMut, Item};
 
 use crate::{
-    AppPaths, Error, Result, SettingsPatch, Storage, UserSettings, private_file,
+    AppPaths, Error, Language, Result, SettingsPatch, Storage, UserSettings, private_file,
     settings_toml::{decode, encode},
 };
 
@@ -17,6 +17,7 @@ use crate::{
 #[derive(Clone, PartialEq, Eq)]
 pub struct SettingsFile {
     path: PathBuf,
+    initial_language: Language,
 }
 
 enum Publish<'a> {
@@ -35,11 +36,31 @@ impl SettingsFile {
     pub fn new(paths: &AppPaths) -> Self {
         Self {
             path: paths.config_dir().join("settings.toml"),
+            initial_language: Language::default(),
         }
+    }
+
+    /// Language to save when initializing a fresh profile.
+    pub fn with_initial_language(mut self, language: Language) -> Self {
+        self.initial_language = language;
+        self
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Read settings before the worker starts, without initializing the profile.
+    pub fn read_existing(&self) -> Result<Option<UserSettings>> {
+        self.read(false)
+            .map(|settings| settings.map(|(_, _, values)| values))
+    }
+
+    /// Preview the saved or initial language before opening the database.
+    pub fn startup_language(&self) -> Language {
+        self.read_existing()
+            .map(|settings| settings.map_or(self.initial_language, |settings| settings.language))
+            .unwrap_or_default()
     }
 
     /// Validate the current document or initialize a missing one. The SQLite
@@ -88,7 +109,7 @@ impl SettingsFile {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for _ in 0..3 {
-            let settings = if let Some((original, mut document, current)) = self.read()? {
+            let settings = if let Some((original, mut document, current)) = self.read(true)? {
                 let mut next = current.clone();
                 for patch in patches {
                     patch.apply(&mut next);
@@ -102,7 +123,7 @@ impl SettingsFile {
                 }
                 next
             } else {
-                let mut initial = initial_settings(&transaction)?;
+                let mut initial = initial_settings(&transaction, self.initial_language)?;
                 for patch in patches {
                     patch.apply(&mut initial);
                 }
@@ -119,7 +140,10 @@ impl SettingsFile {
         Err(Error::Io)
     }
 
-    fn read(&self) -> Result<Option<(String, DocumentMut, UserSettings)>> {
+    fn read(
+        &self,
+        secure_permissions: bool,
+    ) -> Result<Option<(String, DocumentMut, UserSettings)>> {
         let metadata = match fs::symlink_metadata(&self.path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -142,7 +166,7 @@ impl SettingsFile {
             .map_err(|_| Error::InvalidSettingsFile("syntax"))?;
         let settings = decode(&document)?;
         #[cfg(unix)]
-        {
+        if secure_permissions {
             use std::os::unix::fs::PermissionsExt;
             let mode = metadata.permissions().mode();
             if mode & 0o077 != 0 {
@@ -185,14 +209,17 @@ impl SettingsFile {
     }
 }
 
-fn initial_settings(connection: &Connection) -> Result<UserSettings> {
+fn initial_settings(connection: &Connection, initial_language: Language) -> Result<UserSettings> {
     let state: String = connection.query_row(
         "SELECT settings_file_state FROM app_state WHERE singleton = 1",
         [],
         |row| row.get(0),
     )?;
     match state.as_str() {
-        "fresh" => Ok(UserSettings::default()),
+        "fresh" => Ok(UserSettings {
+            language: initial_language,
+            ..UserSettings::default()
+        }),
         "legacy" => {
             let (resolution, language) = connection.query_row(
                 "SELECT preferred_resolution, preferred_language FROM source_preferences
@@ -273,6 +300,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let file = SettingsFile {
             path: directory.path().join("settings.toml"),
+            initial_language: Language::default(),
         };
         let manual_edit = "[playback]\nplayer = 'vlc'\n";
         fs::write(file.path(), manual_edit).unwrap();

@@ -35,6 +35,36 @@ mod torznab;
 const WAIT: Duration = Duration::from_secs(8);
 const PRIVATE_MARKER: &str = "acceptance-private-query-never-display";
 
+#[test]
+fn interface_language_applies_immediately_and_is_loaded_after_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = paths(directory.path());
+    let mut app = App::start(&paths);
+    app.ready();
+    app.command(Command::PatchSettings {
+        request: 1,
+        patch: SettingsPatch::Language(Language::English),
+    });
+    app.wait("English acknowledged and active", |event| {
+        matches!(event, Event::SettingsResult(result) if result.request == 1
+            && result.result.is_ok()
+            && result.state.settings.language == Language::English
+            && result.state.effective.language == Language::English)
+    });
+    app.command(Command::FindPopcornSources { refresh: false });
+    app.wait("English feedback from the worker", |event| {
+        matches!(event, Event::SourcesState(AsyncState::Error(message))
+            if message.starts_with("Open a movie or episode first."))
+    });
+    app.finish();
+
+    let mut restarted = App::start(&paths);
+    restarted.ready();
+    restarted.wait("English loaded from settings", |event| {
+        matches!(event, Event::SettingsState(state) if state.settings.language == Language::English)
+    });
+}
+
 fn paths(root: &Path) -> AppPaths {
     AppPaths::from_roots(root.join("data"), root.join("config"), root.join("cache"))
         .expect("isolated absolute application paths")

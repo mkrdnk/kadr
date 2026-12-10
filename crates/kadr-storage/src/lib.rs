@@ -90,6 +90,7 @@ pub use downloads::{
     DownloadLocation, DownloadProgress, DownloadStatus, NewDownload,
 };
 pub use error::{Error, Result};
+pub use kadr_core::language::Language;
 pub use models::{
     CollectionItem, EpisodeKey, LibraryEntry, LibraryItem, MediaId, MediaKind, MediaRecord,
     PlaybackProgress, PlaybackTarget, ProgressOrigin, SavedFile, SourceId, StoredSource,

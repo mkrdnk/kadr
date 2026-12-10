@@ -432,7 +432,7 @@ fn filtered_rutracker_search_supersedes_a_cached_zero_without_storing_another() 
         ..Default::default()
     };
     state
-        .accept_live_batch("rutracker", empty(false), &mut storage)
+        .accept_live_batch("rutracker", empty(false), &mut storage, Language::Russian)
         .unwrap();
     let no_topics = state.notices.pop().unwrap();
     assert_eq!(
@@ -443,7 +443,7 @@ fn filtered_rutracker_search_supersedes_a_cached_zero_without_storing_another() 
         b"[]"
     );
     state
-        .accept_live_batch("rutracker", empty(true), &mut storage)
+        .accept_live_batch("rutracker", empty(true), &mut storage, Language::Russian)
         .unwrap();
     assert_ne!(state.notices.pop().unwrap(), no_topics);
     assert!(
@@ -478,7 +478,7 @@ async fn foreground_joins_card_lookup_and_persists_only_topic_descriptors() {
     .shared();
     let opened = tokio::spawn(warm.clone());
     let provider = RuTrackerProvider {
-        account: tracker::Account::new(None),
+        account: tracker::Account::new(None, Language::Russian),
         vault: Default::default(),
         preferences: RankPreferences::default(),
         warm: Some(warm),
@@ -492,7 +492,7 @@ async fn foreground_joins_card_lookup_and_persists_only_topic_descriptors() {
     let temp = tempfile::tempdir().unwrap();
     let mut storage = Storage::open(&temp.path().join("fixture.db")).unwrap();
     state
-        .accept_live_batch("rutracker", batch, &mut storage)
+        .accept_live_batch("rutracker", batch, &mut storage, Language::Russian)
         .unwrap();
     assert!(state.tracker_magnets.contains_key(&42));
     let stored = storage
@@ -572,7 +572,7 @@ fn popcorn_rows_keep_upstream_and_keep_magnets_out_of_storage_and_ui() {
     state.names.insert(ID.into(), "Popcorn API".into());
     state.names.insert("rutracker".into(), "RuTracker".into());
     state
-        .accept_live_batch(ID, vec![row].into(), &mut storage)
+        .accept_live_batch(ID, vec![row].into(), &mut storage, Language::Russian)
         .unwrap();
     assert!(!allows_disk_cache(ID));
     assert!(
@@ -627,6 +627,7 @@ fn restored_torznab_movies_recheck_release_scope_and_raw_year_even_with_ids() {
         },
         0,
         None,
+        Language::Russian,
     );
     let mut offer = source(1, Some(1000));
     offer.provider = provider.id().to_owned();

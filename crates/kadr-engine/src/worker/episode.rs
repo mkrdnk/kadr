@@ -233,6 +233,7 @@ impl Worker {
                 preferences: next.preferences.clone(),
             });
         let preparation = Preparation {
+            language: self.settings.language,
             current: active.selection.clone(),
             foreground: torrent.clone(),
             cache,
@@ -321,6 +322,7 @@ impl Worker {
     }
 
     pub(super) async fn play_next_episode(&mut self, id: String, cancel: CancellationToken) {
+        let language = self.settings.language;
         if self
             .next_episode
             .as_ref()
@@ -337,7 +339,13 @@ impl Worker {
                 id,
                 accepted: false,
             });
-            self.status(Level::Warning, "Дождитесь завершения сохранения файла.");
+            self.status(
+                Level::Warning,
+                language.text(
+                    "Дождитесь завершения сохранения файла.",
+                    "Wait for the file to finish saving.",
+                ),
+            );
             return;
         }
         let mut next = self.next_episode.take().expect("next episode offer");
@@ -375,7 +383,14 @@ impl Worker {
             let result = if let Some(pinned) = pinned {
                 match self.torrent_options() {
                     Ok(options) if options.network_enabled && !cancel.is_cancelled() => {
-                        promote(pinned, &candidate.selection, options, cancel.child_token()).await
+                        promote(
+                            language,
+                            pinned,
+                            &candidate.selection,
+                            options,
+                            cancel.child_token(),
+                        )
+                        .await
                     }
                     _ => {
                         pinned.stop().await;
@@ -458,6 +473,7 @@ fn next_in_order(episodes: &[EpisodeKey], current: EpisodeKey) -> Option<Episode
 }
 
 async fn promote(
+    language: Language,
     pinned: PinnedTorrent,
     selection: &Selection,
     options: EngineOptions,
@@ -467,11 +483,11 @@ async fn promote(
         pinned.stop().await;
         return None;
     };
-    let result = selected_coverage(prepared, id).and_then(|coverage| {
+    let result = selected_coverage(language, prepared, id).and_then(|coverage| {
         pinned
             .lease
             .grow(&coverage)
-            .map_err(crate::playback::torrent_cache_error)
+            .map_err(|error| crate::playback::torrent_cache_error(language, error))
     });
     if result.is_err() || cancel.is_cancelled() {
         pinned.stop().await;
@@ -502,6 +518,7 @@ async fn promote(
 }
 
 struct Preparation {
+    language: Language,
     current: Selection,
     foreground: Arc<PlaybackTorrent>,
     cache: Arc<CacheManager>,
@@ -738,7 +755,10 @@ impl Preparation {
                     },
                     file_id: None,
                     indexed_seeds: None,
-                    title: "Сохранённый HTTP-источник".into(),
+                    title: self
+                        .language
+                        .text("Сохранённый HTTP-источник", "Saved HTTP source")
+                        .into(),
                     filename,
                     target: Some(self.target.clone()),
                 });
@@ -747,7 +767,7 @@ impl Preparation {
                 let bytes = tokio::select! {
                     biased;
                     () = cancel.cancelled() => return None,
-                    bytes = read_metainfo(path) => bytes.ok()?,
+                    bytes = read_metainfo(self.language, path) => bytes.ok()?,
                 };
                 PreparedTorrent::from_bytes(bytes.into()).ok()?
             } else {

@@ -14,9 +14,9 @@ pub(crate) enum ProviderError {
 }
 
 impl ProviderError {
-    pub fn message(&self) -> &str {
+    pub fn message(&self, language: crate::Language) -> &str {
         match self {
-            Self::Timeout => "Истекло время ожидания.",
+            Self::Timeout => language.text("Истекло время ожидания.", "The request timed out."),
             Self::Login(message) => message,
             Self::Failed(message) => message,
         }

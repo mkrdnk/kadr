@@ -119,7 +119,10 @@ impl Desktop {
             true
         } else {
             view.set_status(
-                UiStatus::error("Медиаядро недоступно или занято. Попробуйте снова."),
+                UiStatus::error(kadr_ui::UiText::localized(
+                    "Медиаядро недоступно или занято. Попробуйте снова.",
+                    "The media engine is busy or unavailable. Try again.",
+                )),
                 cx,
             );
             false
@@ -145,6 +148,7 @@ impl Desktop {
         view: &mut KadrView,
         cx: &mut Context<KadrView>,
     ) {
+        crate::set_interface_language(snapshot.settings.language, cx);
         let catalog_enabled = snapshot.catalog_available && snapshot.settings.catalog_enabled;
         let catalog_changed = self.preferences.snapshot.as_ref().is_none_or(|old| {
             old.catalog_available != snapshot.catalog_available
@@ -175,7 +179,10 @@ impl Desktop {
         }) && view.dismiss_download_dialog(cx)
         {
             view.set_status(
-                UiStatus::info("Настройки изменились. Откройте подбор источников снова."),
+                UiStatus::info(kadr_ui::UiText::localized(
+                    "Настройки изменились. Откройте подбор источников снова.",
+                    "Settings changed. Reopen the source picker.",
+                )),
                 cx,
             );
         }
@@ -187,7 +194,13 @@ impl Desktop {
             && !self.smoke_ui
             && self.dispatch(Command::Browse, view, cx)
         {
-            view.set_browse_state(SectionState::Loading("Загружаем подборки…".into()), cx);
+            view.set_browse_state(
+                SectionState::Loading(kadr_ui::UiText::localized(
+                    "Загружаем подборки…",
+                    "Loading collections…",
+                )),
+                cx,
+            );
         }
     }
 
@@ -208,7 +221,13 @@ impl Desktop {
         cx: &mut Context<KadrView>,
     ) {
         let Some(command) = models::download_command(action) else {
-            view.set_status(UiStatus::error("Эта загрузка недоступна."), cx);
+            view.set_status(
+                UiStatus::error(kadr_ui::UiText::localized(
+                    "Эта загрузка недоступна.",
+                    "This download is unavailable.",
+                )),
+                cx,
+            );
             return;
         };
         if matches!(command, Command::PlayDownload { .. }) {
@@ -237,9 +256,10 @@ impl Desktop {
         view.set_playback_available(false, cx);
         view.set_section_state(
             Section::Sources,
-            SectionState::Empty(
-                "Вставьте свою ссылку, откройте .torrent или найдите источники.".into(),
-            ),
+            SectionState::Empty(kadr_ui::UiText::localized(
+                "Вставьте свою ссылку, откройте .torrent или найдите источники.",
+                "Paste a link, open a .torrent file, or find sources.",
+            )),
             cx,
         );
     }
@@ -256,7 +276,10 @@ impl Desktop {
             view.begin_source_discovery(cx);
             view.set_section_state(
                 Section::Sources,
-                SectionState::Loading("Поиск источников…".into()),
+                SectionState::Loading(kadr_ui::UiText::localized(
+                    "Поиск источников…",
+                    "Finding sources…",
+                )),
                 cx,
             );
         }
@@ -336,8 +359,18 @@ impl Desktop {
             self.invalidate_source(view, cx);
             self.sources.prepare();
         }
-        view.begin_session_preparation("Подготовка видео…", release, cx);
-        view.set_status(UiStatus::info("Подготавливаем видео…"), cx);
+        view.begin_session_preparation(
+            crate::interface_language(cx).text("Подготовка видео…", "Preparing video…"),
+            release,
+            cx,
+        );
+        view.set_status(
+            UiStatus::info(kadr_ui::UiText::localized(
+                "Подготавливаем видео…",
+                "Preparing video…",
+            )),
+            cx,
+        );
         true
     }
 
@@ -367,7 +400,12 @@ impl Desktop {
             self.invalidate_source(view, cx);
             self.watch_resume = false;
             self.sources.prepare();
-            view.begin_session_preparation("Переходим к следующей серии…", None, cx);
+            view.begin_session_preparation(
+                crate::interface_language(cx)
+                    .text("Переходим к следующей серии…", "Opening the next episode…"),
+                None,
+                cx,
+            );
         } else {
             view.set_preparing(false, cx);
         }
@@ -490,7 +528,14 @@ pub fn attach(
             let result = cx
                 .read_from_clipboard()
                 .and_then(|item| item.text())
-                .ok_or_else(|| "Буфер обмена не содержит текстовую ссылку.".to_owned())
+                .ok_or_else(|| {
+                    crate::interface_language(cx)
+                        .text(
+                            "Буфер обмена не содержит текстовую ссылку.",
+                            "The clipboard doesn’t contain a link.",
+                        )
+                        .to_owned()
+                })
                 .and_then(|text| ManualSource::parse_link(text.trim()).map_err(|e| e.to_string()));
             select_source(&state, &view, result, cx);
         }
@@ -514,7 +559,12 @@ pub fn attach(
                     {
                         view.set_search_results(
                             *request,
-                            Err("Не удалось начать поиск. Попробуйте снова.".into()),
+                            Err(crate::interface_language(cx)
+                                .text(
+                                    "Не удалось начать поиск. Попробуйте снова.",
+                                    "Couldn’t start the search. Try again.",
+                                )
+                                .into()),
                             cx,
                         );
                     }
@@ -527,7 +577,10 @@ pub fn attach(
                 UiEvent::Browse => {
                     if state.catalog_enabled() && state.dispatch(Command::Browse, view, cx) {
                         view.set_browse_state(
-                            SectionState::Loading("Загружаем каталог…".into()),
+                            SectionState::Loading(kadr_ui::UiText::localized(
+                                "Загружаем каталог…",
+                                "Loading catalog…",
+                            )),
                             cx,
                         );
                     }
@@ -539,7 +592,12 @@ pub fn attach(
                     } else {
                         view.set_catalog_page(
                             request,
-                            Err("Не удалось начать загрузку.".into()),
+                            Err(crate::interface_language(cx)
+                                .text(
+                                    "Не удалось начать загрузку.",
+                                    "Couldn’t start loading the catalog.",
+                                )
+                                .into()),
                             cx,
                         );
                     }
@@ -557,7 +615,9 @@ pub fn attach(
                         } else {
                             view.set_catalog_genres(
                                 *kind,
-                                Err("Не удалось загрузить жанры.".into()),
+                                Err(crate::interface_language(cx)
+                                    .text("Не удалось загрузить жанры.", "Couldn’t load genres.")
+                                    .into()),
                                 cx,
                             );
                         }
@@ -565,7 +625,13 @@ pub fn attach(
                 }
                 UiEvent::OpenMedia(id) | UiEvent::OpenDownloadedMedia(id) => {
                     if state.playback_busy(view) {
-                        view.set_detail_error("Сначала остановите текущую сессию.", cx);
+                        view.set_detail_error(
+                            crate::interface_language(cx).text(
+                                "Сначала остановите текущую сессию.",
+                                "Stop the current session first.",
+                            ),
+                            cx,
+                        );
                         return;
                     }
                     state.invalidate_source(view, cx);
@@ -580,7 +646,13 @@ pub fn attach(
                     ) {
                         state.episode = None;
                     } else {
-                        view.set_detail_error("Не удалось начать загрузку карточки.", cx);
+                        view.set_detail_error(
+                            crate::interface_language(cx).text(
+                                "Не удалось начать загрузку карточки.",
+                                "Couldn’t start loading the title.",
+                            ),
+                            cx,
+                        );
                     }
                 }
                 UiEvent::Download(action) => state.download_action(action, view, cx),
@@ -601,7 +673,12 @@ pub fn attach(
                         view.set_download_source_options(
                             *request,
                             DownloadSourceState::Error(
-                                "Не удалось начать поиск источников.".into(),
+                                crate::interface_language(cx)
+                                    .text(
+                                        "Не удалось начать поиск источников.",
+                                        "Couldn’t start finding sources.",
+                                    )
+                                    .into(),
                             ),
                             cx,
                         );
@@ -625,7 +702,12 @@ pub fn attach(
                         view.set_download_source_review(
                             *request,
                             DownloadSourceState::Error(
-                                "Не удалось начать проверку источников.".into(),
+                                crate::interface_language(cx)
+                                    .text(
+                                        "Не удалось начать проверку источников.",
+                                        "Couldn’t start checking sources.",
+                                    )
+                                    .into(),
                             ),
                             cx,
                         );
@@ -645,7 +727,12 @@ pub fn attach(
                     ) {
                         view.set_download_enqueue_result(
                             *request,
-                            Err("Не удалось добавить файлы в очередь.".into()),
+                            Err(crate::interface_language(cx)
+                                .text(
+                                    "Не удалось добавить файлы в очередь.",
+                                    "Couldn’t add files to the queue.",
+                                )
+                                .into()),
                             cx,
                         );
                     }
@@ -676,9 +763,15 @@ pub fn attach(
                         );
                         if state.resuming_library {
                             let message = if state.watch_resume {
-                                "Открываем сохранённый источник…"
+                                crate::interface_language(cx).text(
+                                    "Открываем сохранённый источник…",
+                                    "Opening the saved source…",
+                                )
                             } else {
-                                "Подготавливаем следующий эпизод…"
+                                crate::interface_language(cx).text(
+                                    "Подготавливаем следующий эпизод…",
+                                    "Preparing the next episode…",
+                                )
                             };
                             view.begin_session_preparation(message, None, cx);
                             view.set_status(UiStatus::info(message), cx);
@@ -745,7 +838,10 @@ pub fn attach(
                         view.set_source_preview(None, cx);
                         view.set_torrent_files(Vec::new(), cx);
                         state.show_source_preparation(
-                            SectionState::Loading("Получение источников и метаданных…".into()),
+                            SectionState::Loading(kadr_ui::UiText::localized(
+                                "Получение источников и метаданных…",
+                                "Getting sources and metadata…",
+                            )),
                             view,
                             cx,
                         );
@@ -786,7 +882,10 @@ pub fn attach(
                         if matches!(event, UiEvent::ChooseSource(_)) {
                             view.set_section_state(
                                 Section::Sources,
-                                SectionState::Loading("Проверка источника…".into()),
+                                SectionState::Loading(kadr_ui::UiText::localized(
+                                    "Проверка источника…",
+                                    "Checking source…",
+                                )),
                                 cx,
                             );
                         }
@@ -832,7 +931,13 @@ pub fn attach(
                     if state.active {
                         state.source_requests.begin();
                         if state.dispatch(command, view, cx) {
-                            view.set_status(UiStatus::info("Смена внешнего плеера…"), cx);
+                            view.set_status(
+                                UiStatus::info(kadr_ui::UiText::localized(
+                                    "Смена внешнего плеера…",
+                                    "Switching external players…",
+                                )),
+                                cx,
+                            );
                         }
                     } else {
                         state.launch(command, view, cx);
@@ -854,14 +959,23 @@ pub fn attach(
                         };
                         view.set_section_state(
                             Section::Sources,
-                            SectionState::Empty("Выберите источник.".into()),
+                            SectionState::Empty(kadr_ui::UiText::localized(
+                                "Выберите источник.",
+                                "Select a source.",
+                            )),
                             cx,
                         );
                     }
                     if state.dispatch(Command::Stop, view, cx) {
                         state.next_episode = NextEpisodeTransition::Idle;
                         view.set_session_stopping(cx);
-                        view.set_status(UiStatus::info("Остановка сессии…"), cx);
+                        view.set_status(
+                            UiStatus::info(kadr_ui::UiText::localized(
+                                "Остановка сессии…",
+                                "Stopping playback…",
+                            )),
+                            cx,
+                        );
                     } else if !state.active {
                         state.set_playback_active(false, view, cx);
                     }
@@ -883,7 +997,13 @@ pub fn attach(
                         _ => Command::Cancel,
                     };
                     if state.dispatch(command, view, cx) {
-                        view.set_status(UiStatus::info("Отмена операции…"), cx);
+                        view.set_status(
+                            UiStatus::info(kadr_ui::UiText::localized(
+                                "Отмена операции…",
+                                "Cancelling…",
+                            )),
+                            cx,
+                        );
                     }
                 }
                 UiEvent::CancelMoviePrefetch => {
@@ -902,7 +1022,10 @@ pub fn attach(
                             .patch_app_state(AppStatePatch::SidebarCollapsed(*collapsed), backend)
                         {
                             view.set_status(
-                                UiStatus::error("Не удалось сохранить состояние боковой панели."),
+                                UiStatus::error(kadr_ui::UiText::localized(
+                                    "Не удалось сохранить состояние боковой панели.",
+                                    "Couldn’t save the sidebar state.",
+                                )),
                                 cx,
                             );
                         }
@@ -928,9 +1051,10 @@ pub fn attach(
                     Section::Sources if !state.active => {
                         if state.source_input_invalid && state.media_id.is_none() {
                             view.set_status(
-                                UiStatus::warning(
+                                UiStatus::warning(kadr_ui::UiText::localized(
                                     "Вставьте корректную ссылку или выберите .torrent.",
-                                ),
+                                    "Paste a valid link or choose a .torrent file.",
+                                )),
                                 cx,
                             );
                             return;
@@ -947,7 +1071,10 @@ pub fn attach(
                     }
                     Section::Transfers => state.download_action(&DownloadAction::Refresh, view, cx),
                     _ => view.set_status(
-                        UiStatus::info("Повторите действие в соответствующем разделе."),
+                        UiStatus::info(kadr_ui::UiText::localized(
+                            "Повторите действие в соответствующем разделе.",
+                            "Retry the action from its section.",
+                        )),
                         cx,
                     ),
                 },
@@ -1048,7 +1175,13 @@ pub fn attach(
         let _ = view.update(cx, |view, cx| {
             state.borrow_mut().preferences.disconnect(cx);
             view.dismiss_download_dialog(cx);
-            view.set_detail_error("Медиаядро завершило работу. Перезапустите приложение.", cx);
+            view.set_detail_error(
+                crate::interface_language(cx).text(
+                    "Медиаядро завершило работу. Перезапустите приложение.",
+                    "The media engine stopped. Restart Kadr.",
+                ),
+                cx,
+            );
             view.set_source_discovery(None, cx);
             view.set_movie_watch_pending(false, cx);
             view.set_preparing(false, cx);
@@ -1057,7 +1190,10 @@ pub fn attach(
             view.set_next_episode(None, cx);
             view.set_transfer(None, cx);
             view.set_status(
-                UiStatus::error("Медиаядро завершило работу. Перезапустите приложение."),
+                UiStatus::error(kadr_ui::UiText::localized(
+                    "Медиаядро завершило работу. Перезапустите приложение.",
+                    "The media engine stopped. Restart Kadr.",
+                )),
                 cx,
             );
         });
@@ -1077,7 +1213,10 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             state.preferences.downloads_available = true;
             view.set_catalog_years((1888..=models::current_year()).rev().collect(), cx);
             view.set_status(
-                UiStatus::info("Готово. Найдите видео или откройте свой источник."),
+                UiStatus::info(kadr_ui::UiText::localized(
+                    "Готово. Найдите видео или откройте свой источник.",
+                    "Ready. Find a video or open your own source.",
+                )),
                 cx,
             );
             view.set_playback_available(state.playback_available(), cx);
@@ -1157,7 +1296,13 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
         Event::SearchState(_) => {}
         Event::BrowseState(result) => match result {
             AsyncState::Loading => {
-                view.set_browse_state(SectionState::Loading("Загружаем каталог…".into()), cx);
+                view.set_browse_state(
+                    SectionState::Loading(kadr_ui::UiText::localized(
+                        "Загружаем каталог…",
+                        "Loading catalog…",
+                    )),
+                    cx,
+                );
             }
             AsyncState::Ready(catalog) => {
                 view.set_browse_catalog(
@@ -1165,9 +1310,17 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                     catalog.shows.into_iter().map(models::media_card).collect(),
                     cx,
                 );
-                view.set_browse_state(SectionState::Empty("Больше результатов нет.".into()), cx);
+                view.set_browse_state(
+                    SectionState::Empty(kadr_ui::UiText::localized(
+                        "Больше результатов нет.",
+                        "No more results.",
+                    )),
+                    cx,
+                );
             }
-            AsyncState::Error(message) => view.set_browse_state(SectionState::Error(message), cx),
+            AsyncState::Error(message) => {
+                view.set_browse_state(SectionState::Error(message.into()), cx)
+            }
         },
         Event::CachedCatalogPage { request, page } => {
             if let Some(pending) = state
@@ -1232,7 +1385,13 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                         view.set_catalog_episode(state.episode, cx);
                     }
                 }
-                Ok(_) => view.set_detail_error("Каталог вернул другую карточку.", cx),
+                Ok(_) => view.set_detail_error(
+                    crate::interface_language(cx).text(
+                        "Каталог вернул другую карточку.",
+                        "The catalog returned a different title.",
+                    ),
+                    cx,
+                ),
                 Err(message) => view.set_detail_error(message, cx),
             }
         }
@@ -1294,7 +1453,10 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 state.recommend_for_title(view);
                 view.set_section_state(
                     Section::Sources,
-                    SectionState::Empty("Поиск завершён.".into()),
+                    SectionState::Empty(kadr_ui::UiText::localized(
+                        "Поиск завершён.",
+                        "Search complete.",
+                    )),
                     cx,
                 );
             }
@@ -1319,43 +1481,48 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             {
                 state.sources.clear();
                 view.set_source_discovery(None, cx);
-                view.set_section_state(Section::Sources, SectionState::Error(message), cx);
+                view.set_section_state(Section::Sources, SectionState::Error(message.into()), cx);
             }
         }
         Event::SourcesState(AsyncState::Ready(_)) if state.sources.discovering() => {}
-        Event::SourcesState(result) => match result {
-            AsyncState::Loading => {
-                state.show_source_preparation(
-                    SectionState::Loading("Получение источников и метаданных…".into()),
-                    view,
-                    cx,
-                );
-            }
-            AsyncState::Ready(sources) => {
-                let empty = sources.is_empty();
-                view.set_sources(sources.into_iter().map(models::source_row).collect(), cx);
-                view.set_section_state(
+        Event::SourcesState(result) => {
+            match result {
+                AsyncState::Loading => {
+                    state.show_source_preparation(
+                        SectionState::Loading(kadr_ui::UiText::localized(
+                            "Получение источников и метаданных…",
+                            "Getting sources and metadata…",
+                        )),
+                        view,
+                        cx,
+                    );
+                }
+                AsyncState::Ready(sources) => {
+                    let empty = sources.is_empty();
+                    view.set_sources(sources.into_iter().map(models::source_row).collect(), cx);
+                    view.set_section_state(
                     Section::Sources,
                     SectionState::Empty(
                         if empty {
-                            "Источники не найдены. Можно открыть свою ссылку или .torrent."
+                            crate::interface_language(cx).text("Источники не найдены. Можно открыть свою ссылку или .torrent.", "No sources found. You can open your own link or .torrent file.")
                         } else {
-                            "Выберите источник."
+                            crate::interface_language(cx).text("Выберите источник.", "Select a source.")
                         }
                         .into(),
                     ),
                     cx,
                 );
-            }
-            AsyncState::Error(message) => {
-                if std::mem::take(&mut state.resuming_library) {
-                    view.set_preparing(false, cx);
-                    view.set_transfer(None, cx);
-                    view.show_source_overlay(cx);
                 }
-                state.show_source_preparation(SectionState::Error(message), view, cx);
+                AsyncState::Error(message) => {
+                    if std::mem::take(&mut state.resuming_library) {
+                        view.set_preparing(false, cx);
+                        view.set_transfer(None, cx);
+                        view.show_source_overlay(cx);
+                    }
+                    state.show_source_preparation(SectionState::Error(message.into()), view, cx);
+                }
             }
-        },
+        }
         Event::SourceSelected {
             kind,
             title,
@@ -1385,7 +1552,14 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 cx,
             );
             if state.resuming_library && !playable && kind.is_some() {
-                view.begin_session_preparation("Подготовка сохранённого источника…", None, cx);
+                view.begin_session_preparation(
+                    crate::interface_language(cx).text(
+                        "Подготовка сохранённого источника…",
+                        "Preparing the saved source…",
+                    ),
+                    None,
+                    cx,
+                );
             }
             if playable
                 && state.watch_resume
@@ -1401,9 +1575,11 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 Section::Sources,
                 SectionState::Empty(
                     if playable {
-                        "Источник готов."
+                        crate::interface_language(cx)
+                            .text("Источник готов.", "The source is ready.")
                     } else {
-                        "Выберите видеофайл."
+                        crate::interface_language(cx)
+                            .text("Выберите видеофайл.", "Select a video file.")
                     }
                     .into(),
                 ),
@@ -1427,11 +1603,10 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                         let mut row = models::library_row(entry.item);
                         if row.episode.is_none() && row.position.is_none() && !row.completed {
                             row.details = if entry.added {
-                                "Добавлено"
+                                kadr_ui::UiText::localized("Добавлено", "Added")
                             } else {
-                                "Скачано"
-                            }
-                            .into();
+                                kadr_ui::UiText::localized("Скачано", "Downloaded")
+                            };
                         }
                         row
                     })
@@ -1576,7 +1751,10 @@ fn select_source(
                     state.sources.prepare();
                     view.set_section_state(
                         Section::Sources,
-                        SectionState::Loading("Проверка источника…".into()),
+                        SectionState::Loading(kadr_ui::UiText::localized(
+                            "Проверка источника…",
+                            "Checking source…",
+                        )),
                         cx,
                     );
                 }
@@ -1587,7 +1765,7 @@ fn select_source(
                 state.dispatch(Command::CancelSources, view, cx);
                 state.source_input_invalid = true;
                 view.set_status(UiStatus::error(message.clone()), cx);
-                view.set_section_state(Section::Sources, SectionState::Error(message), cx);
+                view.set_section_state(Section::Sources, SectionState::Error(message.into()), cx);
             }
         }
     });
@@ -1603,7 +1781,11 @@ fn open_torrent(state: &Rc<RefCell<Desktop>>, view: &Entity<KadrView>, cx: &mut 
         files: true,
         directories: false,
         multiple: false,
-        prompt: Some("Открыть .torrent".into()),
+        prompt: Some(
+            crate::interface_language(cx)
+                .text("Открыть .torrent", "Open .torrent")
+                .into(),
+        ),
     });
     let state = state.clone();
     let view = view.downgrade();
@@ -1637,7 +1819,10 @@ fn open_torrent(state: &Rc<RefCell<Desktop>>, view: &Entity<KadrView>, cx: &mut 
                 Ok(Ok(None)) => {}
                 _ => view.update(cx, |view, cx| {
                     view.set_status(
-                        UiStatus::error("Не удалось открыть диалог выбора файла."),
+                        UiStatus::error(kadr_ui::UiText::localized(
+                            "Не удалось открыть диалог выбора файла.",
+                            "Couldn’t open the file picker.",
+                        )),
                         cx,
                     );
                 }),
@@ -1672,7 +1857,13 @@ fn save_to(state: &Rc<RefCell<Desktop>>, view: &Entity<KadrView>, cx: &mut App) 
                     state.dispatch(Command::SaveTo(path), view, cx);
                 }
                 Ok(Ok(None)) => {}
-                _ => view.set_status(UiStatus::error("Не удалось открыть диалог сохранения."), cx),
+                _ => view.set_status(
+                    UiStatus::error(kadr_ui::UiText::localized(
+                        "Не удалось открыть диалог сохранения.",
+                        "Couldn’t open the save dialog.",
+                    )),
+                    cx,
+                ),
             }
         });
     })

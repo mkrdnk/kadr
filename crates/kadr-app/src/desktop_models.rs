@@ -1,5 +1,7 @@
 //! Pure display conversions. Never copy source URLs or descriptors into UI DTOs.
 
+use kadr_ui::UiText;
+
 use kadr_engine::{
     FileChoice, LibraryItem, PlayerPreference, SourceCandidate, TransferStatus,
     catalog::{Media, MediaKind},
@@ -107,19 +109,26 @@ pub(super) fn source_kind(kind: Option<SourceKind>) -> UiSourceKind {
 }
 
 pub(super) fn media_card(media: Media) -> MediaCard {
-    let mut attribution = if media.id.starts_with("trakt:") {
-        "Метаданные: Trakt".to_owned()
+    let attribution = if media.id.starts_with("trakt:") {
+        match media.license {
+            Some(license) => UiText::localized_owned(
+                format!("Метаданные: Trakt · {license}"),
+                format!("Metadata: Trakt · {license}"),
+            ),
+            None => UiText::localized("Метаданные: Trakt", "Metadata: Trakt"),
+        }
     } else {
-        media.attribution
+        let mut attribution = media.attribution;
+        if let Some(license) = media.license {
+            attribution.push_str(" · ");
+            attribution.push_str(&license);
+        }
+        if !media.source_page.is_empty() {
+            attribution.push_str(" · ");
+            attribution.push_str(&media.source_page);
+        }
+        attribution.into()
     };
-    if let Some(license) = media.license {
-        attribution.push_str(" · ");
-        attribution.push_str(&license);
-    }
-    if !media.id.starts_with("trakt:") && !media.source_page.is_empty() {
-        attribution.push_str(" · ");
-        attribution.push_str(&media.source_page);
-    }
     MediaCard {
         id: media.id,
         title: media.title,
@@ -214,20 +223,44 @@ fn download_state(state: kadr_engine::DownloadState) -> kadr_ui::DownloadState {
         Engine::Downloading => Ui::Downloading,
         Engine::Paused => Ui::Paused,
         Engine::WaitingForDestination => Ui::WaitingForDestination,
-        Engine::Failed(failure) => Ui::Failed(
-            match failure {
-                Failure::AuthorizationRequired => "Войдите на сайт источника и повторите загрузку.",
-                Failure::SourceUnavailable => "Источник видео недоступен.",
-                Failure::SourceChanged => "Файл в источнике изменился.",
-                Failure::Network => "Не удалось загрузить видео из-за ошибки сети.",
-                Failure::DestinationUnavailable => "Подключите диск с папкой загрузок.",
-                Failure::InsufficientSpace => "На диске недостаточно места.",
-                Failure::Integrity => "Не удалось проверить целостность файла.",
-                Failure::Io => "Не удалось прочитать или записать файл.",
-                Failure::Other => "Не удалось завершить загрузку.",
-            }
-            .into(),
-        ),
+        Engine::Failed(failure) => Ui::Failed(match failure {
+            Failure::AuthorizationRequired => UiText::localized(
+                "Войдите на сайт источника и повторите загрузку.",
+                "Sign in on the source site and retry the download.",
+            ),
+            Failure::SourceUnavailable => UiText::localized(
+                "Источник видео недоступен.",
+                "The video source is unavailable.",
+            ),
+            Failure::SourceChanged => UiText::localized(
+                "Файл в источнике изменился.",
+                "The source file has changed.",
+            ),
+            Failure::Network => UiText::localized(
+                "Не удалось загрузить видео из-за ошибки сети.",
+                "A network error interrupted the download.",
+            ),
+            Failure::DestinationUnavailable => UiText::localized(
+                "Подключите диск с папкой загрузок.",
+                "Connect the drive containing the download folder.",
+            ),
+            Failure::InsufficientSpace => UiText::localized(
+                "На диске недостаточно места.",
+                "There isn’t enough disk space.",
+            ),
+            Failure::Integrity => UiText::localized(
+                "Не удалось проверить целостность файла.",
+                "Couldn’t verify the file’s integrity.",
+            ),
+            Failure::Io => UiText::localized(
+                "Не удалось прочитать или записать файл.",
+                "Couldn’t read or write the file.",
+            ),
+            Failure::Other => UiText::localized(
+                "Не удалось завершить загрузку.",
+                "Couldn’t complete the download.",
+            ),
+        }),
         Engine::Ready => Ui::Ready,
         Engine::Missing => Ui::Missing,
     }
@@ -418,15 +451,21 @@ fn seconds(value: f64) -> Option<u64> {
 pub(super) fn library_row(item: LibraryItem) -> LibraryRow {
     let progress = item.progress.as_ref();
     let details = match progress {
-        Some(progress) if progress.completed => "Просмотр завершён".into(),
+        Some(progress) if progress.completed => {
+            UiText::localized("Просмотр завершён", "Finished watching")
+        }
         _ if item.episode.is_some() => {
             let episode = item.episode.as_ref().expect("checked episode");
-            format!("Сезон {}, серия {}", episode.season, episode.number)
+            let (season, number) = (episode.season, episode.number);
+            UiText::localized_owned(
+                format!("Сезон {season}, серия {number}"),
+                format!("Season {season}, episode {number}"),
+            )
         }
-        Some(_) => "Есть сохранённая позиция".into(),
-        None if item.opened_at.is_some() => "Ранее открыто".into(),
-        None if item.favorite => "Добавлено".into(),
-        None => "Источник подготовлен".into(),
+        Some(_) => UiText::localized("Есть сохранённая позиция", "Watch position saved"),
+        None if item.opened_at.is_some() => UiText::localized("Ранее открыто", "Previously opened"),
+        None if item.favorite => UiText::localized("Добавлено", "Added"),
+        None => UiText::localized("Источник подготовлен", "Source prepared"),
     };
     LibraryRow {
         id: item.id,
@@ -580,7 +619,10 @@ mod tests {
             (Engine::WaitingForDestination, Ui::WaitingForDestination),
             (
                 Engine::Failed(Failure::InsufficientSpace),
-                Ui::Failed("На диске недостаточно места.".into()),
+                Ui::Failed(UiText::localized(
+                    "На диске недостаточно места.",
+                    "There isn’t enough disk space.",
+                )),
             ),
             (Engine::Ready, Ui::Ready),
             (Engine::Missing, Ui::Missing),
@@ -605,7 +647,10 @@ mod tests {
         let view = downloads(snapshot);
         assert_eq!((view.used_bytes, view.free_bytes), (256, Some(8192)));
         let title = &view.titles[0];
-        assert_eq!(title.media.attribution, "Метаданные: Trakt");
+        assert_eq!(
+            title.media.attribution.as_str(kadr_ui::Language::Russian),
+            "Метаданные: Trakt"
+        );
         assert!(title.media.poster_url.is_none());
         assert!(title.media.backdrop_url.is_none());
         for (item, ((_, state), id)) in title.items.iter().zip(states.iter().zip(ids)) {
@@ -770,10 +815,19 @@ mod tests {
         assert_eq!(card.kind, kadr_ui::MediaKind::Series);
         assert_eq!(card.episodes[0].season, 2);
         assert_eq!(card.episodes[0].number, 3);
-        assert!(card.attribution.contains("Автор"));
-        assert!(card.attribution.contains("CC BY"));
         assert!(
             card.attribution
+                .as_str(kadr_ui::Language::Russian)
+                .contains("Автор")
+        );
+        assert!(
+            card.attribution
+                .as_str(kadr_ui::Language::Russian)
+                .contains("CC BY")
+        );
+        assert!(
+            card.attribution
+                .as_str(kadr_ui::Language::Russian)
                 .contains("https://example.invalid/public-item")
         );
         assert_eq!(card.year, None);
@@ -812,7 +866,10 @@ mod tests {
             progress: None,
         });
         assert_eq!(row.id, "test:series@2:3");
-        assert_eq!(row.details, "Сезон 2, серия 3");
+        assert_eq!(
+            row.details.as_str(kadr_ui::Language::Russian),
+            "Сезон 2, серия 3"
+        );
         assert!(row.favorite);
         assert_eq!(row.opened_at, Some(123));
         assert_eq!(row.position, None);
@@ -837,7 +894,10 @@ mod tests {
             }),
         });
         assert_eq!(row.id, "opaque-item");
-        assert_eq!(row.details, "Просмотр завершён");
+        assert_eq!(
+            row.details.as_str(kadr_ui::Language::Russian),
+            "Просмотр завершён"
+        );
         assert_eq!(row.position, Some(61));
         assert_eq!(row.duration, None);
         assert!(row.completed);

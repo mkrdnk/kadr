@@ -8,6 +8,7 @@ use kadr_catalog::torznab::{Client, Error};
 use kadr_storage::TorznabConfig;
 
 pub(super) struct Provider {
+    language: Language,
     id: String,
     name: String,
     client: Result<Client, &'static str>,
@@ -21,7 +22,12 @@ impl Provider {
             .map(|endpoint| format!("torznab:{:x}", Sha256::digest(endpoint.as_bytes())))
     }
 
-    pub(super) fn new(config: &TorznabConfig, position: usize, proxy: Option<&str>) -> Self {
+    pub(super) fn new(
+        config: &TorznabConfig,
+        position: usize,
+        proxy: Option<&str>,
+        language: Language,
+    ) -> Self {
         let id = Self::instance_id(config).unwrap_or_else(|| format!("torznab-invalid-{position}"));
         let valid = config.validate();
         let name = if valid.is_ok() {
@@ -30,7 +36,12 @@ impl Provider {
             format!("Torznab #{}", position + 1)
         };
         let client = valid
-            .map_err(|_| "Некорректная конфигурация Torznab.")
+            .map_err(|_| {
+                language.text(
+                    "Некорректная конфигурация Torznab.",
+                    "Invalid Torznab configuration.",
+                )
+            })
             .and_then(|_| {
                 let key = config
                     .api_key_env
@@ -39,14 +50,25 @@ impl Provider {
                         std::env::var(name)
                             .ok()
                             .filter(|value| !value.trim().is_empty())
-                            .ok_or("API-ключ Torznab не задан в окружении.")
+                            .ok_or(language.text(
+                                "API-ключ Torznab не задан в окружении.",
+                                "The Torznab API key is missing from the environment.",
+                            ))
                     })
                     .transpose()?;
-                Client::new(&config.base_url, key, proxy).map_err(
-                    |_| "Не удалось создать клиент Torznab; проверьте конфигурацию и API-ключ.",
-                )
+                Client::new(&config.base_url, key, proxy).map_err(|_| {
+                    language.text(
+                        "Не удалось создать клиент Torznab; проверьте конфигурацию и API-ключ.",
+                        "Couldn’t create the Torznab client. Check the configuration and API key.",
+                    )
+                })
             });
-        Self { id, name, client }
+        Self {
+            language,
+            id,
+            name,
+            client,
+        }
     }
 
     fn client(&self) -> Result<&Client, ProviderError> {
@@ -83,23 +105,34 @@ impl SourceProvider for Provider {
                 .search(query, &self.id, now(), cancel)
                 .await
                 .map(Into::into)
-                .map_err(provider_error)
+                .map_err(|error| provider_error(self.language, error))
         })
     }
 }
 
-fn provider_error(error: Error) -> ProviderError {
+fn provider_error(language: Language, error: Error) -> ProviderError {
     let message = match error {
         Error::Timeout => return ProviderError::Timeout,
-        Error::RateLimited => "Слишком много запросов. Повторите позже.",
-        Error::Api(100..=102) | Error::Http(401 | 403) => {
-            "Поставщик отклонил запрос. Проверьте API-ключ и права доступа."
-        }
-        Error::UnsupportedSearch => "Поставщик не поддерживает поиск для этого запроса.",
-        Error::TooLarge | Error::InvalidResponse => {
-            "Поставщик вернул слишком большой или некорректный ответ."
-        }
-        Error::Network => "Не удалось подключиться к поставщику. Проверьте адрес и настройки сети.",
+        Error::RateLimited => language.text(
+            "Слишком много запросов. Повторите позже.",
+            "Too many requests. Try again later.",
+        ),
+        Error::Api(100..=102) | Error::Http(401 | 403) => language.text(
+            "Поставщик отклонил запрос. Проверьте API-ключ и права доступа.",
+            "The provider rejected the request. Check the API key and permissions.",
+        ),
+        Error::UnsupportedSearch => language.text(
+            "Поставщик не поддерживает поиск для этого запроса.",
+            "The provider doesn’t support this search.",
+        ),
+        Error::TooLarge | Error::InvalidResponse => language.text(
+            "Поставщик вернул слишком большой или некорректный ответ.",
+            "The provider returned an oversized or invalid response.",
+        ),
+        Error::Network => language.text(
+            "Не удалось подключиться к поставщику. Проверьте адрес и настройки сети.",
+            "Couldn’t connect to the provider. Check the address and network settings.",
+        ),
         _ => return ProviderError::Failed(error.to_string()),
     };
     ProviderError::Failed(message.into())
@@ -112,12 +145,16 @@ impl Worker {
         url: &str,
         cancel: CancellationToken,
     ) {
+        let language = self.settings.language;
         // Resolve the config again, never trust the config snapshot or locator
         // that originally produced a row (including a restored cache row).
         if !self.settings.catalog_enabled || !self.settings.network.torrents_enabled {
             self.source_error(
                 Level::Error,
-                "Для Torznab включите сетевой каталог и BitTorrent.",
+                language.text(
+                    "Для Torznab включите сетевой каталог и BitTorrent.",
+                    "Enable the online catalog and BitTorrent to use Torznab.",
+                ),
             );
             return;
         }
@@ -129,15 +166,26 @@ impl Worker {
         let Some((position, config)) = selected else {
             self.source_error(
                 Level::Error,
-                "Поставщик Torznab больше недоступен; повторите поиск.",
+                language.text(
+                    "Поставщик Torznab больше недоступен; повторите поиск.",
+                    "The Torznab provider is no longer available. Search again.",
+                ),
             );
             return;
         };
-        let mut provider = Provider::new(config, position, self.settings.catalog_proxy.as_deref());
+        let mut provider = Provider::new(
+            config,
+            position,
+            self.settings.catalog_proxy.as_deref(),
+            language,
+        );
         if !provider.accepts(&offer) {
             self.source_error(
                 Level::Error,
-                "Источник Torznab недействителен; повторите поиск.",
+                language.text(
+                    "Источник Torznab недействителен; повторите поиск.",
+                    "The Torznab source is invalid. Search again.",
+                ),
             );
             return;
         }
@@ -165,9 +213,16 @@ impl Worker {
                 .client()?
                 .metainfo(url, &cancel)
                 .await
-                .map_err(provider_error)?;
+                .map_err(|error| provider_error(language, error))?;
             let prepared = PreparedTorrent::from_bytes(bytes.into()).map_err(|_| {
-                ProviderError::Failed("Torznab вернул некорректный файл .torrent.".into())
+                ProviderError::Failed(
+                    language
+                        .text(
+                            "Torznab вернул некорректный файл .torrent.",
+                            "Torznab returned an invalid .torrent file.",
+                        )
+                        .into(),
+                )
             })?;
             if offer
                 .info_hash
@@ -175,7 +230,12 @@ impl Worker {
                 .is_some_and(|hash| hash != &prepared.info_hash)
             {
                 return Err(ProviderError::Failed(
-                    "Содержимое .torrent не соответствует выбранной раздаче.".into(),
+                    language
+                        .text(
+                            "Содержимое .torrent не соответствует выбранной раздаче.",
+                            "The .torrent contents don’t match the selected release.",
+                        )
+                        .into(),
                 ));
             }
             Ok(prepared)
@@ -197,9 +257,9 @@ impl Worker {
                     filename: "video.mp4".into(),
                     target: None,
                 });
-                self.status(Level::Info, "Метаданные Torznab получены. Для продолжения после перезапуска выберите источник заново; ключ и данные .torrent не сохраняются.");
+                self.status(Level::Info, language.text("Метаданные Torznab получены. Для продолжения после перезапуска выберите источник заново; ключ и данные .torrent не сохраняются.", "Torznab metadata is ready. Select the source again after restarting. The API key and .torrent data aren’t saved."));
             }
-            Err(error) => self.source_error(Level::Error, error.message()),
+            Err(error) => self.source_error(Level::Error, error.message(language)),
         }
     }
 }
@@ -220,28 +280,50 @@ mod tests {
 
     #[test]
     fn identity_is_a_normalized_endpoint_not_a_name_or_key_reference() {
-        let first = Provider::new(&config("https://EXAMPLE.org.:443/a/../%61pi///"), 0, None);
+        let first = Provider::new(
+            &config("https://EXAMPLE.org.:443/a/../%61pi///"),
+            0,
+            None,
+            Language::Russian,
+        );
         let mut renamed = config("https://example.org/api");
         renamed.name = "Renamed".into();
         renamed.api_key_env = Some("INVALID_ENV_NAME".into());
-        let second = Provider::new(&renamed, 7, None);
+        let second = Provider::new(&renamed, 7, None, Language::Russian);
         assert_eq!(first.id(), second.id());
         assert!(first.validate().is_ok());
         assert!(second.validate().is_err());
         assert_ne!(
             first.id(),
-            Provider::new(&config("https://example.org/other"), 0, None).id()
+            Provider::new(
+                &config("https://example.org/other"),
+                0,
+                None,
+                Language::Russian
+            )
+            .id()
         );
         assert_ne!(
             first.id(),
-            Provider::new(&config("https://other.example/api"), 0, None).id()
+            Provider::new(
+                &config("https://other.example/api"),
+                0,
+                None,
+                Language::Russian
+            )
+            .id()
         );
         assert!(!first.id().contains("example"));
     }
 
     #[test]
     fn cache_and_selection_authorize_only_this_providers_safe_locators() {
-        let provider = Provider::new(&config("https://example.org/api"), 0, None);
+        let provider = Provider::new(
+            &config("https://example.org/api"),
+            0,
+            None,
+            Language::Russian,
+        );
         let offer = |locator| {
             MediaSource::new(provider.id(), locator, "Fixture", MediaKind::Movie).unwrap()
         };

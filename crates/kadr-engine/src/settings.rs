@@ -14,6 +14,7 @@ pub enum PlayerChoice {
 #[derive(Clone, PartialEq, Eq)]
 pub struct UserSettings {
     pub theme: ThemePreference,
+    pub language: crate::Language,
     pub default_player: PlayerChoice,
     pub preferred_resolution: Option<u16>,
     pub preferred_language: Option<String>,
@@ -43,6 +44,7 @@ impl From<kadr_storage::UserSettings> for UserSettings {
     fn from(value: kadr_storage::UserSettings) -> Self {
         Self {
             theme: value.theme,
+            language: value.language,
             default_player: match value.default_player {
                 kadr_storage::PlayerChoice::Auto => PlayerChoice::Auto,
                 kadr_storage::PlayerChoice::Explicit(player) => {
@@ -87,6 +89,7 @@ impl UserSettings {
 #[derive(Clone, PartialEq, Eq)]
 pub enum SettingsPatch {
     Theme(ThemePreference),
+    Language(crate::Language),
     DefaultPlayer(PlayerChoice),
     PreferredResolution(Option<u16>),
     PreferredLanguage(Option<String>),
@@ -124,6 +127,7 @@ impl SettingsPatch {
 
         match self {
             Self::Theme(value) => Storage::Theme(value),
+            Self::Language(value) => Storage::Language(value),
             Self::DefaultPlayer(choice) => Storage::DefaultPlayer(match choice {
                 PlayerChoice::Auto => kadr_storage::PlayerChoice::Auto,
                 PlayerChoice::Explicit(player) => {

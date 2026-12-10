@@ -6,4 +6,5 @@ publish.workspace = true
 
 [dependencies]
 gpui.workspace = true
+kadr-core = { path = "../kadr-core" }
 unicode-segmentation = "=1.13.3"

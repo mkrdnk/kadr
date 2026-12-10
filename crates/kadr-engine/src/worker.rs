@@ -35,9 +35,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::playback::{Stream, engine_options};
 use super::{
-    AsyncState, BrowseCatalog, Command, Event, ExportProgress, FileChoice, Level, OpenedMedia,
-    PlaybackOverrides, PlaybackPreferences, Request, TorrentTransferStatus, TransferStatus,
-    catalog,
+    AsyncState, BrowseCatalog, Command, Event, ExportProgress, FileChoice, Language, Level,
+    OpenedMedia, PlaybackOverrides, PlaybackPreferences, Request, TorrentTransferStatus,
+    TransferStatus, catalog,
 };
 
 mod discovery;
@@ -139,16 +139,15 @@ impl Selection {
         }
     }
 
-    fn source_id(&self) -> io::Result<SourceId> {
+    fn source_id(&self, language: Language) -> io::Result<SourceId> {
         match &self.origin {
-            Origin::Manual { source, .. } => {
-                SourceId::new(source.id().as_str().to_owned()).map_err(storage_error)
-            }
+            Origin::Manual { source, .. } => SourceId::new(source.id().as_str().to_owned())
+                .map_err(|error| storage_error(language, error)),
             Origin::RuTracker { .. } => self
                 .descriptor()
                 .expect("RuTracker always has a descriptor")
                 .source_id()
-                .map_err(storage_error),
+                .map_err(|error| storage_error(language, error)),
             Origin::RemoteTorrent { prepared, .. } => SourceId::new(format!(
                 "remote-torrent:v1:{}{}",
                 prepared.info_hash,
@@ -156,7 +155,7 @@ impl Selection {
                     .map(|id| format!(":file:{id}"))
                     .unwrap_or_default()
             ))
-            .map_err(storage_error),
+            .map_err(|error| storage_error(language, error)),
             Origin::Saved { source_id, .. } => Ok(source_id.clone()),
             Origin::Managed(copy) => Ok(copy.source_id.clone()),
         }
@@ -284,34 +283,58 @@ pub(super) async fn run(
     headless: bool,
     network_override: Option<kadr_torrent::engine::EngineOptions>,
 ) {
+    let platform_profile = paths.is_none();
     let paths = match paths.map_or_else(AppPaths::discover, Ok) {
         Ok(paths) => paths,
         Err(_) => {
-            send_error(&events, "Не удалось определить пользовательские каталоги.");
+            send_error(
+                &events,
+                Language::default().text(
+                    "Не удалось определить пользовательские каталоги.",
+                    "Couldn’t locate user directories.",
+                ),
+            );
             return;
         }
     };
+    let settings_file = if platform_profile {
+        super::platform_settings_file(&paths)
+    } else {
+        SettingsFile::new(&paths)
+    };
+    let startup_language = settings_file.startup_language();
     let mut storage = match Storage::open_default(&paths) {
         Ok(storage) => storage,
         Err(_) => {
             send_error(
                 &events,
-                "Не удалось открыть БД. Данные не сброшены; проверьте доступ и версию схемы.",
+                startup_language.text("Не удалось открыть БД. Данные не сброшены; проверьте доступ и версию схемы.", "Couldn’t open the database. Check access and the schema version. Your data was kept."),
             );
             return;
         }
     };
-    let settings_file = SettingsFile::new(&paths);
-    let (settings, settings_error) = settings::load(&settings_file, &mut storage);
+    let (settings, settings_error) = settings::load(&settings_file, &mut storage, startup_language);
+    let language = settings.language;
     let app_state = storage.load_app_state().unwrap_or_else(|_| {
-        send_error(&events, "Не удалось прочитать состояние интерфейса.");
+        send_error(
+            &events,
+            language.text(
+                "Не удалось прочитать состояние интерфейса.",
+                "Couldn’t read the interface state.",
+            ),
+        );
         AppState::default()
     });
     let cache = settings::open_cache(&paths, &settings)
         .map_err(|error| {
             send_error(
                 &events,
-                &format!("Кэш недоступен: {}.", settings::cache_error(error)),
+                &crate::localized_format!(
+                    language,
+                    "Кэш недоступен: {}.",
+                    "The cache is unavailable: {}.",
+                    settings::cache_error(language, error)
+                ),
             );
         })
         .ok()
@@ -323,7 +346,13 @@ pub(super) async fn run(
     let catalog = match settings::catalog_client(&settings, trakt_id) {
         Ok(client) => Arc::new(client),
         Err(_) => {
-            send_error(&events, "Не удалось настроить каталог.");
+            send_error(
+                &events,
+                language.text(
+                    "Не удалось настроить каталог.",
+                    "Couldn’t configure the catalog.",
+                ),
+            );
             return;
         }
     };
@@ -332,13 +361,16 @@ pub(super) async fn run(
         Err(_) => {
             send_error(
                 &events,
-                "Не удалось прочитать настройки поставщиков источников.",
+                language.text(
+                    "Не удалось прочитать настройки поставщиков источников.",
+                    "Couldn’t read source provider settings.",
+                ),
             );
             return;
         }
     };
     settings::apply_playback_preferences(&settings, &mut source_preferences);
-    let tracker = tracker::Account::new(settings.catalog_proxy.clone());
+    let tracker = tracker::Account::new(settings.catalog_proxy.clone(), language);
     let (save_progress, mut progress) = mpsc::unbounded_channel();
     let (catalog_results, mut answers) = mpsc::unbounded_channel();
     // Keep database ownership on this worker for the entire application lifetime.
@@ -403,6 +435,7 @@ pub(super) async fn run(
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
+        let language = worker.settings.language;
         let stop = worker
             .active
             .as_ref()
@@ -412,7 +445,7 @@ pub(super) async fn run(
             biased;
             () = shutdown.cancelled() => break,
             () = stop.cancelled(), if worker.active.is_some() => {
-                worker.close_active("Воспроизведение остановлено.").await;
+                worker.close_active(language.text("Воспроизведение остановлено.", "Playback stopped.")).await;
             }
             request = commands.recv() => match request {
                 Some(request) => worker.command(request).await,
@@ -425,7 +458,7 @@ pub(super) async fn run(
                         written_bytes: progress.written_bytes,
                         total_bytes: Some(progress.total_bytes),
                     });
-                    worker.saving = format!("Сохранение: {} / {} байт", progress.written_bytes, progress.total_bytes);
+                    worker.saving = crate::localized_format!(language, "Сохранение: {} / {} байт", "Saving: {} / {} bytes", progress.written_bytes, progress.total_bytes);
                     worker.publish_transfer();
                 }
             },
@@ -441,7 +474,7 @@ pub(super) async fn run(
                 worker.publish_transfer();
                 if worker.active.as_ref().is_some_and(|active| active.player.is_none() && !active.browser) {
                     let eof = worker.active.as_ref().is_some_and(|active| active.eof);
-                    worker.finish_active("Загрузка для сохранения завершена.", eof).await;
+                    worker.finish_active(language.text("Загрузка для сохранения завершена.", "Download complete. Saving the file."), eof).await;
                 }
             },
             result = episode::wait(&mut worker.next_episode) => worker.episode_prepared(result).await,
@@ -481,10 +514,14 @@ impl Worker {
     }
 
     fn idle(&self) -> bool {
+        let language = self.settings.language;
         if self.active.is_some() {
             self.status(
                 Level::Warning,
-                "Сначала остановите текущую сессию. Данные кэша будут сохранены.",
+                language.text(
+                    "Сначала остановите текущую сессию. Данные кэша будут сохранены.",
+                    "Stop the current session first to preserve the cached data.",
+                ),
             );
             false
         } else {
@@ -493,6 +530,7 @@ impl Worker {
     }
 
     async fn command(&mut self, request: Request) {
+        let language = self.settings.language;
         let cancel = request.cancel;
         if cancel.is_cancelled() {
             if let Command::PlayNextEpisode(id) = &request.command {
@@ -731,7 +769,7 @@ impl Worker {
                         .cloned()
                 });
                 if self.episode.is_none() {
-                    self.status(Level::Error, "Эпизод отсутствует в карточке сериала.");
+                    self.status(Level::Error, language.text("Эпизод отсутствует в карточке сериала.", "The episode is missing from the show’s title page."));
                     return;
                 }
                 self.episode_explicit = true;
@@ -773,11 +811,11 @@ impl Worker {
             }
             Command::AddImportedTorrent(title) => {
                 let result = self.add_imported_torrent(&title);
-                self.report_import_action(result, "Видео добавлено в библиотеку.");
+                self.report_import_action(result, language.text("Видео добавлено в библиотеку.", "Video added to the library."));
             }
             Command::DownloadImportedTorrent => {
                 let result = self.download_imported_torrent();
-                self.report_import_action(result, "Видео добавлено в очередь загрузок.");
+                self.report_import_action(result, language.text("Видео добавлено в очередь загрузок.", "Video added to the download queue."));
             }
             Command::ChooseSource(index) => {
                 if self.idle() {
@@ -859,7 +897,7 @@ impl Worker {
             Command::AssignEpisode(season, number) => {
                 if self.idle() {
                     if number == 0 {
-                        self.status(Level::Error, "Номер эпизода должен быть больше нуля.");
+                        self.status(Level::Error, language.text("Номер эпизода должен быть больше нуля.", "The episode number must be greater than zero."));
                         return;
                     }
                     self.discovery.clear();
@@ -878,7 +916,7 @@ impl Worker {
                     }
                     self.status(
                         Level::Info,
-                        "Привязка эпизода изменена. Прогресс будет храниться отдельно.",
+                        language.text("Привязка эпизода изменена. Прогресс будет храниться отдельно.", "Episode selection changed. Playback progress will be stored separately."),
                     );
                     if let Some(index) = self.selection.as_ref().and_then(|s| s.file_id) {
                         self.choose_file(index);
@@ -922,7 +960,7 @@ impl Worker {
                 }
             }
             Command::Stop => {
-                self.close_active("Сессия остановлена.").await;
+                self.close_active(language.text("Сессия остановлена.", "Session stopped.")).await;
                 self.send(Event::PlaybackStopped);
             }
             Command::SaveTo(path) => self.save_to(path, cancel).await,
@@ -986,7 +1024,7 @@ impl Worker {
             Command::ClearCache => match self.clear_cache().await {
                 Ok(()) => self.status(
                     Level::Info,
-                    "Неактивный кэш очищен. Активная сессия и сохранённые файлы не удалены.",
+                    language.text("Неактивный кэш очищен. Активная сессия и сохранённые файлы не удалены.", "Cleared unused cache files. The current session and saved files were kept."),
                 ),
                 Err(message) => self.status(Level::Error, &message),
             },
@@ -995,7 +1033,7 @@ impl Worker {
                     match self.clear_history().await {
                         Ok(()) => self.status(
                             Level::Info,
-                            "История и прогресс очищены. Добавленные произведения и локальные копии сохранены.",
+                            language.text("История и прогресс очищены. Добавленные произведения и локальные копии сохранены.", "Watch history and progress were cleared. Added titles and local copies were kept."),
                         ),
                         Err(message) => self.status(Level::Error, &message),
                     }
@@ -1027,7 +1065,7 @@ impl Worker {
                     });
                     self.status(
                         Level::Info,
-                        "Источник отвязан от каталога; используется локальная запись.",
+                        language.text("Источник отвязан от каталога; используется локальная запись.", "The source was detached from the catalog and now uses a local entry."),
                     );
                 }
             }
@@ -1052,7 +1090,7 @@ impl Worker {
                     self.send(Event::SearchState(AsyncState::Ready(Vec::new())));
                 }
                 self.send(Event::SourcesState(AsyncState::Ready(Vec::new())));
-                self.status(Level::Info, "Операция отменена.");
+                self.status(Level::Info, language.text("Операция отменена.", "Operation cancelled."));
             }
         }
     }
@@ -1070,14 +1108,20 @@ impl Worker {
         preferences: PlaybackPreferences,
         cancel: CancellationToken,
     ) {
+        let language = self.settings.language;
         if !self.idle() {
             self.send(Event::PlaybackActive(true));
             return;
         }
-        if !valid || super::playback::validate_preferences(&preferences).is_err() {
+        if !valid
+            || super::playback::validate_preferences(self.settings.language, &preferences).is_err()
+        {
             self.source_error(
                 Level::Warning,
-                "Не удалось подтвердить источник для просмотра. Обновите список.",
+                language.text(
+                    "Не удалось подтвердить источник для просмотра. Обновите список.",
+                    "Couldn’t confirm the playback source. Refresh the list.",
+                ),
             );
         } else {
             // Never play a previous selection if preparing this release fails.
@@ -1127,11 +1171,17 @@ impl Worker {
     }
 
     fn open_media(&mut self, id: String, request: Option<u64>, cancel: CancellationToken) {
+        let language = self.settings.language;
         if !self.idle() {
             if let Some(request) = request {
                 self.send(Event::MediaDetails {
                     request,
-                    result: Err("Сначала остановите текущую сессию.".into()),
+                    result: Err(language
+                        .text(
+                            "Сначала остановите текущую сессию.",
+                            "Stop the current session first.",
+                        )
+                        .into()),
                 });
             }
             return;
@@ -1167,6 +1217,7 @@ impl Worker {
     }
 
     fn catalog_answer(&mut self, result: CatalogResult) {
+        let language = self.settings.language;
         if result.revision != self.catalog_revision || result.cancel.is_cancelled() {
             return;
         }
@@ -1226,7 +1277,10 @@ impl Worker {
                         episode_airings,
                     } = *details;
                     if self.active.is_some() {
-                        let message = "Остановите просмотр перед выбором другого произведения.";
+                        let message = language.text(
+                            "Остановите просмотр перед выбором другого произведения.",
+                            "Stop playback before selecting another title.",
+                        );
                         if let Some(request) = request {
                             self.send(Event::MediaDetails {
                                 request,
@@ -1311,6 +1365,7 @@ impl Worker {
         imported: bool,
         cancel: CancellationToken,
     ) {
+        let language = self.settings.language;
         self.selection = Some(Selection {
             origin: Origin::Manual {
                 imported,
@@ -1320,7 +1375,9 @@ impl Worker {
             file_id,
             indexed_seeds,
             target: target.clone(),
-            title: "Метаданные не получены".into(),
+            title: language
+                .text("Метаданные не получены", "Metadata unavailable")
+                .into(),
             filename: "video.mp4".into(),
         });
         if !self.episode_explicit {
@@ -1331,7 +1388,9 @@ impl Worker {
         self.send(Event::SourceSelected {
             manual_torrent: false,
             kind: Some(kind),
-            title: "Проверка источника…".into(),
+            title: language
+                .text("Проверка источника…", "Checking source…")
+                .into(),
             playable: false,
             suggested_filename: "video.mp4".into(),
         });
@@ -1341,20 +1400,20 @@ impl Worker {
         } else {
             self.status(
                 Level::Info,
-                "Получение метаданных торрента… Для magnet требуется разрешение сети в Настройках.",
+                language.text("Получение метаданных торрента… Для magnet требуется разрешение сети в Настройках.", "Getting torrent metadata… Enable network access in Settings to open magnet links."),
             );
             let result = match kind {
                 SourceKind::TorrentFile => tokio::select! {
                     () = cancel.cancelled() => return,
-                    result = read_metainfo(source.torrent_path().expect("validated torrent")) => result
-                        .and_then(|bytes| PreparedTorrent::from_bytes(bytes.into()).map_err(|_| io::Error::other("Некорректные метаданные .torrent."))),
+                    result = read_metainfo(language, source.torrent_path().expect("validated torrent")) => result
+                        .and_then(|bytes| PreparedTorrent::from_bytes(bytes.into()).map_err(|_| io::Error::other(language.text("Некорректные метаданные .torrent.", "Invalid .torrent metadata.")))),
                 },
                 SourceKind::Magnet => match self.torrent_options() {
                     Ok(options) => tokio::time::timeout(
                         Duration::from_secs(45),
                         PreparedTorrent::from_magnet(source.magnet_uri().expect("validated magnet"), options, cancel.clone()),
-                    ).await.map_err(|_| io::Error::other("Пиры не ответили за 45 секунд. Выберите другую раздачу."))
-                        .and_then(|result| result.map_err(|_| io::Error::other("Не удалось получить список файлов от пиров. Выберите другую раздачу."))),
+                    ).await.map_err(|_| io::Error::other(language.text("Пиры не ответили за 45 секунд. Выберите другую раздачу.", "Peers didn’t respond within 45 seconds. Choose another release.")))
+                        .and_then(|result| result.map_err(|_| io::Error::other(language.text("Не удалось получить список файлов от пиров. Выберите другую раздачу.", "Couldn’t retrieve the file list from peers. Choose another release.")))),
                     Err(error) => Err(error),
                 },
                 SourceKind::Http => unreachable!(),
@@ -1390,7 +1449,9 @@ impl Worker {
                 .unwrap_or_else(|| "video.mp4".into()),
         };
         let title = if kind == SourceKind::Http {
-            "Ручной HTTP(S)-источник".into()
+            language
+                .text("Ручной HTTP(S)-источник", "Manual HTTP(S) source")
+                .into()
         } else {
             "BitTorrent".into()
         };
@@ -1406,7 +1467,10 @@ impl Worker {
             filename,
             target,
         });
-        self.status(Level::Info, "Источник проверен.");
+        self.status(
+            Level::Info,
+            language.text("Источник проверен.", "Source verified."),
+        );
     }
 
     fn finish_selection(&mut self, selection: Selection) {
@@ -1493,6 +1557,7 @@ impl Worker {
     }
 
     fn choose_file(&mut self, index: usize) {
+        let language = self.settings.language;
         let Some(choice) = self
             .file_choices()
             .into_iter()
@@ -1502,7 +1567,13 @@ impl Worker {
                 selection.file_id = None;
             }
             self.publish_selection();
-            self.status(Level::Error, "Выберите видеофайл из списка.");
+            self.status(
+                Level::Error,
+                language.text(
+                    "Выберите видеофайл из списка.",
+                    "Select a video file from the list.",
+                ),
+            );
             return;
         };
         if self.episode_explicit
@@ -1510,9 +1581,12 @@ impl Worker {
             && let Some((season, number)) = choice.season.zip(choice.episode)
             && (season, number) != (episode.season, episode.number)
         {
-            let message = format!(
+            let message = crate::localized_format!(
+                language,
                 "Файл распознан как S{season:02}E{number:02}, но выбран S{:02}E{:02}. Выберите другой файл, измените эпизод или отвяжите источник от каталога.",
-                episode.season, episode.number,
+                "The file was detected as S{season:02}E{number:02}, but S{:02}E{:02} is selected. Choose another file, change the episode, or detach the source from the catalog.",
+                episode.season,
+                episode.number,
             );
             if let Some(selection) = &mut self.selection {
                 selection.file_id = None;
@@ -1551,6 +1625,7 @@ impl Worker {
     }
 
     fn publish_selection(&self) {
+        let language = self.settings.language;
         let Some(selection) = &self.selection else {
             return;
         };
@@ -1571,12 +1646,13 @@ impl Worker {
         if matches!(&selection.origin, Origin::Manual { source, prepared: None, .. } if source.http_url().is_none())
         {
             self.send(Event::SourcesState(AsyncState::Error(
-                "Метаданные ещё не получены. Проверьте разрешение BitTorrent в Настройках и нажмите «Повторить».".into(),
+                language.text("Метаданные ещё не получены. Проверьте разрешение BitTorrent в Настройках и нажмите «Повторить».", "Metadata isn’t ready yet. Check BitTorrent permissions in Settings and select Retry.").into(),
             )));
         }
     }
 
     fn target(&self, selection: &Selection) -> io::Result<PlaybackTarget> {
+        let language = self.settings.language;
         if let Origin::Managed(copy) = &selection.origin {
             return Ok(copy.target.clone());
         }
@@ -1591,7 +1667,7 @@ impl Worker {
                     "saved-item:v1:{:x}",
                     Sha256::digest(path.as_os_str().as_encoded_bytes())
                 ))
-                .map_err(storage_error)?,
+                .map_err(|error| storage_error(language, error))?,
                 episode: self.episode.as_ref().map(|episode| EpisodeKey {
                     season: episode.season,
                     episode: episode.number,
@@ -1603,14 +1679,14 @@ impl Worker {
         {
             media.id.clone()
         } else {
-            let source = selection.source_id()?;
+            let source = selection.source_id(self.settings.language)?;
             match selection.file_id {
                 Some(index) => format!("{}:file:{index}", source.as_str()),
                 None => source.as_str().to_owned(),
             }
         };
         Ok(PlaybackTarget {
-            media_id: MediaId::new(id).map_err(storage_error)?,
+            media_id: MediaId::new(id).map_err(|error| storage_error(language, error))?,
             episode: self.episode.as_ref().map(|episode| EpisodeKey {
                 season: episode.season,
                 episode: episode.number,
@@ -1643,7 +1719,10 @@ impl Worker {
         cancel: CancellationToken,
         mut prepared_stream: Option<Stream>,
     ) -> bool {
-        if let Err(error) = super::playback::validate_preferences(&preferences) {
+        let language = self.settings.language;
+        if let Err(error) =
+            super::playback::validate_preferences(self.settings.language, &preferences)
+        {
             self.send(Event::PlaybackActive(false));
             self.playback_failed(&error.to_string());
             return false;
@@ -1651,7 +1730,10 @@ impl Worker {
         if self.active.is_some() {
             self.status(
                 Level::Warning,
-                "Сессия уже активна. Используйте «Открыть в…» для смены плеера.",
+                language.text(
+                    "Сессия уже активна. Используйте «Открыть в…» для смены плеера.",
+                    "A session is already active. Use Open With to switch players.",
+                ),
             );
             self.send(Event::PlaybackActive(true));
             return false;
@@ -1674,7 +1756,10 @@ impl Worker {
                 return false;
             }
         }
-        self.status(Level::Info, "Открываем плеер…");
+        self.status(
+            Level::Info,
+            language.text("Открываем плеер…", "Opening the player…"),
+        );
         if let Err(error) = self.launch_player(player, resume, true).await {
             self.close_active("").await;
             if !cancel.is_cancelled() {
@@ -1695,50 +1780,57 @@ impl Worker {
         cancel: CancellationToken,
         prepared_stream: &mut Option<Stream>,
     ) -> io::Result<Active> {
+        let language = self.settings.language;
         self.saving.clear();
         if self.selection.is_none() {
             self.select_current_managed_copy();
         }
-        let selection = self
-            .selection
-            .clone()
-            .ok_or_else(|| io::Error::other("Сначала выберите источник."))?;
+        let selection = self.selection.clone().ok_or_else(|| {
+            io::Error::other(language.text("Сначала выберите источник.", "Select a source first."))
+        })?;
         let target = self.target(&selection)?;
-        let source_id = selection.source_id()?;
+        let source_id = selection.source_id(self.settings.language)?;
         let descriptor = selection.descriptor();
         let last_progress = self
             .storage
             .load_progress(&target)
-            .map_err(storage_error)?
+            .map_err(|error| storage_error(language, error))?
             .filter(|progress| {
                 progress.source_id == source_id || matches!(selection.origin, Origin::Managed(_))
             });
         if let Some(descriptor) = &descriptor {
             self.storage
                 .save_source(&source_id, descriptor)
-                .map_err(storage_error)?;
+                .map_err(|error| storage_error(language, error))?;
             self.storage
                 .link_source(&target, &source_id)
-                .map_err(storage_error)?;
+                .map_err(|error| storage_error(language, error))?;
         }
         if self.media.is_none()
             && self
                 .storage
                 .media_record(&target.media_id)
-                .map_err(storage_error)?
+                .map_err(|error| storage_error(language, error))?
                 .is_none()
         {
             let media = local_media(&target, selection.title.clone());
             let mut record = media_record(&media).expect("validated local target");
-            record.description = "Локальный источник пользователя.".into();
-            self.storage.upsert_media(&record).map_err(storage_error)?;
+            record.description = language
+                .text(
+                    "Локальный источник пользователя.",
+                    "Local source added by the user.",
+                )
+                .into();
+            self.storage
+                .upsert_media(&record)
+                .map_err(|error| storage_error(language, error))?;
         }
         let saved_association = match &selection.origin {
             Origin::Saved { path, .. }
                 if self
                     .storage
                     .saved_file(&target)
-                    .map_err(storage_error)?
+                    .map_err(|error| storage_error(language, error))?
                     .is_none_or(|saved| saved.path != *path) =>
             {
                 Some(path.clone())
@@ -1750,26 +1842,36 @@ impl Worker {
         } else {
             match &selection.origin {
                 Origin::Managed(copy) => {
-                    Self::open_managed_stream(copy.clone(), cancel.child_token()).await?
+                    Self::open_managed_stream(language, copy.clone(), cancel.child_token()).await?
                 }
                 Origin::Saved { path, .. } => {
-                    Stream::saved(path.clone(), cancel.child_token()).await?
+                    Stream::saved(language, path.clone(), cancel.child_token()).await?
                 }
                 Origin::Manual { source, .. } if source.http_url().is_some() => {
-                    Stream::http(source, cancel.child_token()).await?
+                    Stream::http(language, source, cancel.child_token()).await?
                 }
                 origin => {
-                    let prepared = origin
-                        .prepared()
-                        .ok_or_else(|| io::Error::other("Метаданные торрента не получены."))?;
-                    let file_id = selection
-                        .file_id
-                        .ok_or_else(|| io::Error::other("Выберите видеофайл торрента."))?;
+                    let prepared = origin.prepared().ok_or_else(|| {
+                        io::Error::other(language.text(
+                            "Метаданные торрента не получены.",
+                            "Torrent metadata isn’t ready.",
+                        ))
+                    })?;
+                    let file_id = selection.file_id.ok_or_else(|| {
+                        io::Error::other(language.text(
+                            "Выберите видеофайл торрента.",
+                            "Select a video file from the torrent.",
+                        ))
+                    })?;
                     Stream::torrent(
+                        language,
                         prepared,
                         file_id,
                         self.cache.as_ref().ok_or_else(|| {
-                            io::Error::other("Каталог кэша недоступен. Проверьте настройки кэша.")
+                            io::Error::other(language.text(
+                                "Каталог кэша недоступен. Проверьте настройки кэша.",
+                                "The cache folder is unavailable. Check your cache settings.",
+                            ))
                         })?,
                         self.torrent_options()?,
                         cancel.child_token(),
@@ -1786,11 +1888,13 @@ impl Worker {
             })
         {
             stream.stop().await;
-            return Err(storage_error(error));
+            return Err(storage_error(language, error));
         }
         if cancel.is_cancelled() {
             stream.stop().await;
-            return Err(io::Error::other("Запуск отменён."));
+            return Err(io::Error::other(
+                language.text("Запуск отменён.", "Playback cancelled."),
+            ));
         }
         Ok(Active {
             stream,
@@ -1817,21 +1921,25 @@ impl Worker {
         restore: bool,
         explicit_launch: bool,
     ) -> io::Result<()> {
-        let active = self
-            .active
-            .as_mut()
-            .ok_or_else(|| io::Error::other("Нет активного источника."))?;
+        let language = self.settings.language;
+        let active = self.active.as_mut().ok_or_else(|| {
+            io::Error::other(language.text("Нет активного источника.", "No active source."))
+        })?;
         let preference = match choice {
             PlayerChoice::Auto => match PlayerOptions::discover(&active.stop).await {
                 Ok(PlayerKind::Mpv) => PlayerPreference::Mpv,
                 Ok(PlayerKind::Vlc) => PlayerPreference::Vlc,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    return Err(io::Error::other(
+                    return Err(io::Error::other(language.text(
                         "Установите mpv или VLC либо выберите браузер в настройках.",
-                    ));
+                        "Install mpv or VLC, or select Browser in Settings.",
+                    )));
                 }
                 Err(_) => {
-                    return Err(io::Error::other("Не удалось проверить наличие mpv и VLC."));
+                    return Err(io::Error::other(language.text(
+                        "Не удалось проверить наличие mpv и VLC.",
+                        "Couldn’t check whether mpv or VLC is installed.",
+                    )));
                 }
             },
             PlayerChoice::Explicit(player) => player,
@@ -1839,17 +1947,21 @@ impl Worker {
         if preference == PlayerPreference::Browser {
             if active.stream.bytes.is_none() {
                 return Err(io::Error::other(
-                    "Браузеру нужен безопасный локальный поток. Этот HTTP-источник не предоставляет стабильные Range/validators; выберите mpv/VLC.",
+                    language.text("Браузеру нужен безопасный локальный поток. Этот HTTP-источник не предоставляет стабильные Range/validators; выберите mpv/VLC.", "The browser requires a safe local stream. This HTTP source lacks stable Range support or validators. Choose mpv or VLC."),
                 ));
             }
-            open::that_detached(&active.stream.url)
-                .map_err(|_| io::Error::other("Не удалось открыть системный браузер."))?;
+            open::that_detached(&active.stream.url).map_err(|_| {
+                io::Error::other(language.text(
+                    "Не удалось открыть системный браузер.",
+                    "Couldn’t open the system browser.",
+                ))
+            })?;
             active.browser = true;
         } else {
             let resume = if restore {
                 self.storage
                     .load_progress(&active.target)
-                    .map_err(storage_error)?
+                    .map_err(|error| storage_error(language, error))?
                     .filter(|progress| !progress.completed && progress.position_seconds >= 1.0)
                     .and_then(|progress| {
                         Duration::try_from_secs_f64(progress.position_seconds).ok()
@@ -1864,7 +1976,8 @@ impl Worker {
             let mut options = PlayerOptions::for_player(kind);
             options.headless = self.headless;
             options.sequential_http = active.stream.sequential_http;
-            let track_preferences = super::playback::player_preferences(&active.preferences)?;
+            let track_preferences =
+                super::playback::player_preferences(language, &active.preferences)?;
             let player = PlayerSession::launch_with_preferences(
                 kind,
                 PlayRequest {
@@ -1879,11 +1992,11 @@ impl Worker {
             .map_err(|error| {
                 if error.kind() == io::ErrorKind::NotFound {
                     io::Error::other(
-                        "Плеер не найден. Установите выбранный mpv/VLC или выберите другой.",
+                        language.text("Плеер не найден. Установите выбранный mpv/VLC или выберите другой.", "Player unavailable. Install the selected mpv or VLC player, or choose another."),
                     )
                 } else {
                     io::Error::other(
-                        "Не удалось запустить плеер или IPC. Проверьте установку и повторите.",
+                        language.text("Не удалось запустить плеер или IPC. Проверьте установку и повторите.", "Couldn’t start the player or its IPC connection. Check the installation and try again."),
                     )
                 }
             })?;
@@ -1905,11 +2018,11 @@ impl Worker {
         let warning = active.stream.proxy_warning;
         self.status(
             if history_failed || warning || preference != PlayerPreference::Mpv { Level::Warning } else { Level::Info },
-            if history_failed { "Источник открыт, но историю не удалось сохранить." }
-            else if preference == PlayerPreference::Browser { "Поток открыт в браузере. Контейнер/кодек могут не поддерживаться; автоматический прогресс браузера недоступен. Для завершения нажмите «Стоп»." }
-            else if preference == PlayerPreference::Vlc { "VLC открыт. Эта версия RC не предоставляет надёжную телеметрию; новый прогресс не записывается." }
-            else if warning { "mpv открыт напрямую: для этого источника локальный Range-прокси недоступен. Сохранение использует отдельный HTTP-запрос; браузер недоступен." }
-            else { "mpv открыт. Реальная позиция сохраняется в приватной локальной БД." },
+            if history_failed { language.text("Источник открыт, но историю не удалось сохранить.", "The source opened, but watch history couldn’t be saved.") }
+            else if preference == PlayerPreference::Browser { language.text("Поток открыт в браузере. Контейнер/кодек могут не поддерживаться; автоматический прогресс браузера недоступен. Для завершения нажмите «Стоп».", "The stream opened in your browser. The browser may not support the container or codec, and watch progress won’t be saved automatically. Select Stop to end the session.") }
+            else if preference == PlayerPreference::Vlc { language.text("VLC открыт. Эта версия RC не предоставляет надёжную телеметрию; новый прогресс не записывается.", "VLC opened. This version of its remote control interface doesn’t reliably report watch progress.") }
+            else if warning { language.text("mpv открыт напрямую: для этого источника локальный Range-прокси недоступен. Сохранение использует отдельный HTTP-запрос; браузер недоступен.", "mpv opened the source directly because the local Range proxy is unavailable. Saving uses a separate HTTP request. Browser playback is unavailable.") }
+            else { language.text("mpv открыт. Реальная позиция сохраняется в приватной локальной БД.", "mpv opened. Watch progress is stored in the private local database.") },
         );
         Ok(())
     }
@@ -1940,6 +2053,7 @@ impl Worker {
     }
 
     async fn tick(&mut self) {
+        let language = self.settings.language;
         let Some(active) = self.active.as_mut() else {
             return;
         };
@@ -2026,9 +2140,9 @@ impl Worker {
         if exited == Some(false) || torrent_failed {
             self.close_active("").await;
             self.playback_failed(if torrent_failed {
-                "Торрент остановился с ошибкой. Выберите другой источник."
+                language.text("Торрент остановился с ошибкой. Выберите другой источник.", "The torrent stopped with an error. Choose another source.")
             } else {
-                "Плеер или связь IPC завершились с ошибкой. Выберите другой источник или плеер."
+                language.text("Плеер или связь IPC завершились с ошибкой. Выберите другой источник или плеер.", "The player or its IPC connection failed. Choose another source or player.")
             });
         } else if exited == Some(true) {
             if self.save.is_some() {
@@ -2040,22 +2154,42 @@ impl Worker {
                 }
                 self.status(
                     Level::Info,
-                    "Плеер завершён; сохранение файла продолжается. «Стоп» отменит его.",
+                    language.text(
+                        "Плеер завершён; сохранение файла продолжается. «Стоп» отменит его.",
+                        "The player closed. File saving continues. Select Stop to cancel it.",
+                    ),
                 );
             } else {
-                self.finish_active("Плеер завершил работу.", eof).await;
+                self.finish_active(
+                    language.text("Плеер завершил работу.", "The player closed."),
+                    eof,
+                )
+                .await;
             }
         }
         self.publish_transfer();
     }
 
     async fn save_to(&mut self, destination: PathBuf, cancel: CancellationToken) {
+        let language = self.settings.language;
         if self.save.is_some() {
-            self.status(Level::Warning, "Сохранение уже выполняется.");
+            self.status(
+                Level::Warning,
+                language.text(
+                    "Сохранение уже выполняется.",
+                    "A file is already being saved.",
+                ),
+            );
             return;
         }
         if self.active.is_none() {
-            self.status(Level::Warning, "Сначала запустите выбранный источник.");
+            self.status(
+                Level::Warning,
+                language.text(
+                    "Сначала запустите выбранный источник.",
+                    "Play the selected source first.",
+                ),
+            );
             return;
         }
         let active = self.active.as_ref().expect("active session");
@@ -2076,7 +2210,13 @@ impl Worker {
         {
             Some(parent) => parent,
             None => {
-                self.status(Level::Error, "Папка сохранения недоступна.");
+                self.status(
+                    Level::Error,
+                    language.text(
+                        "Папка сохранения недоступна.",
+                        "The save folder is unavailable.",
+                    ),
+                );
                 return;
             }
         };
@@ -2089,7 +2229,10 @@ impl Worker {
         {
             self.status(
                 Level::Error,
-                "Сохраните файл вне временного кэша, иначе очистка может удалить его.",
+                language.text(
+                    "Сохраните файл вне временного кэша, иначе очистка может удалить его.",
+                    "Save the file outside the temporary cache so it isn’t removed during cleanup.",
+                ),
             );
             return;
         }
@@ -2099,11 +2242,19 @@ impl Worker {
                 let Some(url) = fallback else {
                     self.status(
                         Level::Error,
-                        "Источник не предоставляет данные для сохранения.",
+                        language.text(
+                            "Источник не предоставляет данные для сохранения.",
+                            "The source doesn’t provide data for saving.",
+                        ),
                     );
                     return;
                 };
-                self.saving = "Получение полного HTTP-файла…".into();
+                self.saving = language
+                    .text(
+                        "Получение полного HTTP-файла…",
+                        "Downloading the full HTTP file…",
+                    )
+                    .into();
                 self.export = Some(ExportProgress {
                     written_bytes: 0,
                     total_bytes: None,
@@ -2113,7 +2264,11 @@ impl Worker {
                     Ok(download) => SaveInput::FullResponse(download),
                     Err(error) => {
                         self.export = None;
-                        self.saving = format!("Сохранение не начато: {error}");
+                        self.saving = crate::localized_format!(
+                            language,
+                            "Сохранение не начато: {error}",
+                            "Saving didn’t start: {error}"
+                        );
                         self.status(
                             if cancel.is_cancelled() {
                                 Level::Info
@@ -2132,11 +2287,20 @@ impl Worker {
         if let Some(cache) = &self.cache
             && let Err(error) = cache.check_save_capacity(&parent, source.len())
         {
+            let error = settings::cache_error(language, error);
             self.export = None;
-            self.saving = format!("Сохранение не начато: {error}");
+            self.saving = crate::localized_format!(
+                language,
+                "Сохранение не начато: {error}",
+                "Saving didn’t start: {error}"
+            );
             self.status(
                 Level::Error,
-                &format!("Недостаточно места с учётом резервов загрузки: {error}"),
+                &crate::localized_format!(
+                    language,
+                    "Недостаточно места с учётом резервов загрузки: {error}",
+                    "Insufficient disk space after accounting for reserved downloads: {error}"
+                ),
             );
             self.publish_transfer();
             return;
@@ -2190,7 +2354,12 @@ impl Worker {
             };
             (target, destination, result)
         }));
-        self.saving = "Ожидание проверенных данных и сохранение…".into();
+        self.saving = language
+            .text(
+                "Ожидание проверенных данных и сохранение…",
+                "Waiting for verified data to save…",
+            )
+            .into();
         self.publish_transfer();
     }
 
@@ -2199,6 +2368,7 @@ impl Worker {
     }
 
     async fn finish_active(&mut self, message: &str, retain_next: bool) {
+        let language = self.settings.language;
         if !retain_next {
             self.cancel_episode_preparation(true).await;
         }
@@ -2222,9 +2392,15 @@ impl Worker {
         }
         let mut message = message.to_owned();
         if active.progress_failed {
-            message.push_str(" Последний прогресс не удалось сохранить.");
+            message.push_str(language.text(
+                " Последний прогресс не удалось сохранить.",
+                " The latest watch progress couldn’t be saved.",
+            ));
         } else if active.progress_saved {
-            message.push_str(" Последняя измеренная позиция сохранена.");
+            message.push_str(language.text(
+                " Последняя измеренная позиция сохранена.",
+                " The last measured position was saved.",
+            ));
         }
         let progress_failed = active.progress_failed;
         drop(active);
@@ -2251,6 +2427,7 @@ impl Worker {
     }
 
     fn save_finished(&mut self, result: Result<SaveResult, tokio::task::JoinError>) {
+        let language = self.settings.language;
         self.save_stop = None;
         self.export = None;
         self.save_generation = self.save_generation.wrapping_add(1);
@@ -2262,22 +2439,44 @@ impl Worker {
                     saved_at: now(),
                 };
                 if self.storage.save_saved_file(&record).is_ok() {
-                    self.saving = "Файл сохранён вне временного кэша.".into();
+                    self.saving = language
+                        .text(
+                            "Файл сохранён вне временного кэша.",
+                            "File saved outside the temporary cache.",
+                        )
+                        .into();
                     self.status(Level::Info, &self.saving);
                 } else {
-                    self.saving = "Файл сохранён, но путь не удалось записать в библиотеку.".into();
+                    self.saving = language
+                        .text(
+                            "Файл сохранён, но путь не удалось записать в библиотеку.",
+                            "The file was saved, but its path couldn’t be added to the library.",
+                        )
+                        .into();
                     self.status(Level::Warning, &self.saving);
                 }
             }
             Ok((_, _, Err(error))) => {
-                self.saving = format!("Сохранение не завершено: {error}");
+                let error = settings::cache_error(language, error);
+                self.saving = crate::localized_format!(
+                    language,
+                    "Сохранение не завершено: {error}",
+                    "Couldn’t finish saving: {error}"
+                );
                 self.status(Level::Warning, &self.saving);
             }
-            Err(_) => self.status(Level::Error, "Фоновое сохранение завершилось с ошибкой."),
+            Err(_) => self.status(
+                Level::Error,
+                language.text(
+                    "Фоновое сохранение завершилось с ошибкой.",
+                    "Background saving failed.",
+                ),
+            ),
         }
     }
 
     fn publish_transfer(&self) {
+        let language = self.settings.language;
         let Some(active) = &self.active else {
             return;
         };
@@ -2285,13 +2484,18 @@ impl Worker {
         let (stage, torrent, done) = if let Some(torrent) = &active.stream.torrent {
             let stats = torrent.stats();
             let stage = match stats.state {
-                EngineState::Initializing => "Проверка файла и подключение к пирам",
-                EngineState::Downloading if stats.peers == 0 => "Ожидание пиров",
-                EngineState::Downloading => "Загрузка файла",
-                EngineState::Ready => "Файл загружен",
-                EngineState::Paused => "Загрузка приостановлена",
-                EngineState::Stopped => "Торрент остановлен",
-                EngineState::Error => "Ошибка торрента",
+                EngineState::Initializing => language.text(
+                    "Проверка файла и подключение к пирам",
+                    "Checking the file and connecting to peers",
+                ),
+                EngineState::Downloading if stats.peers == 0 => {
+                    language.text("Ожидание пиров", "Waiting for peers")
+                }
+                EngineState::Downloading => language.text("Загрузка файла", "Downloading file"),
+                EngineState::Ready => language.text("Файл загружен", "File downloaded"),
+                EngineState::Paused => language.text("Загрузка приостановлена", "Download paused"),
+                EngineState::Stopped => language.text("Торрент остановлен", "Torrent stopped"),
+                EngineState::Error => language.text("Ошибка торрента", "Torrent error"),
             };
             let initialized =
                 !matches!(stats.state, EngineState::Initializing | EngineState::Error);
@@ -2308,9 +2512,9 @@ impl Worker {
         } else {
             (
                 if active.browser {
-                    "Воспроизведение в браузере"
+                    language.text("Воспроизведение в браузере", "Playing in browser")
                 } else {
-                    "Воспроизведение"
+                    language.text("Воспроизведение", "Playing")
                 },
                 None,
                 None,
@@ -2322,7 +2526,7 @@ impl Worker {
             stage: if viewing {
                 stage
             } else {
-                "Сохранение файла"
+                language.text("Сохранение файла", "Saving file")
             }
             .into(),
             viewing,
@@ -2336,19 +2540,33 @@ impl Worker {
     }
 
     fn imported_torrent(&self) -> Result<(PlaybackTarget, Selection), String> {
+        let language = self.settings.language;
         let selection = self
             .selection
             .as_ref()
             .filter(|selection| self.idle() && selection.is_imported_torrent())
-            .ok_or_else(|| "Выберите видеофайл своего торрента.".to_owned())?;
+            .ok_or_else(|| {
+                language
+                    .text(
+                        "Выберите видеофайл своего торрента.",
+                        "Select a video file from your torrent.",
+                    )
+                    .to_owned()
+            })?;
         let target = self.target(selection).map_err(|error| error.to_string())?;
         Ok((target, selection.clone()))
     }
 
     fn add_imported_torrent(&mut self, title: &str) -> Result<(), String> {
+        let language = self.settings.language;
         let title = title.trim();
         if title.is_empty() || title.len() > 4096 || title.contains('\0') {
-            return Err("Введите название фильма или сериала.".into());
+            return Err(language
+                .text(
+                    "Введите название фильма или сериала.",
+                    "Enter the name of a movie or TV show.",
+                )
+                .into());
         }
         let (target, selection) = self.imported_torrent()?;
         let media = local_media(&target, title.to_owned());
@@ -2356,15 +2574,28 @@ impl Worker {
         let source = selection.descriptor().expect("validated imported torrent");
         self.storage
             .add_torrent(&target, &record, &source, now())
-            .map_err(|_| "Не удалось добавить видео в библиотеку.".to_owned())?;
+            .map_err(|_| {
+                language
+                    .text(
+                        "Не удалось добавить видео в библиотеку.",
+                        "Couldn’t add the video to the library.",
+                    )
+                    .to_owned()
+            })?;
         self.publish_collection();
         Ok(())
     }
 
     fn download_imported_torrent(&mut self) -> Result<(), String> {
+        let language = self.settings.language;
         let (target, selection) = self.imported_torrent()?;
         if !self.settings.network.torrents_enabled {
-            return Err("Для скачивания разрешите BitTorrent в настройках.".into());
+            return Err(language
+                .text(
+                    "Для скачивания разрешите BitTorrent в настройках.",
+                    "Enable BitTorrent in Settings to download.",
+                )
+                .into());
         }
         let title = self
             .storage
@@ -2407,6 +2638,7 @@ impl Worker {
     }
 
     fn publish_collection(&self) {
+        let language = self.settings.language;
         match self.storage.collection(1000) {
             Ok(entries) => self.send(Event::Collection(
                 entries
@@ -2414,57 +2646,82 @@ impl Worker {
                     .map(|mut entry| {
                         self.collection_media(&mut entry);
                         super::CollectionItem {
-                            item: super::LibraryItem::from_storage(entry.item),
+                            item: super::LibraryItem::from_storage(entry.item, language),
                             added: entry.added,
                         }
                     })
                     .collect(),
             )),
-            Err(_) => self.status(Level::Error, "Не удалось прочитать библиотеку."),
+            Err(_) => self.status(
+                Level::Error,
+                language.text(
+                    "Не удалось прочитать библиотеку.",
+                    "Couldn’t read the library.",
+                ),
+            ),
         }
     }
 
     fn publish_library(&self) {
+        let language = self.settings.language;
         self.publish_collection();
         match self.storage.library_targets(1000) {
             Ok(items) => self.send(Event::Library(
                 items
                     .into_iter()
-                    .map(super::LibraryItem::from_storage)
+                    .map(|item| super::LibraryItem::from_storage(item, language))
                     .collect(),
             )),
             Err(_) => self.status(
                 Level::Error,
-                "Не удалось прочитать библиотеку. Данные не сброшены.",
+                language.text(
+                    "Не удалось прочитать библиотеку. Данные не сброшены.",
+                    "Couldn’t read the library. Your data was kept.",
+                ),
             ),
         }
         self.publish_resume();
     }
 
     fn publish_resume(&self) {
+        let language = self.settings.language;
         match self.storage.resume_items(1000) {
             Ok(items) => self.send(Event::ResumeItems(
                 items
                     .into_iter()
-                    .map(super::ResumeItem::from_storage)
+                    .map(|item| super::ResumeItem::from_storage(item, language))
                     .collect(),
             )),
-            Err(_) => self.status(Level::Error, "Не удалось прочитать список продолжения."),
+            Err(_) => self.status(
+                Level::Error,
+                language.text(
+                    "Не удалось прочитать список продолжения.",
+                    "Couldn’t read Continue Watching.",
+                ),
+            ),
         }
     }
 
     fn set_resume_hidden(&mut self, media_id: String, hidden: bool) {
+        let language = self.settings.language;
         let saved =
             MediaId::new(&media_id).and_then(|id| self.storage.set_resume_hidden(&id, hidden));
         if saved.is_ok() {
             self.send(Event::ResumeHidden { media_id, hidden });
             self.publish_resume();
         } else {
-            self.status(Level::Error, "Не удалось изменить список продолжения.");
+            self.status(
+                Level::Error,
+                language.text(
+                    "Не удалось изменить список продолжения.",
+                    "Couldn’t update Continue Watching.",
+                ),
+            );
         }
     }
 
     fn save_catalog_snapshot(&mut self, record: &MediaRecord, episodes: &[Episode]) {
+        let language = self.settings.language;
         let episodes: Vec<_> = episodes
             .iter()
             .filter_map(|episode| EpisodeKey::new(episode.season, episode.number).ok())
@@ -2476,7 +2733,10 @@ impl Worker {
         {
             self.status(
                 Level::Warning,
-                "Карточка получена, но метаданные не удалось сохранить.",
+                language.text(
+                    "Карточка получена, но метаданные не удалось сохранить.",
+                    "The title loaded, but its metadata couldn’t be saved.",
+                ),
             );
         } else if !episodes.is_empty() {
             self.publish_resume();
@@ -2484,6 +2744,7 @@ impl Worker {
     }
 
     fn favorite(&mut self, id: String, favorite: Option<bool>) {
+        let language = self.settings.language;
         let id = if favorite.is_none() {
             self.media
                 .as_ref()
@@ -2493,7 +2754,13 @@ impl Worker {
             id.split('@').next().unwrap_or("").to_owned()
         };
         let Ok(id) = MediaId::new(id) else {
-            self.status(Level::Warning, "Сначала откройте карточку произведения.");
+            self.status(
+                Level::Warning,
+                language.text(
+                    "Сначала откройте карточку произведения.",
+                    "Open a title first.",
+                ),
+            );
             return;
         };
         let current = self
@@ -2507,13 +2774,23 @@ impl Worker {
             self.publish_favorite(&id, favorite);
             self.publish_library();
         } else {
-            self.status(Level::Error, "Не удалось изменить запись в библиотеке.");
+            self.status(
+                Level::Error,
+                language.text(
+                    "Не удалось изменить запись в библиотеке.",
+                    "Couldn’t update the library entry.",
+                ),
+            );
         }
     }
 
     fn remove_collection(&mut self, id: &str) {
+        let language = self.settings.language;
         let Some(target) = parse_library_target(id) else {
-            self.status(Level::Warning, "Запись библиотеки не найдена.");
+            self.status(
+                Level::Warning,
+                language.text("Запись библиотеки не найдена.", "Library entry not found."),
+            );
             return;
         };
         match self.storage.remove_collection_target(&target) {
@@ -2523,7 +2800,13 @@ impl Worker {
                 }
                 self.publish_library();
             }
-            Err(_) => self.status(Level::Error, "Не удалось убрать запись из библиотеки."),
+            Err(_) => self.status(
+                Level::Error,
+                language.text(
+                    "Не удалось убрать запись из библиотеки.",
+                    "Couldn’t remove the library entry.",
+                ),
+            ),
         }
     }
 
@@ -2542,6 +2825,7 @@ impl Worker {
     }
 
     async fn open_library(&mut self, id: &str, cancel: CancellationToken, mode: LibraryOpen) {
+        let language = self.settings.language;
         // Replacing a library item must never leave the previous input ready
         // for an unrelated card after an error or a later settings update.
         self.reset_tracker_prompt();
@@ -2561,7 +2845,10 @@ impl Worker {
                 .as_ref()
                 .and_then(|target| self.storage.collection_target(target).ok().flatten());
             let Some(mut item) = item else {
-                self.source_error(Level::Error, "Запись библиотеки не найдена.");
+                self.source_error(
+                    Level::Error,
+                    language.text("Запись библиотеки не найдена.", "Library entry not found."),
+                );
                 return;
             };
             self.collection_media(&mut item);
@@ -2622,7 +2909,10 @@ impl Worker {
         };
         let item = collection.or_else(stored_item);
         let Some(mut item) = item else {
-            self.source_error(Level::Error, "Запись библиотеки не найдена.");
+            self.source_error(
+                Level::Error,
+                language.text("Запись библиотеки не найдена.", "Library entry not found."),
+            );
             return;
         };
         self.detail_refresh.cancel();
@@ -2795,13 +3085,16 @@ impl Worker {
                 }
                 Err(_) => self.source_error(
                     Level::Error,
-                    "Сохранённый источник повреждён. Выберите другой для продолжения.",
+                    language.text(
+                        "Сохранённый источник повреждён. Выберите другой для продолжения.",
+                        "The saved source is damaged. Choose another source to continue.",
+                    ),
                 ),
             }
         } else if !matches!(mode, LibraryOpen::NextEpisode | LibraryOpen::PlaybackNext) {
             self.status(
                 Level::Warning,
-                "У записи пока нет источника. Откройте карточку и добавьте ссылку или .torrent.",
+                language.text("У записи пока нет источника. Откройте карточку и добавьте ссылку или .torrent.", "This entry has no source yet. Open the title and add a link or .torrent file."),
             );
         }
     }
@@ -2809,7 +3102,7 @@ impl Worker {
     fn torrent_options(&self) -> io::Result<kadr_torrent::engine::EngineOptions> {
         let mut options = match &self.network_override {
             Some(options) => options.clone(),
-            None => engine_options(&self.settings.network)?,
+            None => engine_options(&self.settings.network, self.settings.language)?,
         };
         options.network_enabled = self.settings.network.torrents_enabled;
         Ok(options)
@@ -2908,8 +3201,11 @@ fn snapshot_episode(key: EpisodeKey) -> Episode {
     }
 }
 
-fn storage_error(_: kadr_storage::Error) -> io::Error {
-    io::Error::other("Не удалось сохранить или прочитать локальные данные. Проверьте доступ к БД.")
+fn storage_error(language: Language, _: kadr_storage::Error) -> io::Error {
+    io::Error::other(language.text(
+        "Не удалось сохранить или прочитать локальные данные. Проверьте доступ к БД.",
+        "Couldn’t read or save local data. Check database access.",
+    ))
 }
 
 fn send_error(events: &UnboundedSender<Event>, message: &str) {
@@ -2923,23 +3219,35 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
-async fn read_metainfo(path: &Path) -> io::Result<Vec<u8>> {
+async fn read_metainfo(language: Language, path: &Path) -> io::Result<Vec<u8>> {
     let file = LocalFile::open(path).await.map_err(|_| {
-        io::Error::other("Файл .torrent недоступен или не является обычным файлом.")
+        io::Error::other(language.text(
+            "Файл .torrent недоступен или не является обычным файлом.",
+            "The .torrent file is unavailable or is not a regular file.",
+        ))
     })?;
     if file.len() > 8 * 1024 * 1024 {
-        return Err(io::Error::other(
+        return Err(io::Error::other(language.text(
             "Файл .torrent превышает допустимый размер 8 MiB.",
-        ));
+            "The .torrent file exceeds the 8 MiB limit.",
+        )));
     }
     let mut bytes = Vec::with_capacity(file.len() as usize);
     while bytes.len() < file.len() as usize {
         let chunk = file
             .read_at(bytes.len() as u64, 64 * 1024)
             .await
-            .map_err(|_| io::Error::other("Не удалось прочитать .torrent."))?;
+            .map_err(|_| {
+                io::Error::other(language.text(
+                    "Не удалось прочитать .torrent.",
+                    "Couldn’t read the .torrent file.",
+                ))
+            })?;
         if chunk.is_empty() {
-            return Err(io::Error::other("Файл .torrent изменился во время чтения."));
+            return Err(io::Error::other(language.text(
+                "Файл .torrent изменился во время чтения.",
+                "The .torrent file changed while being read.",
+            )));
         }
         bytes.extend_from_slice(&chunk);
     }

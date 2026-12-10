@@ -12,13 +12,29 @@ pub(super) struct Inputs {
 }
 
 impl Inputs {
-    pub fn new(cx: &mut Context<KadrView>) -> Self {
+    fn search_placeholder(language: Language) -> &'static str {
+        language.text("Найти фильм или сериал", "Find a movie or TV show")
+    }
+
+    pub fn new(language: Language, cx: &mut Context<KadrView>) -> Self {
         Self {
-            home_search: cx.new(|cx| TextInput::new("", "Найти фильм или сериал", cx)),
-            quick_search: cx.new(|cx| TextInput::new("", "Найти фильм или сериал", cx)),
-            page_search: cx.new(|cx| TextInput::new("", "Найти фильм или сериал", cx)),
-            season: cx.new(|cx| TextInput::new("", "Сезон", cx)),
-            episode: cx.new(|cx| TextInput::new("", "Эпизод", cx)),
+            home_search: cx.new(|cx| TextInput::new("", Self::search_placeholder(language), cx)),
+            quick_search: cx.new(|cx| TextInput::new("", Self::search_placeholder(language), cx)),
+            page_search: cx.new(|cx| TextInput::new("", Self::search_placeholder(language), cx)),
+            season: cx.new(|cx| TextInput::new("", language.text("Сезон", "Season"), cx)),
+            episode: cx.new(|cx| TextInput::new("", language.text("Эпизод", "Episode"), cx)),
+        }
+    }
+
+    pub fn set_language(&self, language: Language, cx: &mut Context<KadrView>) {
+        for (input, placeholder) in [
+            (&self.home_search, Self::search_placeholder(language)),
+            (&self.quick_search, Self::search_placeholder(language)),
+            (&self.page_search, Self::search_placeholder(language)),
+            (&self.season, language.text("Сезон", "Season")),
+            (&self.episode, language.text("Эпизод", "Episode")),
+        ] {
+            input.update(cx, |input, cx| input.set_placeholder(placeholder, cx));
         }
     }
 }
@@ -26,17 +42,24 @@ impl Inputs {
 impl KadrView {
     pub(super) fn source_search_notice(&self) -> Option<(&'static str, Option<SettingsSection>)> {
         let Some(settings) = &self.settings else {
-            return Some(("Загружаем настройки…", None));
+            return Some((
+                self.language()
+                    .text("Загружаем настройки…", "Loading settings…"),
+                None,
+            ));
         };
         if !settings.catalog_enabled {
             return Some((
-                "Для поиска раздач Popcorn включите внешний каталог.",
+                self.language().text(
+                    "Для поиска раздач Popcorn включите внешний каталог.",
+                    "Enable the catalog to find Popcorn releases.",
+                ),
                 Some(SettingsSection::Catalog),
             ));
         }
         if !settings.torrents_enabled {
             return Some((
-                "Для просмотра раздач разрешите BitTorrent. kadr сможет передавать части файла другим участникам.",
+                self.language().text("Для просмотра раздач разрешите BitTorrent. kadr сможет передавать части файла другим участникам.", "Enable BitTorrent to play releases. Kadr may share parts of the file with other peers."),
                 Some(SettingsSection::Network),
             ));
         }
@@ -55,7 +78,10 @@ impl KadrView {
                     cx.emit(UiEvent::AssignEpisode { season, number })
                 }
                 _ => self.set_status(
-                    UiStatus::error("Введите сезон 0–65535 и эпизод 1–65535."),
+                    UiStatus::error(crate::UiText::localized(
+                        "Введите сезон 0–65535 и эпизод 1–65535.",
+                        "Enter a season from 0 to 65535 and an episode from 1 to 65535.",
+                    )),
                     cx,
                 ),
             }
@@ -71,10 +97,10 @@ impl KadrView {
         column()
             .gap_2()
             .mt_4()
-            .child(section_heading("Видеофайлы торрента"))
+            .child(section_heading(self.language().text("Видеофайлы торрента", "Torrent video files")))
             .child(body(
                 palette,
-                "Выберите файл. Неоднозначную нумерацию можно исправить ниже.",
+                self.language().text("Выберите файл. Неоднозначную нумерацию можно исправить ниже.", "Choose a file. You can correct ambiguous episode numbering below."),
             ))
             .children(self.model.files.iter().enumerate().map(|(index, file)| {
                 div()
@@ -114,13 +140,13 @@ impl KadrView {
                                         (Some(s), Some(e)) => format!(
                                             "S{s:02}E{e:02}{}",
                                             if file.ambiguous {
-                                                " · нужна проверка"
+                                                self.language().text(" · нужна проверка", " · needs review")
                                             } else {
                                                 ""
                                             }
                                         ),
                                         _ => {
-                                            "Сезон и эпизод не определены — укажите вручную".into()
+                                            self.language().text("Сезон и эпизод не определены — укажите вручную", "Season and episode couldn’t be detected. Enter them manually.").into()
                                         }
                                     }),
                             ),
@@ -129,14 +155,14 @@ impl KadrView {
                         div()
                             .text_xs()
                             .text_color(rgb(palette.muted))
-                            .child(bytes(file.size)),
+                            .child(bytes(self.language(), file.size)),
                     )
                     .child(self.button(
                         ("choose-file", index),
                         if self.model.selected_file == Some(file.index) {
-                            "Выбран"
+                            self.language().text("Выбран", "Selected")
                         } else {
-                            "Выбрать"
+                            self.language().text("Выбрать", "Select")
                         },
                         Command::Emit(UiEvent::ChooseTorrentFile(file.index)),
                         self.model.selected_file == Some(file.index),
@@ -148,7 +174,7 @@ impl KadrView {
                 content.child(
                     column()
                         .pt_4()
-                        .child(section_heading("Исправить сезон и эпизод"))
+                        .child(section_heading(self.language().text("Исправить сезон и эпизод", "Edit season and episode")))
                         .child(
                             div()
                                 .flex()
@@ -157,21 +183,21 @@ impl KadrView {
                                 .child(
                                     field(
                                         palette,
-                                        "Сезон (0 — спецвыпуски)",
+                                        self.language().text("Сезон (0 — спецвыпуски)", "Season (0 for specials)"),
                                         inputs.season.clone(),
                                     )
                                     .flex_1()
                                     .min_w(px(180.)),
                                 )
                                 .child(
-                                    field(palette, "Номер эпизода", inputs.episode.clone())
+                                    field(palette, self.language().text("Номер эпизода", "Episode number"), inputs.episode.clone())
                                         .flex_1()
                                         .min_w(px(180.)),
                                 ),
                         )
                         .child(self.button(
                             "assign-episode",
-                            "Применить нумерацию",
+                            self.language().text("Применить нумерацию", "Apply episode numbering"),
                             Command::AssignEpisode,
                             false,
                             true,
@@ -198,7 +224,11 @@ impl KadrView {
                     .id(("library-content", section.index()))
                     .size_full()
                     .overflow_y_scroll()
-                    .child(utility_page(section, self.empty_library(section, cx))),
+                    .child(utility_page(
+                        self.language(),
+                        section,
+                        self.empty_library(section, cx),
+                    )),
             );
         }
 
@@ -217,7 +247,7 @@ impl KadrView {
                 view.update(cx, |this, cx| {
                     let row = if index == 0 {
                         column()
-                            .child(page_title(section.title()))
+                            .child(page_title(section.title(this.language())))
                             .pt(px(28.))
                             .pb(px(20.))
                     } else if let Some(&row) = rows.get(index - 1) {
@@ -245,13 +275,13 @@ impl KadrView {
         let history = section == Section::History;
         let (heading, message) = if history {
             (
-                "История пока пуста",
-                "Здесь появятся успешно открытые источники. Само открытие не подтверждает просмотр.",
+                self.language().text("История пока пуста", "No history yet"),
+                self.language().text("Здесь появятся успешно открытые источники. Само открытие не подтверждает просмотр.", "Sources you open successfully will appear here. Opening a source doesn’t confirm playback."),
             )
         } else {
             (
-                "Библиотека пока пуста",
-                "Добавьте фильм или сериал из каталога, сохраните свой торрент с названием или скачайте видео.",
+                self.language().text("Библиотека пока пуста", "Your library is empty"),
+                self.language().text("Добавьте фильм или сериал из каталога, сохраните свой торрент с названием или скачайте видео.", "Add a movie or show from the catalog, save and name your own torrent, or download a video."),
             )
         };
         column()
@@ -282,7 +312,7 @@ impl KadrView {
             .when(self.catalog_enabled(), |content| {
                 content.child(div().pt_3().child(self.button(
                     "library-browse",
-                    "Открыть каталог",
+                    self.language().text("Открыть каталог", "Open catalog"),
                     Command::OpenSearch,
                     true,
                     true,
@@ -300,7 +330,7 @@ impl KadrView {
                 |content| content.child(self.state_card(section, cx)),
             )
             .when(section == Section::History, |content| content.child(div().text_size(px(10.)).text_color(rgb(palette.muted)).child(
-                "Точная позиция доступна при телеметрии mpv. Открытие в браузере не подтверждает просмотр.",
+                self.language().text("Точная позиция доступна при телеметрии mpv. Открытие в браузере не подтверждает просмотр.", "Accurate watch progress requires mpv playback reporting. Opening a video in a browser doesn’t confirm playback."),
             )))
     }
 
@@ -346,23 +376,42 @@ impl KadrView {
                             div()
                                 .text_xs()
                                 .text_color(rgb(palette.muted))
-                                .child(row.details.clone()),
+                                .child(row.details.as_str(self.language()).to_owned()),
                         )
                         .child(
                             div()
                                 .text_size(px(11.))
                                 .text_color(rgb(palette.muted))
                                 .child(if row.completed {
-                                    "Просмотр завершён".into()
+                                    self.language()
+                                        .text("Просмотр завершён", "Finished watching")
+                                        .into()
                                 } else {
                                     match (row.position, row.duration) {
                                         (Some(p), Some(d)) => {
-                                            format!("Позиция {} / {}", time(p), time(d))
+                                            crate::localized_format!(
+                                                self.language(),
+                                                "Позиция {} / {}",
+                                                "At {} / {}",
+                                                time(p),
+                                                time(d)
+                                            )
                                         }
                                         (Some(p), None) => {
-                                            format!("Позиция {} · длительность неизвестна", time(p))
+                                            crate::localized_format!(
+                                                self.language(),
+                                                "Позиция {} · длительность неизвестна",
+                                                "At {} · duration unknown",
+                                                time(p)
+                                            )
                                         }
-                                        _ => "Позиция просмотра неизвестна".into(),
+                                        _ => self
+                                            .language()
+                                            .text(
+                                                "Позиция просмотра неизвестна",
+                                                "Watch position unknown",
+                                            )
+                                            .into(),
                                     }
                                 }),
                         )
@@ -382,9 +431,10 @@ impl KadrView {
                     .child(self.button(
                         ("open-library", index),
                         if row.can_resume() {
-                            "Продолжить / открыть"
+                            self.language()
+                                .text("Продолжить / открыть", "Continue / Open")
                         } else {
-                            "Открыть"
+                            self.language().text("Открыть", "Open")
                         },
                         Command::Emit(open),
                         true,
@@ -392,14 +442,17 @@ impl KadrView {
                         cx,
                     ))
                     .when(section == Section::Library, |actions| {
-                        actions.child(self.button(
-                            ("remove-collection", index),
-                            "Убрать из библиотеки",
-                            Command::Emit(UiEvent::RemoveCollection(row.id.clone())),
-                            false,
-                            true,
-                            cx,
-                        ))
+                        actions.child(
+                            self.button(
+                                ("remove-collection", index),
+                                self.language()
+                                    .text("Убрать из библиотеки", "Remove from library"),
+                                Command::Emit(UiEvent::RemoveCollection(row.id.clone())),
+                                false,
+                                true,
+                                cx,
+                            ),
+                        )
                     })
                     .when(
                         section == Section::History
@@ -408,9 +461,10 @@ impl KadrView {
                             actions.child(self.button(
                                 ("favorite-library", index),
                                 if row.favorite {
-                                    "Убрать из библиотеки"
+                                    self.language()
+                                        .text("Убрать из библиотеки", "Remove from library")
                                 } else {
-                                    "В библиотеку"
+                                    self.language().text("В библиотеку", "Add to library")
                                 },
                                 Command::Emit(UiEvent::SetFavorite {
                                     id: row.id.clone(),
@@ -442,21 +496,40 @@ pub(super) fn metric(value: Option<impl ToString>) -> String {
     value.map_or_else(|| "—".into(), |value| value.to_string())
 }
 
-pub(super) fn rate_metric(bps: Option<u64>) -> String {
-    bps.map_or_else(|| "—".into(), |bps| format!("{}/с", bytes(bps)))
+pub(super) fn rate_metric(language: Language, bps: Option<u64>) -> String {
+    bps.map_or_else(
+        || "—".into(),
+        |bps| crate::localized_format!(language, "{}/с", "{}/s", bytes(language, bps)),
+    )
 }
 
-pub(super) fn transfer_progress(done: Option<u64>, total: Option<u64>) -> String {
+pub(super) fn transfer_progress(
+    language: Language,
+    done: Option<u64>,
+    total: Option<u64>,
+) -> String {
     match (done, total) {
         (Some(done), Some(total)) if total > 0 => format!(
             "{} / {} · {:.1}%",
-            bytes(done),
-            bytes(total),
+            bytes(language, done),
+            bytes(language, total),
             (done as f64 / total as f64 * 100.).clamp(0., 100.)
         ),
-        (Some(done), _) => format!("{} · общий размер неизвестен", bytes(done)),
-        (None, Some(total)) => format!("Загружено · нет данных · всего {}", bytes(total)),
-        (None, None) => "Объём загрузки неизвестен".into(),
+        (Some(done), _) => crate::localized_format!(
+            language,
+            "{} · общий размер неизвестен",
+            "{} · total size unknown",
+            bytes(language, done)
+        ),
+        (None, Some(total)) => crate::localized_format!(
+            language,
+            "Загружено · нет данных · всего {}",
+            "Downloaded · unknown · total {}",
+            bytes(language, total)
+        ),
+        (None, None) => language
+            .text("Объём загрузки неизвестен", "Downloaded size unknown")
+            .into(),
     }
 }
 
@@ -487,13 +560,17 @@ pub(super) fn progress_track_background(palette: Palette) -> Div {
         .bg(rgb(palette.control_border))
 }
 
-pub(super) fn bytes(value: u64) -> String {
-    for (scale, suffix) in [(1_u64 << 30, "ГиБ"), (1 << 20, "МиБ"), (1 << 10, "КиБ")] {
+pub(super) fn bytes(language: Language, value: u64) -> String {
+    for (scale, suffix) in [
+        (1_u64 << 30, language.text("ГиБ", "GiB")),
+        (1 << 20, language.text("МиБ", "MiB")),
+        (1 << 10, language.text("КиБ", "KiB")),
+    ] {
         if value >= scale {
             return format!("{:.1} {suffix}", value as f64 / scale as f64);
         }
     }
-    format!("{value} Б")
+    crate::localized_format!(language, "{value} Б", "{value} B")
 }
 
 fn time(seconds: u64) -> String {
@@ -546,7 +623,7 @@ mod tests {
             episode: None,
             title: "Own video".into(),
             poster_url: None,
-            details: String::new(),
+            details: UiText::default(),
             favorite: true,
             opened_at: None,
             completed: false,
@@ -564,8 +641,8 @@ mod tests {
 
     #[test]
     fn presentation_units_are_explicit() {
-        assert_eq!(bytes(1024), "1.0 КиБ");
-        assert_eq!(bytes(0), "0 Б");
+        assert_eq!(bytes(Language::Russian, 1024), "1.0 КиБ");
+        assert_eq!(bytes(Language::Russian, 0), "0 Б");
         assert_eq!(time(3661), "1:01:01");
     }
 }

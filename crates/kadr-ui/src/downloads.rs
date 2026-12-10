@@ -1,6 +1,6 @@
 //! Download queue and offline copies. The controller supplies display-ready snapshots.
 
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::collections::BTreeMap;
 
 use gpui::{FontWeight, SharedString};
 
@@ -68,7 +68,7 @@ pub enum DownloadState {
     Paused,
     WaitingForDestination,
     /// Controller-sanitized display message.
-    Failed(String),
+    Failed(UiText),
     Ready,
     Missing,
 }
@@ -120,13 +120,13 @@ impl DownloadTarget {
         }
     }
 
-    fn label(&self, title: &str) -> String {
+    fn label(&self, title: &str, language: Language) -> String {
         match self {
             Self::Film(_) => title.to_owned(),
             Self::Episode {
                 season, episode, ..
             } => format!("{title} · S{season:02}E{episode:02}"),
-            Self::Season { season, .. } => format!("{title} · {}", season_label(*season)),
+            Self::Season { season, .. } => format!("{title} · {}", season_label(language, *season)),
         }
     }
 }
@@ -136,15 +136,17 @@ impl DownloadState {
         matches!(self, Self::Ready | Self::Missing)
     }
 
-    fn status(&self) -> &'static str {
+    fn status(&self, language: Language) -> &'static str {
         match self {
-            Self::Queued => "В очереди",
-            Self::Downloading => "Загружается",
-            Self::Paused => "На паузе",
-            Self::WaitingForDestination => "Ожидает подключения диска",
-            Self::Failed(_) => "Ошибка загрузки",
-            Self::Ready => "Готово",
-            Self::Missing => "Файл недоступен",
+            Self::Queued => language.text("В очереди", "Queued"),
+            Self::Downloading => language.text("Загружается", "Downloading"),
+            Self::Paused => language.text("На паузе", "Paused"),
+            Self::WaitingForDestination => {
+                language.text("Ожидает подключения диска", "Waiting for drive")
+            }
+            Self::Failed(_) => language.text("Ошибка загрузки", "Download failed"),
+            Self::Ready => language.text("Готово", "Ready"),
+            Self::Missing => language.text("Файл недоступен", "File unavailable"),
         }
     }
 
@@ -159,15 +161,13 @@ impl DownloadState {
 }
 
 impl DownloadItem {
-    fn queue_action(&self) -> Option<(&'static str, DownloadAction)> {
+    fn queue_action(&self) -> Option<DownloadAction> {
         match self.state {
             DownloadState::Queued
             | DownloadState::Downloading
-            | DownloadState::WaitingForDestination => {
-                Some(("Пауза", DownloadAction::Pause(self.id)))
-            }
-            DownloadState::Paused => Some(("Продолжить", DownloadAction::Resume(self.id))),
-            DownloadState::Failed(_) => Some(("Повторить", DownloadAction::Retry(self.id))),
+            | DownloadState::WaitingForDestination => Some(DownloadAction::Pause(self.id)),
+            DownloadState::Paused => Some(DownloadAction::Resume(self.id)),
+            DownloadState::Failed(_) => Some(DownloadAction::Retry(self.id)),
             DownloadState::Ready | DownloadState::Missing => None,
         }
     }
@@ -247,7 +247,7 @@ impl DownloadsView {
                     can_play && item.state == DownloadState::Ready
                 }
                 DownloadAction::Cancel(_) => !item.state.is_copy(),
-                _ => item.queue_action().is_some_and(|(_, next)| &next == action),
+                _ => item.queue_action().as_ref() == Some(action),
             })
     }
 }
@@ -312,9 +312,10 @@ impl KadrView {
         }
         let downloads = self.model.downloads.as_ref();
         if let Some(downloads) = downloads {
-            let free = downloads
-                .free_bytes
-                .map_or_else(|| "нет данных".into(), bytes);
+            let free = downloads.free_bytes.map_or_else(
+                || self.language().text("нет данных", "unavailable").into(),
+                |value| bytes(self.language(), value),
+            );
             content = content.child(
                 div()
                     .flex()
@@ -323,9 +324,21 @@ impl KadrView {
                     .gap_y(px(4.))
                     .child(body(
                         palette,
-                        format!("Скачано · {}", bytes(downloads.used_bytes)),
+                        crate::localized_format!(
+                            self.language(),
+                            "Скачано · {}",
+                            "Downloaded · {}",
+                            bytes(self.language(), downloads.used_bytes)
+                        ),
                     ))
-                    .child(body(palette, format!("Свободно на диске · {free}"))),
+                    .child(body(
+                        palette,
+                        crate::localized_format!(
+                            self.language(),
+                            "Свободно на диске · {free}",
+                            "Free disk space · {free}"
+                        ),
+                    )),
             );
             content = content.children(
                 downloads
@@ -339,14 +352,20 @@ impl KadrView {
         {
             content = content.child(
                 tonal_panel(palette)
-                    .child(section_heading("Загрузок пока нет"))
+                    .child(section_heading(
+                        self.language()
+                            .text("Загрузок пока нет", "No downloads yet"),
+                    ))
                     .child(body(
                         palette,
-                        "Загружайте фильмы и эпизоды из карточек, чтобы смотреть без сети.",
+                        self.language().text(
+                            "Загружайте фильмы и эпизоды из карточек, чтобы смотреть без сети.",
+                            "Download movies and episodes from their title pages to watch offline.",
+                        ),
                     )),
             );
         }
-        utility_page(Section::Transfers, content)
+        utility_page(self.language(), Section::Transfers, content)
     }
 
     fn download_card(&self, title: &DownloadTitle, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -354,8 +373,8 @@ impl KadrView {
         let media = &title.media;
         let open = UiEvent::OpenDownloadedMedia(media.id.clone());
         let meta = match media.kind {
-            MediaKind::Movie => "Фильм",
-            MediaKind::Series => "Сериал",
+            MediaKind::Movie => self.language().text("Фильм", "Movie"),
+            MediaKind::Series => self.language().text("Сериал", "TV show"),
         };
         let mut card = panel(palette)
             .id(SharedString::from(media.id.clone()))
@@ -436,9 +455,18 @@ impl KadrView {
             media_id: media.id.clone(),
             season,
         };
-        let mut summary = format!("{} · Готово {ready}", episode_count(episodes.len()));
+        let mut summary = crate::localized_format!(
+            self.language(),
+            "{} · Готово {ready}",
+            "{} · Ready {ready}",
+            episode_count(self.language(), episodes.len())
+        );
         if missing > 0 {
-            let _ = write!(summary, " · Недоступно {missing}");
+            summary.push_str(&crate::localized_format!(
+                self.language(),
+                " · Недоступно {missing}",
+                " · Unavailable {missing}"
+            ));
         }
 
         let jobs = episodes
@@ -487,16 +515,19 @@ impl KadrView {
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(season_label(season)),
+                                .child(season_label(self.language(), season)),
                         ),
                     )
                     .when(ready + missing > 0, |row| {
-                        row.child(self.download_remove_button(
-                            "remove-season",
-                            "Удалить скачанное за сезон",
-                            target,
-                            cx,
-                        ))
+                        row.child(
+                            self.download_remove_button(
+                                "remove-season",
+                                self.language()
+                                    .text("Удалить скачанное за сезон", "Delete season downloads"),
+                                target,
+                                cx,
+                            ),
+                        )
                     }),
             )
             .child(body(palette, summary))
@@ -504,9 +535,11 @@ impl KadrView {
                 section
                     .child(body(
                         palette,
-                        format!(
+                        crate::localized_format!(
+                            self.language(),
                             "Заданий · {job_count} · {}",
-                            transfer_progress(Some(verified), total)
+                            "Jobs · {job_count} · {}",
+                            transfer_progress(self.language(), Some(verified), total)
                         ),
                     ))
                     .when_some(progress, |section, fraction| {
@@ -522,7 +555,13 @@ impl KadrView {
                         .map(|row| row.title.as_str())
                         .filter(|title| !title.is_empty());
                     let label = name.map_or_else(
-                        || format!("Эпизод {number}"),
+                        || {
+                            crate::localized_format!(
+                                self.language(),
+                                "Эпизод {number}",
+                                "Episode {number}"
+                            )
+                        },
                         |title| format!("{number}. {title}"),
                     );
                     div()
@@ -554,9 +593,10 @@ impl KadrView {
         let palette = self.palette;
         let state = &item.state;
         let progress = if state.is_copy() {
-            item.total_bytes.map(bytes)
+            item.total_bytes.map(|value| bytes(self.language(), value))
         } else {
             Some(transfer_progress(
+                self.language(),
                 Some(item.verified_bytes),
                 item.total_bytes,
             ))
@@ -593,7 +633,7 @@ impl KadrView {
                         div()
                             .text_size(px(12.))
                             .text_color(rgb(state.color(palette)))
-                            .child(state.status()),
+                            .child(state.status(self.language())),
                     )
                     .when_some(progress, |row, progress| row.child(body(palette, progress)))
                     .when(!rendition.is_empty(), |row| {
@@ -605,7 +645,9 @@ impl KadrView {
             })
             .when_some(
                 match state {
-                    DownloadState::Failed(reason) if !reason.is_empty() => Some(reason),
+                    DownloadState::Failed(reason) => {
+                        Some(reason.as_str(self.language())).filter(|reason| !reason.is_empty())
+                    }
                     _ => None,
                 },
                 |row, reason| row.child(body(palette, reason)),
@@ -633,21 +675,33 @@ impl KadrView {
                 .when(item.state == DownloadState::Ready, |row| {
                     row.child(self.download_button(
                         "play-download",
-                        "Смотреть",
+                        self.language().text("Смотреть", "Watch"),
                         DownloadAction::Play(item.id),
                         true,
                         cx,
                     ))
                 })
-                .child(self.download_remove_button("remove-copy", "Удалить", target, cx));
+                .child(self.download_remove_button(
+                    "remove-copy",
+                    self.language().text("Удалить", "Delete"),
+                    target,
+                    cx,
+                ));
         }
         actions
-            .when_some(item.queue_action(), |row, (label, action)| {
+            .when_some(item.queue_action(), |row, action| {
+                let language = self.language();
+                let label = match action {
+                    DownloadAction::Pause(_) => language.text("Пауза", "Pause"),
+                    DownloadAction::Resume(_) => language.text("Продолжить", "Resume"),
+                    DownloadAction::Retry(_) => language.text("Повторить", "Retry"),
+                    _ => unreachable!("queue action"),
+                };
                 row.child(self.download_button("manage-download", label, action, false, cx))
             })
             .child(self.download_button(
                 "cancel-download",
-                "Отменить",
+                self.language().text("Отменить", "Cancel"),
                 DownloadAction::Cancel(item.id),
                 false,
                 cx,
@@ -708,12 +762,18 @@ impl KadrView {
             .pb(px(10.))
             .child(body(
                 palette,
-                "Файлы будут удалены из загрузок. История просмотра сохранится.",
+                self.language().text(
+                    "Файлы будут удалены из загрузок. История просмотра сохранится.",
+                    "The files will be deleted from Downloads. Your watch history will be kept.",
+                ),
             ))
             .when(!valid, |body_element| {
                 body_element.child(body(
                     palette,
-                    "Копии изменились. Закройте окно и повторите действие.",
+                    self.language().text(
+                        "Копии изменились. Закройте окно и повторите действие.",
+                        "The copies changed. Close this dialog and try again.",
+                    ),
                 ))
             });
         modal::surface(
@@ -724,9 +784,12 @@ impl KadrView {
             column()
                 .gap(px(4.))
                 .p(px(20.))
-                .child(section_heading("Удалить скачанное?"))
+                .child(section_heading(
+                    self.language()
+                        .text("Удалить скачанное?", "Delete downloaded files?"),
+                ))
                 .when_some(title, |header, title| {
-                    header.child(body(palette, removal.target.label(title)))
+                    header.child(body(palette, removal.target.label(title, self.language())))
                 }),
             content,
             div()
@@ -736,7 +799,7 @@ impl KadrView {
                 .p(px(12.))
                 .child(self.button(
                     "cancel-removal",
-                    "Отмена",
+                    self.language().text("Отмена", "Cancel"),
                     Command::CloseOverlay,
                     false,
                     true,
@@ -744,7 +807,7 @@ impl KadrView {
                 ))
                 .child(self.button(
                     "confirm-removal",
-                    "Удалить",
+                    self.language().text("Удалить", "Delete"),
                     Command::ConfirmRemoveDownload,
                     true,
                     valid,

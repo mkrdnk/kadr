@@ -84,35 +84,52 @@ pub enum Error {
     InvalidResponse,
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Disabled => f.write_str("Включите онлайн-каталог в настройках."),
-            Self::Cancelled => f.write_str("Запрос к каталогу отменён."),
-            Self::MissingClientId => f.write_str(
+impl Error {
+    pub fn message(&self, language: kadr_core::language::Language) -> String {
+        let message = match self {
+            Self::Disabled => language.text("Включите онлайн-каталог в настройках.", "Enable the online catalog in Settings."),
+            Self::Cancelled => language.text("Запрос к каталогу отменён.", "The catalog request was cancelled."),
+            Self::MissingClientId => language.text(
                 "Каталог Trakt не настроен. Укажите публичный Client ID приложения в настройках Kadr. [TRAKT_MISSING_CLIENT_ID]",
+                "Trakt is not configured. Set the public application Client ID in Kadr settings. [TRAKT_MISSING_CLIENT_ID]",
             ),
-            Self::InvalidQuery => f.write_str("Введите название длиной от 1 до 200 символов."),
-            Self::InvalidCatalogQuery => f.write_str("Каталог не поддерживает выбранные фильтры или номер страницы."),
-            Self::InvalidId => f.write_str("Некорректный идентификатор карточки."),
-            Self::NotFound => f.write_str("Эта карточка сейчас недоступна."),
+            Self::InvalidQuery => language.text("Введите название длиной от 1 до 200 символов.", "Enter a title between 1 and 200 characters long."),
+            Self::InvalidCatalogQuery => language.text("Каталог не поддерживает выбранные фильтры или номер страницы.", "The catalog doesn’t support the selected filters or page number."),
+            Self::InvalidId => language.text("Некорректный идентификатор карточки.", "Invalid title ID."),
+            Self::NotFound => language.text("Эта карточка сейчас недоступна.", "This title is unavailable."),
             Self::Network => {
-                f.write_str("Не удалось связаться с каталогом. Проверьте подключение и повторите поиск.")
+                language.text("Не удалось связаться с каталогом. Проверьте подключение и повторите поиск.", "Couldn’t reach the catalog. Check your connection and try again.")
             }
             Self::Timeout => {
-                f.write_str("Каталог не успел ответить. Попробуйте ещё раз.")
+                language.text("Каталог не успел ответить. Попробуйте ещё раз.", "The catalog request timed out. Try again.")
             }
             Self::RateLimited => {
-                f.write_str("Слишком много запросов к каталогу. Подождите несколько секунд и попробуйте снова.")
+                language.text("Слишком много запросов к каталогу. Подождите несколько секунд и попробуйте снова.", "Too many catalog requests. Wait a few seconds and try again.")
             }
-            Self::Http(status @ (401 | 403)) => write!(
-                f,
-                "Trakt отклонил запрос (HTTP {status}). Проверьте Client ID в настройках Kadr."
-            ),
-            Self::Http(status) => write!(f, "Каталог вернул ошибку HTTP {status}. Попробуйте позже."),
-            Self::TooLarge => f.write_str("Ответ каталога слишком большой. Попробуйте уточнить запрос."),
-            Self::InvalidResponse => f.write_str("Не удалось прочитать ответ каталога. Попробуйте позже."),
-        }
+            Self::Http(status @ (401 | 403)) => {
+                return kadr_core::localized_format!(
+                    language,
+                    "Trakt отклонил запрос (HTTP {status}). Проверьте Client ID в настройках Kadr.",
+                    "Trakt rejected the request (HTTP {status}). Check the Client ID in Kadr settings."
+                );
+            }
+            Self::Http(status) => {
+                return kadr_core::localized_format!(
+                    language,
+                    "Каталог вернул ошибку HTTP {status}. Попробуйте позже.",
+                    "The catalog returned HTTP {status}. Try again later."
+                );
+            }
+            Self::TooLarge => language.text("Ответ каталога слишком большой. Попробуйте уточнить запрос.", "The catalog response is too large. Try a more specific query."),
+            Self::InvalidResponse => language.text("Не удалось прочитать ответ каталога. Попробуйте позже.", "Couldn’t read the catalog response. Try again later."),
+        };
+        message.to_owned()
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message(kadr_core::language::Language::default()))
     }
 }
 

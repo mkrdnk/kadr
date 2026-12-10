@@ -1,3 +1,5 @@
+use crate::Language;
+
 use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 use kadr_cache::{CacheLease, CacheManager, FileCoverage};
@@ -37,7 +39,10 @@ pub(crate) fn preferred_audio_language(value: &str) -> Option<String> {
     Some(primary.to_ascii_lowercase())
 }
 
-pub(crate) fn validate_preferences(preferences: &crate::PlaybackPreferences) -> io::Result<()> {
+pub(crate) fn validate_preferences(
+    language: Language,
+    preferences: &crate::PlaybackPreferences,
+) -> io::Result<()> {
     if preferences
         .preferred_resolution
         .as_deref()
@@ -49,7 +54,10 @@ pub(crate) fn validate_preferences(preferences: &crate::PlaybackPreferences) -> 
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Некорректные предпочтения качества или языка.",
+            language.text(
+                "Некорректные предпочтения качества или языка.",
+                "Invalid video quality or language preferences.",
+            ),
         ));
     }
     Ok(())
@@ -58,9 +66,10 @@ pub(crate) fn validate_preferences(preferences: &crate::PlaybackPreferences) -> 
 /// Direct-player capabilities only. Browser playback deliberately has no
 /// corresponding options. Legacy free-text stored labels are not CLI input.
 pub(crate) fn player_preferences(
+    language: Language,
     preferences: &crate::PlaybackPreferences,
 ) -> io::Result<kadr_media::players::PlayerPlaybackOptions> {
-    validate_preferences(preferences)?;
+    validate_preferences(language, preferences)?;
     Ok(kadr_media::players::PlayerPlaybackOptions {
         subtitles_off: preferences.subtitles_off,
         audio_language: preferences
@@ -70,19 +79,25 @@ pub(crate) fn player_preferences(
     })
 }
 
-pub(super) fn engine_options(network: &NetworkLimits) -> io::Result<EngineOptions> {
-    fn rate(limit: RateLimit) -> io::Result<kadr_torrent::engine::RateLimit> {
+pub(super) fn engine_options(
+    network: &NetworkLimits,
+    language: Language,
+) -> io::Result<EngineOptions> {
+    fn rate(limit: RateLimit, language: Language) -> io::Result<kadr_torrent::engine::RateLimit> {
         Ok(match limit {
             RateLimit::Paused => kadr_torrent::engine::RateLimit::Paused,
             RateLimit::Unlimited => kadr_torrent::engine::RateLimit::Unlimited,
             RateLimit::BytesPerSecond(value) if value >= 16_384 => {
                 kadr_torrent::engine::RateLimit::Bps(value.try_into().map_err(|_| {
-                    io::Error::other("Лимит торрента превышает поддерживаемый диапазон.")
+                    io::Error::other(language.text(
+                        "Лимит торрента превышает поддерживаемый диапазон.",
+                        "The torrent rate limit is outside the supported range.",
+                    ))
                 })?)
             }
             RateLimit::BytesPerSecond(_) => {
                 return Err(io::Error::other(
-                    "Минимальный числовой лимит BitTorrent — 16 384 байт/с. Для остановки выберите paused.",
+                    language.text("Минимальный числовой лимит BitTorrent — 16 384 байт/с. Для остановки выберите paused.", "The minimum numeric BitTorrent limit is 16,384 B/s. Select paused to stop transfers."),
                 ));
             }
         })
@@ -91,8 +106,8 @@ pub(super) fn engine_options(network: &NetworkLimits) -> io::Result<EngineOption
         network_enabled: network.torrents_enabled,
         discovery_enabled: true,
         initial_peers: Vec::new(),
-        download_limit: rate(network.download)?,
-        upload_limit: rate(network.upload)?,
+        download_limit: rate(network.download, language)?,
+        upload_limit: rate(network.upload, language)?,
         peer_limit: usize::from(network.max_connections),
     })
 }
@@ -111,10 +126,18 @@ pub(super) struct Stream {
 }
 
 impl Stream {
-    pub async fn http(source: &ManualSource, cancel: CancellationToken) -> io::Result<Self> {
+    pub async fn http(
+        language: Language,
+        source: &ManualSource,
+        cancel: CancellationToken,
+    ) -> io::Result<Self> {
         let url = source
             .http_url()
-            .ok_or_else(|| io::Error::other("Ожидался HTTP-источник."))?
+            .ok_or_else(|| {
+                io::Error::other(
+                    language.text("Ожидался HTTP-источник.", "Expected an HTTP source."),
+                )
+            })?
             .as_str()
             .to_owned();
         let mut sequential_http = false;
@@ -164,10 +187,17 @@ impl Stream {
         }
     }
 
-    pub async fn saved(path: PathBuf, cancel: CancellationToken) -> io::Result<Self> {
+    pub async fn saved(
+        language: Language,
+        path: PathBuf,
+        cancel: CancellationToken,
+    ) -> io::Result<Self> {
         let mime = mime_for_name(&path.to_string_lossy());
         let source = LocalFile::open(path).await.map_err(|_| {
-            io::Error::other("Сохранённый файл недоступен. Выберите другой источник.")
+            io::Error::other(language.text(
+                "Сохранённый файл недоступен. Выберите другой источник.",
+                "The saved file is unavailable. Choose another source.",
+            ))
         })?;
         Self::serve(Arc::new(source), None, None, cancel, mime).await
     }
@@ -182,16 +212,17 @@ impl Stream {
     }
 
     pub async fn torrent(
+        language: Language,
         prepared: &PreparedTorrent,
         file_id: usize,
         cache: &CacheManager,
         options: EngineOptions,
         cancel: CancellationToken,
     ) -> io::Result<Self> {
-        let files = selected_coverage(prepared, file_id)?;
+        let files = selected_coverage(language, prepared, file_id)?;
         let lease = cache
             .reserve_files(prepared.validated_info_hash(), &files)
-            .map_err(torrent_cache_error)?;
+            .map_err(|error| torrent_cache_error(language, error))?;
         // After initialization the handle follows its lease. It can outlive
         // the original player and HTTP endpoint during an episode handoff.
         let startup = CancellationToken::new();
@@ -209,9 +240,10 @@ impl Stream {
             open = &mut opening => open,
         }
         .map_err(|_| {
-            io::Error::other(
+            io::Error::other(language.text(
                 "Не удалось запустить торрент. Проверьте сеть, лимиты и доступное место.",
-            )
+                "Couldn’t start the torrent. Check the network, limits, and available disk space.",
+            ))
         })?;
         Self::serve_torrent(prepared, file_id, torrent, lease, cancel).await
     }
@@ -291,13 +323,19 @@ impl Stream {
 }
 
 pub(super) fn selected_coverage(
+    language: Language,
     prepared: &PreparedTorrent,
     file_id: usize,
 ) -> io::Result<Vec<FileCoverage>> {
     prepared
         .selected_file_coverage(file_id)
         .map(cache_coverage)
-        .map_err(|_| io::Error::other("Выбранный файл отсутствует в раздаче."))
+        .map_err(|_| {
+            io::Error::other(language.text(
+                "Выбранный файл отсутствует в раздаче.",
+                "The selected file is missing from this release.",
+            ))
+        })
 }
 
 pub(super) fn cache_coverage(coverage: PieceCoverage) -> Vec<FileCoverage> {
@@ -313,16 +351,16 @@ pub(super) fn cache_coverage(coverage: PieceCoverage) -> Vec<FileCoverage> {
         .collect()
 }
 
-pub(super) fn torrent_cache_error(error: kadr_cache::Error) -> io::Error {
+pub(super) fn torrent_cache_error(language: Language, error: kadr_cache::Error) -> io::Error {
     use kadr_cache::Error;
     io::Error::other(match error {
         Error::QuotaCapacity { .. } | Error::QuotaExceeded => {
-            "Выбранный файл превышает свободный лимит кэша. Выберите меньший файл или увеличьте лимит в настройках."
+            language.text("Выбранный файл превышает свободный лимит кэша. Выберите меньший файл или увеличьте лимит в настройках.", "The selected file exceeds the available cache limit. Choose a smaller file or increase the limit in Settings.")
         }
         Error::DiskCapacity { .. } | Error::OutOfSpace => {
-            "Для выбранного файла не хватает места на диске. Освободите место или выберите меньший файл."
+            language.text("Для выбранного файла не хватает места на диске. Освободите место или выберите меньший файл.", "There isn’t enough disk space for the selected file. Free up space or choose a smaller file.")
         }
-        _ => "Не удалось подготовить кэш. Проверьте каталог кэша в настройках.",
+        _ => language.text("Не удалось подготовить кэш. Проверьте каталог кэша в настройках.", "Couldn’t prepare the cache. Check the cache folder in Settings."),
     })
 }
 
@@ -365,7 +403,7 @@ mod tests {
         };
         let inherited = crate::PlaybackOverrides::default().resolve(&stored);
         assert_eq!(inherited.preferred_resolution.as_deref(), Some("720p"));
-        let inherited = player_preferences(&inherited).unwrap();
+        let inherited = player_preferences(Language::Russian, &inherited).unwrap();
         assert_eq!(inherited.audio_language.as_deref(), Some("ru"));
         assert!(inherited.subtitles_off);
         let overrides = crate::PlaybackOverrides {
@@ -373,7 +411,7 @@ mod tests {
             preferred_language: Some(Some("EN-us".into())),
             subtitles: Some(crate::SubtitlePreference::PlayerDefault),
         };
-        let explicit = player_preferences(&overrides.resolve(&stored)).unwrap();
+        let explicit = player_preferences(Language::Russian, &overrides.resolve(&stored)).unwrap();
         assert_eq!(explicit.audio_language.as_deref(), Some("en"));
         assert!(!explicit.subtitles_off);
         let automatic = crate::PlaybackOverrides {
@@ -384,7 +422,7 @@ mod tests {
         let automatic = automatic.resolve(&stored);
         assert!(automatic.preferred_resolution.is_none());
         assert!(
-            player_preferences(&automatic)
+            player_preferences(Language::Russian, &automatic)
                 .unwrap()
                 .audio_language
                 .is_none()
@@ -407,7 +445,10 @@ mod tests {
                 preferred_language: Some(language.into()),
                 ..Default::default()
             };
-            assert!(validate_preferences(&preferences).is_err(), "{language:?}");
+            assert!(
+                validate_preferences(Language::Russian, &preferences).is_err(),
+                "{language:?}"
+            );
         }
         for resolution in ["0p", "1080p --script=x", "65535p", "-1", "4K", ""] {
             let preferences = crate::PlaybackPreferences {
@@ -415,7 +456,7 @@ mod tests {
                 ..Default::default()
             };
             assert!(
-                validate_preferences(&preferences).is_err(),
+                validate_preferences(Language::Russian, &preferences).is_err(),
                 "{resolution:?}"
             );
         }

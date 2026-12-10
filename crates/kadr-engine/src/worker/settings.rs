@@ -5,9 +5,15 @@ use kadr_storage::{CacheLimit, Error as StorageError, SettingsPatch, UserSetting
 use super::*;
 use crate::{SettingsResult, SettingsState};
 
-const FILE_ERROR: &str = "Не удалось прочитать settings.toml. Доступны локальная библиотека и ручные HTTP-источники. Исправьте файл и перезапустите приложение или сбросьте файл в настройках.";
+fn file_error(language: Language) -> &'static str {
+    language.text("Не удалось прочитать settings.toml. Доступны локальная библиотека и ручные HTTP-источники. Исправьте файл и перезапустите приложение или сбросьте файл в настройках.", "Couldn’t read settings.toml. You can still use the local library and open HTTP sources. Fix the file and restart, or recover the file in Settings.")
+}
 
-pub(super) fn load(file: &SettingsFile, storage: &mut Storage) -> (UserSettings, Option<String>) {
+pub(super) fn load(
+    file: &SettingsFile,
+    storage: &mut Storage,
+    language: Language,
+) -> (UserSettings, Option<String>) {
     let result = file.load_or_migrate(storage).and_then(|settings| {
         validate_network(&settings)?;
         Ok(settings)
@@ -17,9 +23,10 @@ pub(super) fn load(file: &SettingsFile, storage: &mut Storage) -> (UserSettings,
         Err(_) => (
             UserSettings {
                 prefetch_next_episode: false,
+                language,
                 ..UserSettings::recovery_defaults()
             },
-            Some(FILE_ERROR.into()),
+            Some(file_error(language).into()),
         ),
     }
 }
@@ -37,40 +44,74 @@ pub(super) fn catalog_client(
     )
 }
 
-pub(super) fn catalog_error(error: CatalogError) -> String {
+pub(super) fn catalog_error(language: Language, error: CatalogError) -> String {
     match error {
         CatalogError::MissingClientId => {
-            "Каталог Trakt недоступен в этой сборке. Ручные источники и локальная библиотека доступны. [TRAKT_MISSING_CLIENT_ID]".into()
+            language.text("Каталог Trakt недоступен в этой сборке. Ручные источники и локальная библиотека доступны. [TRAKT_MISSING_CLIENT_ID]", "Trakt is unavailable in this build. You can still use manual sources and the local library. [TRAKT_MISSING_CLIENT_ID]").into()
         }
         CatalogError::Http(status @ (401 | 403)) => {
-            format!("Trakt отклонил запрос (HTTP {status}).")
+            crate::localized_format!(language, "Trakt отклонил запрос (HTTP {status}).", "Trakt rejected the request (HTTP {status}).")
         }
-        error => error.to_string(),
+        error => error.message(language),
     }
 }
 
-pub(super) fn cache_error(error: CacheError) -> String {
+pub(super) fn cache_error(language: Language, error: CacheError) -> String {
     match error {
-        CacheError::InvalidInput => "недопустимые параметры кэша",
-        CacheError::UnsafePath => "небезопасный путь к кэшу",
-        CacheError::Busy => "кэш уже открыт в другом процессе",
-        CacheError::CorruptIndex => "повреждён или не поддерживается индекс кэша",
-        CacheError::QuotaExceeded => "не хватает свободного лимита кэша",
-        CacheError::ReservationExceeded => "данные превысили резерв кэша",
-        CacheError::OutOfSpace => "на диске недостаточно места",
-        CacheError::AlreadyExists => "файл уже существует",
-        CacheError::Cancelled => "операция отменена",
-        CacheError::Source => "не удалось прочитать данные источника",
-        CacheError::Io => "ошибка доступа к файлам",
-        CacheError::QuotaCapacity { .. } | CacheError::DiskCapacity { .. } => {
-            return error.to_string();
+        CacheError::InvalidInput => {
+            language.text("недопустимые параметры кэша", "invalid cache settings")
+        }
+        CacheError::UnsafePath => language.text("небезопасный путь к кэшу", "unsafe cache path"),
+        CacheError::Busy => language.text(
+            "кэш уже открыт в другом процессе",
+            "the cache is already open in another process",
+        ),
+        CacheError::CorruptIndex => language.text(
+            "повреждён или не поддерживается индекс кэша",
+            "the cache index is damaged or unsupported",
+        ),
+        CacheError::QuotaExceeded => language.text(
+            "не хватает свободного лимита кэша",
+            "the cache limit is too low",
+        ),
+        CacheError::ReservationExceeded => language.text(
+            "данные превысили резерв кэша",
+            "the data exceeded the reserved cache space",
+        ),
+        CacheError::OutOfSpace => {
+            language.text("на диске недостаточно места", "insufficient disk space")
+        }
+        CacheError::AlreadyExists => {
+            language.text("файл уже существует", "the file already exists")
+        }
+        CacheError::Cancelled => language.text("операция отменена", "the operation was cancelled"),
+        CacheError::Source => language.text(
+            "не удалось прочитать данные источника",
+            "couldn’t read the source data",
+        ),
+        CacheError::Io => language.text("ошибка доступа к файлам", "file access error"),
+        CacheError::QuotaCapacity { needed, available } => {
+            return crate::localized_format!(
+                language,
+                "кэш требует {needed} байт при доступном лимите {available} байт",
+                "the cache requires {needed} bytes with {available} bytes available"
+            );
+        }
+        CacheError::DiskCapacity { needed, available } => {
+            return crate::localized_format!(
+                language,
+                "на диске требуется {needed} байт при доступных {available} байтах",
+                "{needed} bytes are required with {available} bytes available on disk"
+            );
         }
     }
     .into()
 }
 
 fn validate_network(settings: &UserSettings) -> Result<(), StorageError> {
-    if settings.network.torrents_enabled && engine_options(&settings.network).is_err() {
+    if settings.network.torrents_enabled
+        && engine_options(&settings.network, settings.language).is_err()
+    {
         return Err(StorageError::InvalidInput("torrent rate"));
     }
     Ok(())
@@ -158,9 +199,16 @@ impl Worker {
     }
 
     pub(super) fn patch_app_state(&mut self, patch: AppStatePatch) {
+        let language = self.settings.language;
         match self.storage.patch_app_state(patch) {
             Ok(state) => self.app_state = state,
-            Err(_) => self.status(Level::Error, "Не удалось сохранить состояние интерфейса."),
+            Err(_) => self.status(
+                Level::Error,
+                language.text(
+                    "Не удалось сохранить состояние интерфейса.",
+                    "Couldn’t save the interface state.",
+                ),
+            ),
         }
         if matches!(patch, AppStatePatch::SidebarCollapsed(_)) {
             self.send(Event::SidebarCollapsed(self.app_state.sidebar_collapsed));
@@ -169,23 +217,41 @@ impl Worker {
     }
 
     pub(super) async fn clear_cache(&mut self) -> Result<(), String> {
+        let language = self.settings.language;
         self.cancel_episode_preparation(false).await;
-        let cache = self.cache.as_deref().ok_or("Каталог кэша недоступен.")?;
-        let usage = cache
-            .clear_inactive()
-            .map_err(|error| format!("Не удалось очистить кэш: {}.", cache_error(error)))?;
+        let cache = self.cache.as_deref().ok_or(language.text(
+            "Каталог кэша недоступен.",
+            "The cache folder is unavailable.",
+        ))?;
+        let usage = cache.clear_inactive().map_err(|error| {
+            crate::localized_format!(
+                language,
+                "Не удалось очистить кэш: {}.",
+                "Couldn’t clear the cache: {}.",
+                cache_error(language, error)
+            )
+        })?;
         self.send(Event::CacheUsage(crate::CacheUsage::from_cache(usage)));
         Ok(())
     }
 
     pub(super) async fn clear_history(&mut self) -> Result<(), String> {
+        let language = self.settings.language;
         if self.active.is_some() {
-            return Err("Сначала остановите текущую сессию.".into());
+            return Err(language
+                .text(
+                    "Сначала остановите текущую сессию.",
+                    "Stop the current session first.",
+                )
+                .into());
         }
         self.cancel_episode_preparation(true).await;
-        self.storage
-            .clear_playback_data()
-            .map_err(|_| "Не удалось очистить историю.")?;
+        self.storage.clear_playback_data().map_err(|_| {
+            language.text(
+                "Не удалось очистить историю.",
+                "Couldn’t clear watch history.",
+            )
+        })?;
         self.publish_library();
         Ok(())
     }
@@ -199,6 +265,7 @@ impl Worker {
     }
 
     pub(super) async fn patch_settings(&mut self, request: u64, patch: crate::SettingsPatch) {
+        let language = self.settings.language;
         let clear_old = match &patch {
             crate::SettingsPatch::CacheDirectory { clear_old, .. } => *clear_old,
             crate::SettingsPatch::CacheDirectoryWithCleanup {
@@ -212,7 +279,12 @@ impl Worker {
                 if expected_effective_directory != effective_directory {
                     self.publish_settings_result(
                         request,
-                        Err("Папка кэша изменилась. Выберите папку снова.".into()),
+                        Err(language
+                            .text(
+                                "Папка кэша изменилась. Выберите папку снова.",
+                                "The cache folder changed. Choose it again.",
+                            )
+                            .into()),
                     );
                     return;
                 }
@@ -253,8 +325,14 @@ impl Worker {
     }
 
     async fn apply_legacy_settings(&mut self, requested: crate::Settings) -> Result<(), String> {
+        let language = self.settings.language;
         if requested.trakt_client_id.is_some() {
-            return Err("Для каталога Trakt используется Client ID, включённый в сборку.".into());
+            return Err(language
+                .text(
+                    "Для каталога Trakt используется Client ID, включённый в сборку.",
+                    "Trakt uses the Client ID included in this build.",
+                )
+                .into());
         }
         let current = self.legacy_settings().into_storage();
         let requested = requested.into_storage();
@@ -302,6 +380,7 @@ impl Worker {
         patches: Option<&[SettingsPatch]>,
         clear_old: bool,
     ) -> Result<(), String> {
+        let language = self.settings.language;
         let next = if let Some(patches) = patches {
             if let Some(message) = &self.settings_error {
                 return Err(message.clone());
@@ -319,7 +398,7 @@ impl Worker {
         };
         next.validate()
             .and_then(|()| validate_network(&next))
-            .map_err(|error| settings_error(&error))?;
+            .map_err(|error| settings_error(language, &error))?;
         let network_changed = next.network != self.settings.network;
         let download_directory_changed =
             next.downloads_directory != self.settings.downloads_directory;
@@ -329,7 +408,10 @@ impl Worker {
         let catalog_changed = next.catalog_enabled != self.settings.catalog_enabled;
         let proxy_changed = next.catalog_proxy != self.settings.catalog_proxy;
         let catalog = if catalog_changed || proxy_changed {
-            Some(catalog_client(&next, self.trakt_id).map_err(catalog_error)?)
+            Some(
+                catalog_client(&next, self.trakt_id)
+                    .map_err(|error| catalog_error(language, error))?,
+            )
         } else {
             None
         };
@@ -357,9 +439,11 @@ impl Worker {
                 match open_cache(&self.paths, &next) {
                     Ok(cache) => update.replacement = Some(cache),
                     Err(error) if patches.is_some() => {
-                        return Err(format!(
+                        return Err(crate::localized_format!(
+                            language,
                             "Выбранный каталог кэша недоступен: {}.",
-                            cache_error(error)
+                            "The selected cache folder is unavailable: {}.",
+                            cache_error(language, error)
                         ));
                     }
                     Err(_) => {} // Full-file recovery can proceed with the local library.
@@ -376,9 +460,9 @@ impl Worker {
         };
         if let Err(error) = stored {
             if matches!(error, StorageError::InvalidSettingsFile(_)) {
-                self.settings_error = Some(FILE_ERROR.into());
+                self.settings_error = Some(file_error(language).into());
             }
-            return Err(settings_error(&error));
+            return Err(settings_error(language, &error));
         }
         self.settings_error = None;
         // The disk result includes unrelated edits. Only these acknowledged
@@ -403,6 +487,8 @@ impl Worker {
             self.cancel_episode_preparation(false).await;
         }
         self.settings = next;
+        self.tracker.language = self.settings.language;
+        let language = self.settings.language;
         if let Some((mut update, same_target)) = cache_update {
             if same_target && let Some(previous) = self.pending_cache.take() {
                 update.replacement = previous.replacement;
@@ -417,7 +503,8 @@ impl Worker {
         }
         if tracker_disabled || proxy_changed {
             self.tracker_search.cancel();
-            self.tracker = tracker::Account::new(self.settings.catalog_proxy.clone());
+            self.tracker =
+                tracker::Account::new(self.settings.catalog_proxy.clone(), self.settings.language);
             self.reset_tracker_prompt();
             self.discovery.clear();
             self.publish_source_offers();
@@ -428,9 +515,12 @@ impl Worker {
         }
         if catalog_changed && !self.settings.catalog_enabled || proxy_changed {
             let message = if self.settings.catalog_enabled {
-                "Маршрут каталога изменён. Повторите запрос."
+                language.text(
+                    "Маршрут каталога изменён. Повторите запрос.",
+                    "The catalog connection changed. Try again.",
+                )
             } else {
-                "Каталог отключён в настройках. Ручные источники и локальная библиотека доступны."
+                language.text("Каталог отключён в настройках. Ручные источники и локальная библиотека доступны.", "The catalog is disabled in Settings. You can still use manual sources and the local library.")
             };
             self.send(Event::BrowseState(AsyncState::Error(message.into())));
             self.send(Event::SearchState(AsyncState::Error(message.into())));
@@ -438,7 +528,10 @@ impl Worker {
         } else if torrents_disabled {
             self.source_error(
                 Level::Warning,
-                "Поиск торрент-источников выключен вместе с BitTorrent.",
+                language.text(
+                    "Поиск торрент-источников выключен вместе с BitTorrent.",
+                    "Disabling BitTorrent also disabled torrent search.",
+                ),
             );
         }
         if playback_preferences_changed {
@@ -454,8 +547,11 @@ impl Worker {
                 .as_ref()
                 .is_some_and(|active| active.stream.torrent.is_some())
         {
-            self.close_active("Торрент-сессия остановлена: BitTorrent отключён.")
-                .await;
+            self.close_active(language.text(
+                "Торрент-сессия остановлена: BitTorrent отключён.",
+                "The torrent session stopped because BitTorrent was disabled.",
+            ))
+            .await;
         }
         if self.active.is_none() {
             self.apply_pending_cache();
@@ -465,6 +561,7 @@ impl Worker {
     }
 
     pub(super) fn apply_pending_cache(&mut self) {
+        let language = self.settings.language;
         let Some(mut pending) = self.pending_cache.take() else {
             return;
         };
@@ -474,7 +571,12 @@ impl Worker {
                 Err(error) => {
                     self.status(
                         Level::Error,
-                        &format!("Каталог кэша недоступен: {}.", cache_error(error)),
+                        &crate::localized_format!(
+                            language,
+                            "Каталог кэша недоступен: {}.",
+                            "The cache folder is unavailable: {}.",
+                            cache_error(language, error)
+                        ),
                     );
                     self.pending_cache = Some(pending);
                     return;
@@ -487,9 +589,11 @@ impl Worker {
         {
             self.status(
                 Level::Error,
-                &format!(
+                &crate::localized_format!(
+                    language,
                     "Не удалось применить настройки кэша: {}.",
-                    cache_error(error)
+                    "Couldn’t apply the cache settings: {}.",
+                    cache_error(language, error)
                 ),
             );
             self.pending_cache = Some(pending);
@@ -503,7 +607,12 @@ impl Worker {
             {
                 self.status(
                     Level::Warning,
-                    &format!("Не удалось очистить прежний кэш: {}.", cache_error(error)),
+                    &crate::localized_format!(
+                        language,
+                        "Не удалось очистить прежний кэш: {}.",
+                        "Couldn’t clear the old cache: {}.",
+                        cache_error(language, error)
+                    ),
                 );
             }
         }
@@ -516,17 +625,24 @@ impl Worker {
     }
 }
 
-fn settings_error(error: &StorageError) -> String {
+fn settings_error(language: Language, error: &StorageError) -> String {
     match error {
-        StorageError::InvalidInput("catalog proxy") => {
-            "Укажите адрес прокси HTTP(S) или SOCKS5 без логина, пароля и пути."
+        StorageError::InvalidInput("catalog proxy") => language.text(
+            "Укажите адрес прокси HTTP(S) или SOCKS5 без логина, пароля и пути.",
+            "Enter an HTTP(S) or SOCKS5 proxy address without credentials or a path.",
+        ),
+        StorageError::InvalidInput("torrent rate") => language.text(
+            "Лимит BitTorrent: пауза, без ограничений или 16 384…4 294 967 295 байт/с.",
+            "Set the BitTorrent limit to paused, unlimited, or 16,384–4,294,967,295 B/s.",
+        ),
+        StorageError::InvalidInput(_) => {
+            language.text("Проверьте значения настроек.", "Check the settings values.")
         }
-        StorageError::InvalidInput("torrent rate") => {
-            "Лимит BitTorrent: пауза, без ограничений или 16 384…4 294 967 295 байт/с."
-        }
-        StorageError::InvalidInput(_) => "Проверьте значения настроек.",
-        StorageError::InvalidSettingsFile(_) => FILE_ERROR,
-        _ => "Не удалось сохранить настройки в settings.toml.",
+        StorageError::InvalidSettingsFile(_) => file_error(language),
+        _ => language.text(
+            "Не удалось сохранить настройки в settings.toml.",
+            "Couldn’t save settings.toml.",
+        ),
     }
     .into()
 }

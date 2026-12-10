@@ -66,7 +66,14 @@ impl SettingsWindow {
             Ok(_) if self.confirmation.is_some() => {
                 self.action_status.insert(
                     CLEAR_DOWNLOADS,
-                    SettingsStatus::Error("Повторите попытку после закрытия диалога.".into()),
+                    SettingsStatus::Error(
+                        self.language()
+                            .text(
+                                "Повторите попытку после закрытия диалога.",
+                                "Close the dialog and try again.",
+                            )
+                            .into(),
+                    ),
                 );
             }
             Ok(preview) => return Some(Confirmation::ClearDownloads { request, preview }),
