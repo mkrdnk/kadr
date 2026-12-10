@@ -21,7 +21,8 @@ def check(metadata):
     errors = []
     for name, allowed in (
         ("kadr-app", {"kadr-engine", "kadr-ui"}),
-        ("kadr-ui", set()),
+        ("kadr-ui", {"kadr-i18n"}),
+        ("kadr-i18n", set()),
     ):
         unexpected = (dependencies(name) & workspace) - allowed
         if unexpected:

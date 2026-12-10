@@ -5,6 +5,7 @@ members = [
     "crates/kadr-catalog",
     "crates/kadr-core",
     "crates/kadr-engine",
+    "crates/kadr-i18n",
     "crates/kadr-media",
     "crates/kadr-storage",
     "crates/kadr-torrent",

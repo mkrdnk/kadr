@@ -27,10 +27,11 @@ class ArchitectureTests(unittest.TestCase):
         return {
             "packages": [
                 package("kadr-app", "kadr-engine", "kadr-ui", "gpui"),
-                package("kadr-ui", "gpui"),
+                package("kadr-ui", "gpui", "kadr-i18n"),
                 package("kadr-engine", "kadr-storage"),
                 package("kadr-storage", "kadr-core"),
-                package("kadr-core"),
+                package("kadr-i18n"),
+                package("kadr-core", "kadr-i18n"),
             ]
         }
 
@@ -51,12 +52,25 @@ class ArchitectureTests(unittest.TestCase):
         )
         self.assertTrue(architecture.check(metadata))
 
-    def test_ui_cannot_import_engine(self):
+    def test_ui_cannot_import_engine_or_domain(self):
+        for dependency in ("kadr-engine", "kadr-core"):
+            with self.subTest(dependency=dependency):
+                metadata = self.metadata()
+                metadata["packages"][1]["dependencies"].append(
+                    {"name": dependency, "kind": None}
+                )
+                self.assertTrue(architecture.check(metadata))
+
+    def test_localization_cannot_import_domain(self):
         metadata = self.metadata()
-        metadata["packages"][1]["dependencies"].append(
-            {"name": "kadr-engine", "kind": None}
+        localization = next(
+            package for package in metadata["packages"] if package["name"] == "kadr-i18n"
         )
-        self.assertTrue(architecture.check(metadata))
+        localization["dependencies"].append({"name": "kadr-core", "kind": None})
+        self.assertEqual(
+            architecture.check(metadata),
+            ["kadr-i18n has forbidden workspace dependencies: ['kadr-core']"],
+        )
 
     def test_dev_dependencies_do_not_change_runtime_layers(self):
         metadata = self.metadata()
