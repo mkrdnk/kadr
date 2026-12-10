@@ -206,7 +206,7 @@ impl Startup {
     fn open_policy(self, cx: &mut App) {
         let language = interface_language(cx);
         let title = usage_policy_title(language);
-        let bounds = Bounds::centered(None, size(px(490.), px(225.)), cx);
+        let bounds = Bounds::centered(None, size(px(550.), px(480.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(bounds.size),

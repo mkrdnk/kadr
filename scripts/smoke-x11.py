@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import time
 
-from smoke_profile import policy_file, seed_policy
+from smoke_profile import POLICY_REVISION, policy_file, seed_policy
 
 
 def run(*args, env):
@@ -82,17 +82,15 @@ def exercise(binary, env, close, logs, screenshot):
             stop(app)
 
 
-def exercise_policy(binary, env, logs):
-    policy_title = "Политика использования"
-    env = dict(env)
-    env["LANGUAGE"] = "ru"
+def exercise_policy(binary, env, logs, language, policy_title):
+    env = dict(env, LANGUAGE=language)
     for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
-        env[key] = str(Path(env[key]) / "first-run")
+        env[key] = str(Path(env[key]) / f"first-run-{language}")
     marker = policy_file(env)
     database = Path(env["XDG_DATA_HOME"]) / "kadr" / "kadr.sqlite3"
 
     def launch(case, exercise):
-        logfile = logs / f"policy-{case}.log"
+        logfile = logs / f"policy-{language}-{case}.log"
         with logfile.open("wb") as log:
             app = subprocess.Popen([str(binary), "--smoke-ui"], env=env, stdout=log, stderr=log)
             try:
@@ -129,42 +127,62 @@ def exercise_policy(binary, env, logs):
         assert not find(app, "kadr")
         return window
 
-    def click_agree(window):
+    def click_action(window, *, agree):
         run("xdotool", "windowactivate", "--sync", window, env=env)
         geometry = dict(line.split("=", 1) for line in
                         run("xdotool", "getwindowgeometry", "--shell", window, env=env).splitlines())
-        # The button is inset by 26 px from the lower-right client corner.
-        run("xdotool", "mousemove", "--window", window, str(int(geometry["WIDTH"]) - 60),
+        # Refusal and acceptance sit at opposite ends of the footer.
+        x = int(geometry["WIDTH"]) - 60 if agree else 60
+        run("xdotool", "mousemove", "--window", window, str(x),
             str(int(geometry["HEIGHT"]) - 40), "click", "1", env=env)
+
+    def press(window, *keys):
+        run("xdotool", "windowactivate", "--sync", window, env=env)
+        run("xdotool", "key", "--clearmodifiers", "--delay", "120", *keys, env=env)
 
     def close_without_agreeing(app, logfile):
         window = policy_window(app, logfile)
         run("wmctrl", "-i", "-c", hex(int(window)), env=env)
 
+    def decline(app, logfile):
+        click_action(policy_window(app, logfile), agree=False)
+
+    def decline_by_keyboard(app, logfile):
+        window = policy_window(app, logfile)
+        # The opening Enter must leave the app at the policy. Tab focuses refusal.
+        press(window, "Return", "Tab", "Return")
+
     def main_window(app, logfile):
         window = wait_for(lambda: find(app, "kadr"), "main window after consent")
         wait_for(lambda: not find(app, policy_title), "policy window to close")
         wait_for(lambda: "kadr-ui-smoke: backend-ready" in logfile.read_text(), "media engine")
-        assert marker.read_text() == "1\n"
+        assert marker.read_text() == POLICY_REVISION
         run("wmctrl", "-i", "-c", hex(int(window)), env=env)
 
-    def agree(app, logfile):
-        click_agree(policy_window(app, logfile))
+    def agree_by_keyboard(app, logfile):
+        window = policy_window(app, logfile)
+        press(window, "End", "Home", "Tab", "shift+Tab", "space")
         main_window(app, logfile)
 
     def retry(app, logfile):
         window = policy_window(app, logfile)
-        click_agree(window)
+        click_action(window, agree=True)
         wait_for(lambda: "kadr-ui-smoke: policy-write-error" in logfile.read_text(), "consent error")
         assert find(app, policy_title) == window
         assert not database.exists()
         marker.rmdir()
-        click_agree(window)
+        click_action(window, agree=True)
         main_window(app, logfile)
 
     launch("close", close_without_agreeing)
     assert not marker.exists() and not database.exists()
-    launch("agree", agree)
+    launch("decline", decline)
+    assert not marker.exists() and not database.exists()
+    launch("decline-by-keyboard", decline_by_keyboard)
+    assert not marker.exists() and not database.exists()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("1\n", encoding="ascii")
+    launch("agree-to-new-revision", agree_by_keyboard)
     launch("restart", main_window)
     env["XDG_CONFIG_HOME"] += "-retry"
     env["XDG_DATA_HOME"] += "-retry"
@@ -172,7 +190,7 @@ def exercise_policy(binary, env, logs):
     marker.mkdir(parents=True)
     database = Path(env["XDG_DATA_HOME"]) / "kadr" / "kadr.sqlite3"
     launch("retry", retry)
-    print("PASS: policy close, acceptance, restart, and retry after a write error")
+    print(f"PASS ({language}): policy close, refusal, new revision, restart, and write retry")
 
 
 def main():
@@ -230,7 +248,8 @@ def main():
 
                 wait_for(wm_ready, "window manager", timeout=10)
                 if args.usage_policy:
-                    exercise_policy(binary, env, logs)
+                    exercise_policy(binary, env, logs, "ru", "Политика использования")
+                    exercise_policy(binary, env, logs, "en", "Usage Policy")
                 exercise(binary, env, "wm-delete", logs, screenshot)
                 exercise(binary, env, "ctrl-q", logs, None)
         except Exception:
