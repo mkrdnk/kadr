@@ -726,6 +726,68 @@ fn command_validation_rejects_missing_selection_bad_torrents_and_network_without
 }
 
 #[test]
+fn an_imported_torrent_can_be_named_before_playback_and_survives_history_clear() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = paths(directory.path());
+    let torrent = directory.path().join("own.torrent");
+    fs::write(&torrent, metainfo(&[("Own.mp4", vec![1; 32 * 1024])], true)).unwrap();
+    let mut app = App::start(&paths);
+    app.ready();
+    app.command(Command::ImportSource(
+        ManualSource::torrent_file(torrent).unwrap(),
+    ));
+    app.wait(
+        "named addition available without starting playback",
+        |event| {
+            matches!(
+                event,
+                Event::SourceSelected {
+                    manual_torrent: true,
+                    ..
+                }
+            )
+        },
+    );
+    let store = Storage::open_default(&paths).unwrap();
+    assert!(store.collection(10).unwrap().is_empty());
+    app.command(Command::AddImportedTorrent(" ".into()));
+    app.wait("empty title rejected", |event| {
+        matches!(event, Event::Status(Level::Error, _))
+    });
+    assert!(store.collection(10).unwrap().is_empty());
+    app.command(Command::AddImportedTorrent("Мой фильм".into()));
+    let Event::Collection(items) = app.wait(
+        "named torrent added",
+        |event| matches!(event, Event::Collection(items) if items.len() == 1 && items[0].added),
+    ) else {
+        unreachable!();
+    };
+    assert_eq!(items[0].item.title, "Мой фильм");
+    assert!(items[0].item.opened_at.is_none());
+    let id = items[0].item.id.clone();
+    app.command(Command::ClearHistory);
+    app.wait(
+        "named torrent retained after clearing history",
+        |event| matches!(event, Event::Collection(items) if items.len() == 1 && items[0].added),
+    );
+    app.finish();
+
+    let mut app = App::start(&paths);
+    app.ready();
+    app.command(Command::OpenCollection(id.clone()));
+    app.wait("original video selection restored", |event| {
+        matches!(event, Event::SourceSelected { suggested_filename, .. } if suggested_filename == "Own.mp4")
+    });
+    app.command(Command::RemoveCollection(id));
+    app.wait(
+        "named torrent removed from the collection",
+        |event| matches!(event, Event::Collection(items) if items.is_empty()),
+    );
+    assert!(store.collection(10).unwrap().is_empty());
+    app.finish();
+}
+
+#[test]
 fn torrent_file_choices_are_offline_episode_aware_and_require_consent_to_play() {
     let directory = tempfile::tempdir().unwrap();
     let paths = paths(directory.path());

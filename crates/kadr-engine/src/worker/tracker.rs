@@ -395,6 +395,7 @@ impl Worker {
         }
         self.send(Event::TorrentFiles(Vec::new()));
         self.send(Event::SourceSelected {
+            manual_torrent: false,
             kind: None,
             title: String::new(),
             playable: false,

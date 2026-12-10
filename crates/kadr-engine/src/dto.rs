@@ -257,6 +257,12 @@ impl SourceCandidate {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct CollectionItem {
+    pub item: LibraryItem,
+    pub added: bool,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct LibraryItem {
     pub id: String,

@@ -1,12 +1,11 @@
 //! Explicit source selection and manual import. Playback locators stay in the controller.
 use super::*;
-use gpui::FontWeight;
+use gpui::{Entity, FontWeight};
 
 #[derive(Default)]
 pub(super) struct SourceDialogState {
     importing: bool,
-    attach: bool,
-    attach_episode_on_import: bool,
+    title: Option<Entity<super::input::TextInput>>,
     selected: Option<usize>,
     manual_selection: bool,
     expanded: Option<usize>,
@@ -15,11 +14,6 @@ pub(super) struct SourceDialogState {
 impl SourceDialogState {
     pub(super) fn show_picker(&mut self) {
         self.importing = false;
-        self.attach_episode_on_import = false;
-    }
-
-    pub(super) fn attach_episode_on_import(&mut self) {
-        self.attach_episode_on_import = true;
     }
 
     pub(super) fn reset(&mut self) {
@@ -46,10 +40,9 @@ impl SourceDialogState {
 #[derive(Clone)]
 pub(super) enum SourceDialogCommand {
     OpenImport,
-    BackToSources,
     Select(usize),
     ToggleDetails(usize),
-    ToggleAttach,
+    AddToLibrary,
     ImportClipboard,
     ImportTorrent,
 }
@@ -83,14 +76,13 @@ impl KadrView {
     ) {
         match command {
             SourceDialogCommand::OpenImport => {
-                self.source_dialog.attach = self.model.media.is_some()
-                    && (self.detail_open
-                        || self.source_picker_visible()
-                            && self.source_dialog.attach_episode_on_import);
+                self.source_dialog.title =
+                    Some(cx.new(|cx| {
+                        super::input::TextInput::new("", "Название фильма или сериала", cx)
+                    }));
                 self.source_dialog.importing = true;
                 self.show_overlay(Section::Sources, cx);
             }
-            SourceDialogCommand::BackToSources => self.source_dialog.importing = false,
             SourceDialogCommand::Select(index) => {
                 if self.visible_sources().iter().any(|row| row.index == *index)
                     && self.model.accepts(&UiEvent::WatchSource(*index))
@@ -104,18 +96,22 @@ impl KadrView {
                 self.source_dialog.expanded =
                     (self.source_dialog.expanded != Some(*index)).then_some(*index);
             }
-            SourceDialogCommand::ToggleAttach => {
-                self.source_dialog.attach = !self.source_dialog.attach;
+            SourceDialogCommand::AddToLibrary => {
+                if let Some(input) = &self.source_dialog.title {
+                    let title = input.read(cx).value().trim().to_owned();
+                    self.run_command(&Command::Emit(UiEvent::AddImportedTorrent(title)), cx);
+                }
             }
             SourceDialogCommand::ImportClipboard | SourceDialogCommand::ImportTorrent => {
                 if self.source_dialog.importing {
-                    self.run_command(
-                        &Command::Emit(UiEvent::ImportSource {
-                            torrent: matches!(command, SourceDialogCommand::ImportTorrent),
-                            attach: self.source_dialog.attach && self.model.media.is_some(),
-                        }),
-                        cx,
-                    );
+                    if let Some(input) = &self.source_dialog.title {
+                        input.update(cx, |input, cx| input.set_value(String::new(), cx));
+                    }
+                    let event = match command {
+                        SourceDialogCommand::ImportTorrent => UiEvent::OpenTorrent,
+                        _ => UiEvent::PasteSource,
+                    };
+                    self.run_command(&Command::Emit(event), cx);
                 }
             }
         }
@@ -216,17 +212,6 @@ impl KadrView {
             });
         let footer = self
             .source_footer()
-            .child(
-                self.button(
-                    "import-manual-source",
-                    "Свой источник",
-                    Command::SourceDialog(SourceDialogCommand::OpenImport),
-                    false,
-                    self.model.accepts(&UiEvent::PasteSource),
-                    cx,
-                )
-                .mr_auto(),
-            )
             .child(self.button(
                 "cancel-source-dialog",
                 if busy {
@@ -451,7 +436,10 @@ impl KadrView {
                 .or(match status.level {
                     StatusLevel::Error => Some((&status.message, palette.error)),
                     StatusLevel::Warning => Some((&status.message, palette.warning)),
-                    StatusLevel::Info if self.model.preparing => {
+                    StatusLevel::Info
+                        if self.model.preparing
+                            || self.source_dialog.importing && self.model.manual_torrent =>
+                    {
                         Some((&status.message, palette.muted))
                     }
                     StatusLevel::Info => None,
@@ -584,7 +572,6 @@ impl KadrView {
 
     fn import_dialog(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
-        let target = self.source_target_label();
         let content = div()
             .id("manual-import-body")
             .overflow_y_scroll()
@@ -593,22 +580,6 @@ impl KadrView {
             .flex_col()
             .gap(px(14.))
             .child(body(palette, "Добавьте HTTP(S) / magnet-ссылку из буфера обмена или выберите .torrent на компьютере. Ссылка не отображается в интерфейсе."))
-            .when_some(target.as_deref(), |content, target| {
-                content
-                    .child(eyebrow(palette, "ПРИВЯЗКА"))
-                    .child(body(palette, public_label(target)))
-                    .child(self.choice(
-                        "import-attachment",
-                        if self.source_dialog.attach { "● К этой карточке" } else { "○ Без привязки к карточке" },
-                        Command::SourceDialog(SourceDialogCommand::ToggleAttach),
-                        self.source_dialog.attach,
-                        self.model.accepts(&UiEvent::PasteSource),
-                        cx,
-                    ))
-            })
-            .when(target.is_none(), |content| {
-                content.child(body(palette, "Источник будет добавлен без привязки к карточке."))
-            })
             .child(
                 div().flex().flex_wrap().gap(px(8.))
                     .child(self.button(
@@ -633,29 +604,43 @@ impl KadrView {
             })
             .when(self.model.source.is_some(), |content| {
                 // SourcePreview.title may be derived from a private locator.
-                content.child(body(palette, "Источник добавлен."))
+                content.child(body(palette, "Источник открыт."))
                     .when(!self.model.files.is_empty(), |content| {
                         content.child(self.torrent_files(cx))
                     })
-                    .when(self.model.accepts(&UiEvent::UnlinkMedia), |content| content.child(
-                        div().flex().child(self.button(
-                            "import-unlink", "Снять привязку", Command::Emit(UiEvent::UnlinkMedia),
-                            false, true, cx,
-                        ))
-                    ))
             })
             .when(self.browser_playback_started(), |content| {
                 content.child(browser_warning(palette))
             });
+        let content = content.when(self.model.can_add_imported_torrent(), |content| {
+            content.when_some(self.source_dialog.title.clone(), |content, input| {
+                content.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .items_center()
+                        .child(div().flex_1().min_w(px(220.)).child(input))
+                        .child(self.button(
+                            "add-imported-torrent",
+                            "Добавить в библиотеку",
+                            Command::SourceDialog(SourceDialogCommand::AddToLibrary),
+                            false,
+                            true,
+                            cx,
+                        )),
+                )
+            })
+        });
         let footer = self
             .source_footer()
-            .when(!self.model.sources.is_empty(), |footer| {
+            .when(self.model.manual_torrent, |footer| {
                 footer.child(self.button(
-                    "import-back",
-                    "К источникам",
-                    Command::SourceDialog(SourceDialogCommand::BackToSources),
+                    "download-imported-torrent",
+                    "Скачать",
+                    Command::Emit(UiEvent::DownloadImportedTorrent),
                     false,
-                    true,
+                    self.model.accepts(&UiEvent::DownloadImportedTorrent),
                     cx,
                 ))
             })
@@ -685,7 +670,7 @@ impl KadrView {
             width,
             height,
             (640., 520.),
-            self.source_header(Some("СВОЙ ИСТОЧНИК"), "Добавить источник", None, cx),
+            self.source_header(None, "Открыть источник", None, cx),
             content,
             footer,
         )
@@ -947,7 +932,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn next_episode_fallback_attaches_a_manual_source_from_outside_the_card() {
+    fn opening_a_manual_source_from_next_episode_uses_standalone_import() {
         gpui::Application::headless().run(|cx| {
             let view = cx.new(|_| KadrView::new());
             let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -975,14 +960,11 @@ mod tests {
                 );
                 view.begin_source_discovery(cx);
                 view.run_source_dialog_command(&SourceDialogCommand::OpenImport, cx);
-                assert!(view.source_dialog.attach);
+                assert!(view.source_dialog.importing);
                 assert!(!view.model.can_play());
                 view.run_source_dialog_command(&SourceDialogCommand::ImportClipboard, cx);
             });
-            assert!(actions.borrow().contains(&UiEvent::ImportSource {
-                torrent: false,
-                attach: true
-            }));
+            assert!(actions.borrow().contains(&UiEvent::PasteSource));
             assert!(!actions.borrow().contains(&UiEvent::Play));
             cx.spawn(async |cx| cx.update(|cx| cx.quit()).unwrap())
                 .detach();

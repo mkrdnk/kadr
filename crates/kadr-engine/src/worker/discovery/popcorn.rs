@@ -182,6 +182,7 @@ impl Worker {
         self.selection = None;
         self.send(Event::TorrentFiles(Vec::new()));
         self.send(Event::SourceSelected {
+            manual_torrent: false,
             kind: None,
             title: String::new(),
             playable: false,
@@ -252,6 +253,7 @@ impl Worker {
                         return;
                     };
                     Origin::Manual {
+                        imported: false,
                         source,
                         prepared: Some(Arc::new(prepared)),
                     }

@@ -297,7 +297,11 @@ impl Worker {
             (None, None)
         };
         let selection = Selection {
-            origin: Origin::Manual { source, prepared },
+            origin: Origin::Manual {
+                source,
+                prepared,
+                imported: false,
+            },
             file_id,
             indexed_seeds: None,
             title: String::new(),
@@ -419,6 +423,7 @@ impl Worker {
         self.schedule_download();
         self.start_download_cleanup();
         self.publish_downloads();
+        self.publish_collection();
     }
 
     fn fail_download(&mut self, id: DownloadId, failure: DownloadFailure) {
@@ -773,6 +778,7 @@ impl Worker {
             .storage
             .remove_download_copies(ids)
             .map_err(download_database_error)?;
+        self.publish_collection();
         if !released.is_empty() {
             self.send(Event::DownloadMediaRemoved(
                 released.iter().map(|id| id.as_str().to_owned()).collect(),
@@ -868,6 +874,7 @@ impl Worker {
             self.publish_selection();
         } else {
             self.send(Event::SourceSelected {
+                manual_torrent: false,
                 kind: None,
                 title: String::new(),
                 playable: false,

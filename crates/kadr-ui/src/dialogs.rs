@@ -6,7 +6,7 @@ use crate::screens::{
 };
 
 pub(super) const SESSION_HEIGHT: f32 = 60.;
-pub(super) const SESSION_DETAILS_HEIGHT: f32 = 190.;
+const SESSION_DETAILS_HEIGHT: f32 = 190.;
 pub(super) const NEXT_EPISODE_HEIGHT: f32 = 44.;
 
 impl KadrView {

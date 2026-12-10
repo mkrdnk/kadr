@@ -91,8 +91,8 @@ pub use downloads::{
 };
 pub use error::{Error, Result};
 pub use models::{
-    EpisodeKey, LibraryEntry, LibraryItem, MediaId, MediaKind, MediaRecord, PlaybackProgress,
-    PlaybackTarget, ProgressOrigin, SavedFile, SourceId, StoredSource,
+    CollectionItem, EpisodeKey, LibraryEntry, LibraryItem, MediaId, MediaKind, MediaRecord,
+    PlaybackProgress, PlaybackTarget, ProgressOrigin, SavedFile, SourceId, StoredSource,
 };
 pub use paths::AppPaths;
 pub use resume::{ResumeAction, ResumeItem};

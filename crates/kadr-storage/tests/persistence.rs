@@ -737,3 +737,45 @@ fn discovered_linux_paths_follow_xdg_conventions() {
         assert_eq!(actual, base.join("kadr"));
     }
 }
+
+#[test]
+fn explicit_profile_has_its_own_database_settings_and_cache() {
+    let variable = "KADR_TEST_PROFILE_ROOT";
+    if let Some(expected_root) = std::env::var_os(variable) {
+        let root = std::path::PathBuf::from(expected_root);
+        let paths = AppPaths::discover().unwrap();
+        assert_eq!(paths.database_path(), root.join("data/kadr.sqlite3"));
+        assert_eq!(paths.config_dir(), root.join("config"));
+        assert_eq!(paths.cache_dir(), root.join("cache"));
+        assert!(!root.exists(), "discovery does not create the profile");
+
+        kadr_storage::usage_policy::accept(&paths, 1).unwrap();
+        let mut storage = Storage::open_default(&paths).unwrap();
+        kadr_storage::SettingsFile::new(&paths)
+            .load_or_migrate(&mut storage)
+            .unwrap();
+        assert!(paths.database_path().is_file());
+        assert!(root.join("config/settings.toml").is_file());
+        assert!(root.join("config/usage-policy").is_file());
+        assert!(root.join("cache").is_dir());
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("dev profile");
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "explicit_profile_has_its_own_database_settings_and_cache",
+        ])
+        .env("KADR_PROFILE_DIR", &root)
+        .env(variable, &root)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr),
+    );
+}

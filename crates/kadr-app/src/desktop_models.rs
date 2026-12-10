@@ -425,7 +425,7 @@ pub(super) fn library_row(item: LibraryItem) -> LibraryRow {
         }
         Some(_) => "Есть сохранённая позиция".into(),
         None if item.opened_at.is_some() => "Ранее открыто".into(),
-        None if item.favorite => "В избранном".into(),
+        None if item.favorite => "Добавлено".into(),
         None => "Источник подготовлен".into(),
     };
     LibraryRow {

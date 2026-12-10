@@ -80,7 +80,10 @@ vault (macOS Keychain or Linux Secret Service), never SQLite.
 
 ## Directories and files
 
-`AppPaths::discover()` uses `directories::ProjectDirs::from("", "", "kadr")`:
+`make run` sets `KADR_PROFILE_DIR` to the workspace's `.kadr-dev/` directory.
+An explicit profile root has its own `data/`, `config/` and `cache/`
+subdirectories. With the variable unset, `AppPaths::discover()` resolves the
+standard platform directories using `directories::ProjectDirs`.
 
 | Platform | Data / SQLite | Configuration | Disposable cache |
 |---|---|---|---|
@@ -217,6 +220,15 @@ Version 15 adds `app_state` for the settings-file migration marker, window
 bounds and last Settings section. Sidebar state remains in its existing SQLite
 slot. The old settings row remains available to migration and compatibility
 callers.
+
+Version 16 adds the managed download queue and ready copies. Version 17 adds
+explicitly named torrents with an exact source and file selection. The collection
+combines explicit additions, exported files and ready managed copies. Playback
+history remains a separate query.
+
+Version 18 records copies hidden from the collection. Removing a collection
+entry clears its explicit addition and hides its existing local copies.
+A completed download or export makes that target visible again.
 
 Opening uses `BEGIN IMMEDIATE`, checks the version, applies the entire missing
 migration chain and updates `user_version` in **one transaction**. Any failure

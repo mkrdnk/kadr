@@ -308,12 +308,15 @@ impl KadrView {
                     .child(self.cinema_poster(media, if narrow { 120. } else { 190. }))
                     .child(copy),
             )
-            .when(media.kind == MediaKind::Series, |page| {
-                page.child(self.detail_episodes(media, narrow, cx))
-            })
-            .child(self.detail_watch_actions(media, cx))
+            .child(
+                self.detail_watch_actions(media, cx)
+                    .when(media.kind == MediaKind::Series, |actions| actions.mt_4()),
+            )
             .when(self.detail.options_open, |page| {
                 page.child(self.detail_playback_options(narrow, cx))
+            })
+            .when(media.kind == MediaKind::Series, |page| {
+                page.child(self.detail_episodes(media, narrow, cx))
             });
         div().relative().w_full().child(backdrop).child(page)
     }
@@ -429,18 +432,23 @@ impl KadrView {
                             .child("Скачано"),
                     )
                 })
-                .child(self.button(
-                    "detail-favorite",
-                    if self.model.media_favorite {
-                        "✓ В избранном"
-                    } else {
-                        "+ В избранное"
+                .when(
+                    !media.id.starts_with("source:") || self.model.media_favorite,
+                    |actions| {
+                        actions.child(self.button(
+                            "detail-favorite",
+                            if self.model.media_favorite {
+                                "Убрать из библиотеки"
+                            } else {
+                                "В библиотеку"
+                            },
+                            Command::Emit(UiEvent::ToggleFavorite),
+                            false,
+                            self.model.accepts(&UiEvent::ToggleFavorite),
+                            cx,
+                        ))
                     },
-                    Command::Emit(UiEvent::ToggleFavorite),
-                    false,
-                    self.model.accepts(&UiEvent::ToggleFavorite),
-                    cx,
-                ))
+                )
                 .child(self.choice(
                     "detail-options",
                     "Параметры плеера",
@@ -638,14 +646,9 @@ impl KadrView {
             })
             .child(
                 div()
-                    .id("detail-episode-list")
                     .flex()
                     .flex_col()
                     .gap_1()
-                    // Keep short seasons on the page and bound longer lists near the watch actions.
-                    .when(episodes.len() > 6, |list| {
-                        list.max_h(px(300.)).overflow_y_scroll()
-                    })
                     .children(episodes.into_iter().map(|episode| {
                         self.detail_episode_row(media, episode, narrow, cx)
                     })),

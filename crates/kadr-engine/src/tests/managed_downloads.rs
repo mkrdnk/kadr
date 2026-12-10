@@ -705,11 +705,9 @@ fn source_picker_film_confirms_exact_http_without_opening_playback() {
     let movie = media(210, MediaKind::Movie);
     let mut app = picker_app(&paths, false);
     open_picker_card(&mut app, &movie, &[]);
-    app.command(Command::ImportSource {
-        source: ManualSource::parse_link(&format!("http://{}/playing.mp4", playback.address))
-            .unwrap(),
-        attach: true,
-    });
+    app.command(Command::SelectSource(
+        ManualSource::parse_link(&format!("http://{}/playing.mp4", playback.address)).unwrap(),
+    ));
     app.selected();
     // The current explicit binding takes precedence over a stale database
     // attachment. The picker leaves the existing playback selection alone.
@@ -1025,5 +1023,97 @@ fn source_picker_requires_fresh_confirmation_if_a_copy_appears_during_review() {
     });
     assert_eq!(copy(&storage, &movie, None).id, original_copy.id);
     assert_eq!(fs::read(original_copy.path).unwrap(), vec![2; 8192]);
+    app.finish();
+}
+
+#[test]
+fn imported_torrent_can_download_without_a_player_then_reopen_from_collection() {
+    use kadr_torrent::engine::{EngineOptions, RateLimit as TorrentRate};
+
+    let workspace = tempfile::tempdir().unwrap();
+    let paths = paths(workspace.path());
+    let filename = "Owned.S01E02.mp4";
+    let bytes = vec![45; 97_777];
+    let metadata = metainfo(&[(filename, bytes.clone())], true);
+    let seed_root = workspace.path().join("seed");
+    fs::create_dir_all(&seed_root).unwrap();
+    fs::write(seed_root.join(filename), &bytes).unwrap();
+    let seed = LocalSeed::start(&seed_root, metadata.clone());
+    let torrent_path = workspace.path().join("owned.torrent");
+    fs::write(&torrent_path, metadata).unwrap();
+
+    let options = EngineOptions {
+        network_enabled: true,
+        discovery_enabled: false,
+        initial_peers: vec![seed.address()],
+        download_limit: TorrentRate::Unlimited,
+        upload_limit: TorrentRate::Paused,
+        peer_limit: 1,
+    };
+    let (backend, events) =
+        Engine::start_with_network(Some(paths.clone()), true, Some(options)).unwrap();
+    let mut app = App { backend, events };
+    app.ready();
+    app.command(Command::PatchSettings {
+        request: 21,
+        patch: SettingsPatch::TorrentsEnabled(true),
+    });
+    app.wait("BitTorrent consent for owned peer", |event| matches!(event, Event::SettingsResult(result) if result.request == 21 && result.result.is_ok()));
+    app.command(Command::ImportSource(
+        ManualSource::torrent_file(torrent_path).unwrap(),
+    ));
+    app.wait("imported video selected", |event| {
+        matches!(
+            event,
+            Event::SourceSelected {
+                manual_torrent: true,
+                playable: true,
+                ..
+            }
+        )
+    });
+    let storage = Storage::open_default(&paths).unwrap();
+    assert!(storage.collection(10).unwrap().is_empty());
+
+    app.command(Command::DownloadImportedTorrent);
+    let collection = app.wait(
+        "completed torrent in collection",
+        |event| matches!(event, Event::Collection(items) if items.len() == 1 && !items[0].added),
+    );
+    let Event::Collection(items) = collection else {
+        unreachable!()
+    };
+    assert_eq!(items[0].item.title, filename);
+    let id = items[0].item.id.clone();
+    app.command(Command::AddImportedTorrent(" Моё видео ".into()));
+    app.wait("added torrent shares the ready copy row", |event| {
+        matches!(event, Event::Collection(items) if items.len() == 1 && items[0].added && items[0].item.title == "Моё видео")
+    });
+    app.command(Command::AddImportedTorrent("Новое название".into()));
+    app.wait("repeat addition updates title", |event| {
+        matches!(event, Event::Collection(items) if items.len() == 1 && items[0].item.title == "Новое название")
+    });
+    let ready = storage.download_copies().unwrap().pop().unwrap();
+    assert_eq!(fs::read(&ready.path).unwrap(), bytes);
+    app.command(Command::ClearHistory);
+    app.wait(
+        "clear history preserves added torrent",
+        |event| matches!(event, Event::Collection(items) if items.len() == 1 && items[0].added),
+    );
+    app.finish();
+
+    let mut app = App::start(&paths);
+    app.ready();
+    app.command(Command::OpenCollection(id));
+    app.wait("reopened collection uses local copy", |event| {
+        matches!(
+            event,
+            Event::SourceSelected {
+                kind: None,
+                playable: true,
+                ..
+            }
+        )
+    });
     app.finish();
 }

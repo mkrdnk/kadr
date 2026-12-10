@@ -482,7 +482,7 @@ pub fn attach(
     }));
     let state = desktop.clone();
     cx.subscribe(view, move |view, event, cx| match event {
-        UiEvent::PasteSource | UiEvent::ImportSource { torrent: false, .. } => {
+        UiEvent::PasteSource => {
             if state.borrow().active || !state.borrow().ready {
                 return;
             }
@@ -492,12 +492,10 @@ pub fn attach(
                 .and_then(|item| item.text())
                 .ok_or_else(|| "Буфер обмена не содержит текстовую ссылку.".to_owned())
                 .and_then(|text| ManualSource::parse_link(text.trim()).map_err(|e| e.to_string()));
-            let attach = !matches!(event, UiEvent::ImportSource { attach: false, .. });
-            select_source(&state, &view, result, attach, cx);
+            select_source(&state, &view, result, cx);
         }
-        UiEvent::OpenTorrent | UiEvent::ImportSource { torrent: true, .. } => {
-            let attach = !matches!(event, UiEvent::ImportSource { attach: false, .. });
-            open_torrent(&state, &view, attach, cx);
+        UiEvent::OpenTorrent => {
+            open_torrent(&state, &view, cx);
         }
         UiEvent::Save => save_to(&state, &view, cx),
         UiEvent::OpenSettings(section) => settings::open(&state, &view, *section, cx),
@@ -653,6 +651,7 @@ pub fn attach(
                     }
                 }
                 UiEvent::OpenLibrary(id)
+                | UiEvent::OpenCollection(id)
                 | UiEvent::ResumeLibrary(id)
                 | UiEvent::OpenNextEpisode(id) => {
                     if state.active {
@@ -662,6 +661,7 @@ pub fn attach(
                     let command = match event {
                         UiEvent::ResumeLibrary(_) => Command::PrepareLibraryPlayback(id.clone()),
                         UiEvent::OpenNextEpisode(_) => Command::OpenNextEpisode(id.clone()),
+                        UiEvent::OpenCollection(_) => Command::OpenCollection(id.clone()),
                         _ => Command::OpenDesktopLibrary(id.clone()),
                     };
                     if state.dispatch(command, view, cx) {
@@ -813,6 +813,9 @@ pub fn attach(
                         cx,
                     );
                 }
+                UiEvent::RemoveCollection(id) => {
+                    state.dispatch(Command::RemoveCollection(id.clone()), view, cx);
+                }
                 UiEvent::Play | UiEvent::PlayFromStart => {
                     let resume = matches!(event, UiEvent::Play) && state.watch_resume;
                     state.launch(
@@ -915,18 +918,11 @@ pub fn attach(
                         cx,
                     );
                 }
-                UiEvent::UnlinkMedia => {
-                    if !state.active && state.dispatch(Command::UnlinkMedia, view, cx) {
-                        state.source_requests.begin();
-                        let preparing = state.sources.preparing;
-                        state.sources.clear();
-                        state.sources.preparing = preparing;
-                        view.set_source_discovery(None, cx);
-                        view.set_sources(Vec::new(), cx);
-                        state.media_id = None;
-                        state.episode = None;
-                        view.set_media_detail(None, cx);
-                    }
+                UiEvent::AddImportedTorrent(title) => {
+                    state.dispatch(Command::AddImportedTorrent(title.clone()), view, cx);
+                }
+                UiEvent::DownloadImportedTorrent => {
+                    state.dispatch(Command::DownloadImportedTorrent, view, cx);
                 }
                 UiEvent::Retry(section) => match section {
                     Section::Sources if !state.active => {
@@ -955,8 +951,7 @@ pub fn attach(
                         cx,
                     ),
                 },
-                UiEvent::ImportSource { .. }
-                | UiEvent::PasteSource
+                UiEvent::PasteSource
                 | UiEvent::OpenTorrent
                 | UiEvent::Save
                 | UiEvent::OpenSettings(_) => unreachable!(),
@@ -1366,6 +1361,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             title,
             playable,
             suggested_filename,
+            manual_torrent,
         } => {
             if state.sources.discovering() {
                 if title.is_empty() && !playable {
@@ -1375,6 +1371,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 view.set_source_discovery(None, cx);
             }
             state.playable = playable;
+            view.set_manual_torrent(manual_torrent, cx);
             state.suggested_filename = models::suggested_filename(&suggested_filename);
             view.set_source_preview(
                 if title.is_empty() && !playable {
@@ -1420,18 +1417,25 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             view.set_torrent_files(files.into_iter().map(models::torrent_file).collect(), cx);
         }
         Event::Library(items) => {
-            let empty = items.is_empty();
             view.set_library(items.into_iter().map(models::library_row).collect(), cx);
-            view.set_section_state(
-                Section::Library,
-                SectionState::Empty(
-                    if empty {
-                        "Избранное и история пока пусты."
-                    } else {
-                        "Локальная библиотека"
-                    }
-                    .into(),
-                ),
+        }
+        Event::Collection(items) => {
+            view.set_collection(
+                items
+                    .into_iter()
+                    .map(|entry| {
+                        let mut row = models::library_row(entry.item);
+                        if row.episode.is_none() && row.position.is_none() && !row.completed {
+                            row.details = if entry.added {
+                                "Добавлено"
+                            } else {
+                                "Скачано"
+                            }
+                            .into();
+                        }
+                        row
+                    })
+                    .collect(),
                 cx,
             );
         }
@@ -1556,7 +1560,6 @@ fn select_source(
     state: &Rc<RefCell<Desktop>>,
     view: &Entity<KadrView>,
     result: Result<ManualSource, String>,
-    attach: bool,
     cx: &mut App,
 ) {
     view.update(cx, |view, cx| {
@@ -1567,7 +1570,7 @@ fn select_source(
         state.invalidate_source(view, cx);
         match result {
             Ok(source) => {
-                if state.dispatch(Command::ImportSource { source, attach }, view, cx) {
+                if state.dispatch(Command::ImportSource(source), view, cx) {
                     state.watch_resume = true;
                     state.movie_choice = MovieChoice::Explicit;
                     state.sources.prepare();
@@ -1590,7 +1593,7 @@ fn select_source(
     });
 }
 
-fn open_torrent(state: &Rc<RefCell<Desktop>>, view: &Entity<KadrView>, attach: bool, cx: &mut App) {
+fn open_torrent(state: &Rc<RefCell<Desktop>>, view: &Entity<KadrView>, cx: &mut App) {
     if state.borrow().active || !state.borrow().ready {
         return;
     }
@@ -1627,7 +1630,6 @@ fn open_torrent(state: &Rc<RefCell<Desktop>>, view: &Entity<KadrView>, attach: b
                             &state,
                             &view,
                             ManualSource::torrent_file(path).map_err(|e| e.to_string()),
-                            attach,
                             cx,
                         );
                     }

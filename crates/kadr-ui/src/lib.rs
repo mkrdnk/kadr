@@ -66,8 +66,7 @@ pub struct KadrView {
     focus: Option<FocusHandle>,
     search_shortcut_subscription: Option<Subscription>,
     inputs: Option<screens::Inputs>,
-    library_filter: screens::LibraryFilter,
-    library_scroll: [Option<(screens::LibraryFilter, ListState)>; 2],
+    library_scroll: [Option<ListState>; 2],
     settings: Option<SettingsValues>,
     catalog_available: bool,
     local_artwork: std::collections::HashMap<String, LocalArtwork>,
@@ -125,7 +124,6 @@ enum Command {
     SourceQuality(SourceQuality),
     ToggleSourceOrder,
     AssignEpisode,
-    FilterLibrary(screens::LibraryFilter),
     ScrollResume(i8),
     BackToResults,
     RetryDetail,
@@ -362,6 +360,9 @@ impl KadrView {
 
     pub fn set_source_preview(&mut self, source: Option<SourcePreview>, cx: &mut Context<Self>) {
         self.playback_error = None;
+        if source.is_none() {
+            self.model.manual_torrent = false;
+        }
         self.model.source = source;
         cx.notify();
     }
@@ -620,7 +621,6 @@ impl KadrView {
 
     pub fn show_next_episode_sources(&mut self, cx: &mut Context<Self>) {
         self.show_source_overlay(cx);
-        self.source_dialog.attach_episode_on_import();
     }
 
     fn close_source_after_launch(&mut self, cx: &mut Context<Self>) {
@@ -837,6 +837,16 @@ impl KadrView {
     pub fn set_library(&mut self, rows: Vec<LibraryRow>, cx: &mut Context<Self>) {
         self.model.library = rows;
         self.refresh_detail_progress();
+        cx.notify();
+    }
+
+    pub fn set_manual_torrent(&mut self, manual_torrent: bool, cx: &mut Context<Self>) {
+        self.model.manual_torrent = manual_torrent;
+        cx.notify();
+    }
+
+    pub fn set_collection(&mut self, rows: Vec<LibraryRow>, cx: &mut Context<Self>) {
+        self.model.collection = rows;
         cx.notify();
     }
 
@@ -1140,6 +1150,7 @@ impl KadrView {
                     UiEvent::OpenMedia(_)
                     | UiEvent::OpenDownloadedMedia(_)
                     | UiEvent::OpenLibrary(_)
+                    | UiEvent::OpenCollection(_)
                     | UiEvent::ResumeLibrary(_)
                     | UiEvent::OpenNextEpisode(_) => {
                         self.dismiss_download_dialog(cx);
@@ -1224,10 +1235,6 @@ impl KadrView {
             Command::Search => self.submit_search(cx),
             Command::RetrySearch => self.retry_search(cx),
             Command::AssignEpisode => self.submit_episode(cx),
-            Command::FilterLibrary(filter) => {
-                self.library_filter = *filter;
-                cx.notify();
-            }
             Command::ScrollResume(direction) => {
                 let mut offset = self.resume_scroll.offset();
                 let width = self.resume_scroll.bounds().size.width;
@@ -1517,9 +1524,7 @@ impl Render for KadrView {
             if matches!(section, Section::Home | Section::Sources) {
                 self.reveal_resume_focus(window);
             }
-            if (section == Section::Home
-                || section == Section::Library
-                    && self.library_filter == screens::LibraryFilter::Resume)
+            if section == Section::Home
                 && std::mem::take(&mut self.focus_resume_undo)
                 && self.model.resume_undo.is_some()
                 && let Some(focus) = &self.resume_undo_focus
@@ -1551,13 +1556,10 @@ impl Render for KadrView {
         let next_episode = self.model.next_episode.as_ref().filter(|episode| {
             !self.model.playback_active || episode.state != NextEpisodeState::Available
         });
-        let clearance = if session_visible || next_episode.is_some() {
+        let panel_visible = session_visible || next_episode.is_some();
+        let modal_clearance = if panel_visible {
             16. + if session_visible {
                 dialogs::SESSION_HEIGHT
-            } else {
-                0.
-            } + if session_details {
-                dialogs::SESSION_DETAILS_HEIGHT
             } else {
                 0.
             } + if next_episode.is_some() {
@@ -1568,7 +1570,12 @@ impl Render for KadrView {
         } else {
             0.
         };
-        let overlay = self.overlay(width, window_chrome::content_height(window), clearance, cx);
+        let overlay = self.overlay(
+            width,
+            window_chrome::content_height(window),
+            modal_clearance,
+            cx,
+        );
         let content = div()
             .id("kadr-shell")
             .track_focus(self.focus.as_ref().expect("focus initialized above"))
@@ -1629,7 +1636,6 @@ impl Render for KadrView {
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .pb(px(clearance))
                             .children(self.release_notice(cx))
                             .child(
                                 div()
@@ -1675,7 +1681,7 @@ impl Render for KadrView {
                 root.child(div().absolute().inset_0().bg(gpui::rgba(0x08080a18)))
             })
             .when_some(overlay, |root, layer| root.child(layer))
-            .when(clearance > 0., |root| {
+            .when(panel_visible, |root| {
                 root.child(self.playback_panel(
                     width,
                     session_visible,

@@ -39,6 +39,7 @@ macos:
 	MACOSX_DEPLOYMENT_TARGET=13.0 $(MAKE) release
 	scripts/package-dmg.sh --binary "$(RELEASE_BINARY)"
 
+run: override export KADR_PROFILE_DIR := $(CURDIR)/.kadr-dev
 run:
 	$(CARGO) run --locked -p kadr-app
 

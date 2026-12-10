@@ -494,6 +494,7 @@ fn assert_still_b(event: &Event, b: &PlaybackTarget, row: &SourceCandidate) {
             title,
             playable,
             suggested_filename,
+            ..
         } => {
             assert_eq!(*kind, Some(SourceKind::TorrentFile));
             assert_eq!(title, "Other.mp4");

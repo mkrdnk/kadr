@@ -732,6 +732,7 @@ impl Preparation {
                     .to_owned();
                 return Some(Selection {
                     origin: Origin::Manual {
+                        imported: false,
                         source,
                         prepared: None,
                     },
@@ -754,6 +755,7 @@ impl Preparation {
             };
             Origin::Manual {
                 source,
+                imported: false,
                 prepared: Some(Arc::new(prepared)),
             }
         };
@@ -898,6 +900,7 @@ impl Popcorn {
             return torrent_selection(
                 Origin::Manual {
                     source,
+                    imported: false,
                     prepared: Some(Arc::new(prepared)),
                 },
                 id,

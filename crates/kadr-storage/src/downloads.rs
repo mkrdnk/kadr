@@ -274,6 +274,7 @@ impl Storage {
             }
             release_labels(job.quality.as_deref(), job.language.as_deref())?;
             let (source, source_id) = download_source(&job.source)?;
+            validation::validate_local_source(&media.id, &source, &source_id)?;
             let (kind, link, path, file_id) = encode_source(&source);
             let (season, episode) = job.target.sql_episode();
             let id = transaction
@@ -434,6 +435,11 @@ impl Storage {
                  verified_bytes = ?2, total_bytes = ?2, completed_at = ?3
              WHERE id = ?1",
             params![id.0, bytes, completed_at],
+        )?;
+        transaction.execute(
+            "DELETE FROM hidden_collection_copies WHERE (media_id, season, episode) =
+                 (SELECT media_id, season, episode FROM managed_downloads WHERE id = ?1)",
+            [id.0],
         )?;
         transaction.commit()?;
         Ok(true)

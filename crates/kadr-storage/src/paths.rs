@@ -16,9 +16,13 @@ pub struct AppPaths {
 }
 
 impl AppPaths {
-    /// Uses XDG on Linux and Application Support / Caches on macOS.
+    /// Uses an explicit profile root when set, then the platform directories.
     /// Discovery alone does not create directories or perform disk I/O.
     pub fn discover() -> Result<Self> {
+        if let Some(root) = std::env::var_os("KADR_PROFILE_DIR") {
+            let root = PathBuf::from(root);
+            return Self::from_roots(root.join("data"), root.join("config"), root.join("cache"));
+        }
         let dirs = ProjectDirs::from("", "", "kadr").ok_or(Error::DirectoriesUnavailable)?;
         Self::from_roots(dirs.data_dir(), dirs.config_dir(), dirs.cache_dir())
     }

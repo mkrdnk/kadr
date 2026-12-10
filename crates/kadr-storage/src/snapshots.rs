@@ -1,8 +1,8 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
-    EpisodeKey, Error, LibraryItem, MediaId, MediaKind, MediaRecord, PlaybackProgress,
-    PlaybackTarget, Result, SavedFile, SourceId, Storage, StoredSource,
+    CollectionItem, EpisodeKey, Error, LibraryEntry, LibraryItem, MediaId, MediaKind, MediaRecord,
+    PlaybackProgress, PlaybackTarget, Result, SavedFile, SourceId, Storage, StoredSource,
     paths::{decode_path, encode_path},
 };
 
@@ -22,6 +22,23 @@ const LIBRARY_TARGETS: &str = "
             )
     )";
 
+const COLLECTION_TARGETS: &str = "
+    WITH copies AS (
+        SELECT media_id, season, episode, saved_at AS added_at FROM saved_files
+        UNION ALL SELECT media_id, season, episode, completed_at FROM managed_downloads WHERE state = 'ready'
+    ), candidates AS (
+        SELECT media_id, -1 AS season, -1 AS episode, 0 AS added_at FROM library WHERE favorite = 1
+        UNION ALL SELECT media_id, season, episode, added_at FROM added_torrents
+        UNION ALL SELECT media_id, season, episode, added_at FROM copies AS c
+            WHERE NOT EXISTS (
+                SELECT 1 FROM hidden_collection_copies AS h
+                WHERE (h.media_id, h.season, h.episode) = (c.media_id, c.season, c.episode)
+            )
+    ), collection_targets AS (
+        SELECT media_id, season, episode, MAX(added_at) AS added_at FROM candidates
+        GROUP BY media_id, season, episode
+    )";
+
 struct TargetHistory {
     source_id: SourceId,
     file_id: Option<i64>,
@@ -32,11 +49,15 @@ impl Storage {
     /// Persist only user-approved inputs. The ID must match core validation.
     /// Re-saving a magnet may update tracker parameters without changing identity.
     pub fn save_source(&mut self, id: &SourceId, source: &StoredSource) -> Result<()> {
+        Self::write_source(&self.connection, id, source)
+    }
+
+    fn write_source(connection: &Connection, id: &SourceId, source: &StoredSource) -> Result<()> {
         if source.source_id()? != *id {
             return Err(Error::InvalidInput("source identity mismatch"));
         }
         let (kind, link, path, file_id) = encode_source(source);
-        self.connection.execute(
+        connection.execute(
             "INSERT INTO sources(source_id, kind, link, path, file_id)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(source_id) DO UPDATE SET
@@ -295,6 +316,168 @@ impl Storage {
         Ok(items)
     }
 
+    pub fn add_torrent(
+        &mut self,
+        target: &PlaybackTarget,
+        media: &MediaRecord,
+        source: &StoredSource,
+        added_at: i64,
+    ) -> Result<()> {
+        target.validate()?;
+        crate::models::validate_timestamp(added_at)?;
+        let file_id = source
+            .file_id()
+            .filter(|_| {
+                matches!(
+                    source,
+                    StoredSource::TorrentLink { .. } | StoredSource::TorrentFile { .. }
+                )
+            })
+            .ok_or(Error::InvalidInput("selected torrent video"))?;
+        if media.id != target.media_id {
+            return Err(Error::InvalidInput("torrent media identity"));
+        }
+        let source_id = source.source_id()?;
+        let (season, episode) = target.sql_episode();
+        let transaction = self.connection.transaction()?;
+        Self::write_media(&transaction, media)?;
+        Self::write_source(&transaction, &source_id, source)?;
+        transaction.execute(
+            "INSERT INTO library(media_id, favorite) VALUES (?1, 0) ON CONFLICT DO NOTHING",
+            [target.media_id.as_str()],
+        )?;
+        transaction.execute(
+            "INSERT INTO added_torrents(media_id, season, episode, source_id, file_id, title, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(media_id, season, episode) DO UPDATE SET source_id = excluded.source_id,
+                 file_id = excluded.file_id, title = excluded.title, added_at = excluded.added_at",
+            params![target.media_id.as_str(), season, episode, source_id.as_str(), file_id as i64, media.title, added_at],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn collection(&self, limit: u32) -> Result<Vec<CollectionItem>> {
+        if !(1..=1000).contains(&limit) {
+            return Err(Error::InvalidInput("collection limit"));
+        }
+        let transaction = self.connection.unchecked_transaction()?;
+        let mut items = Vec::new();
+        {
+            let mut statement = transaction.prepare(&format!(
+                "{COLLECTION_TARGETS}
+                 SELECT media_id, season, episode FROM collection_targets
+                 ORDER BY added_at DESC, media_id, season, episode LIMIT ?1"
+            ))?;
+            let mut rows = statement.query([limit])?;
+            while let Some(row) = rows.next()? {
+                let id = MediaId::new(row.get::<_, String>(0)?)
+                    .map_err(|_| Error::CorruptData("media ID"))?;
+                let target = decode_target(id, row.get(1)?, row.get(2)?)?;
+                items.push(self.load_collection_target(&target)?);
+            }
+        }
+        transaction.commit()?;
+        Ok(items)
+    }
+
+    /// Remove an exact collection entry and return whether its title-level
+    /// favorite was cleared. Download, export and playback records are independent.
+    pub fn remove_collection_target(&mut self, target: &PlaybackTarget) -> Result<bool> {
+        target.validate()?;
+        let (season, episode) = target.sql_episode();
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let favorite_removed = transaction.execute(
+            "UPDATE library SET favorite = 0 WHERE media_id = ?1 AND favorite = 1 AND ?2 = -1",
+            params![target.media_id.as_str(), season],
+        )? != 0;
+        transaction.execute(
+            "DELETE FROM added_torrents WHERE media_id = ?1 AND season = ?2 AND episode = ?3",
+            params![target.media_id.as_str(), season, episode],
+        )?;
+        transaction.execute(
+            "INSERT INTO hidden_collection_copies(media_id, season, episode)
+             SELECT ?1, ?2, ?3
+             WHERE EXISTS (
+                 SELECT 1 FROM saved_files WHERE media_id = ?1 AND season = ?2 AND episode = ?3
+                 UNION ALL
+                 SELECT 1 FROM managed_downloads
+                 WHERE media_id = ?1 AND season = ?2 AND episode = ?3 AND state = 'ready'
+             )
+             ON CONFLICT DO NOTHING",
+            params![target.media_id.as_str(), season, episode],
+        )?;
+        transaction.commit()?;
+        Ok(favorite_removed)
+    }
+
+    pub fn collection_target(&self, target: &PlaybackTarget) -> Result<Option<CollectionItem>> {
+        target.validate()?;
+        let transaction = self.connection.unchecked_transaction()?;
+        let (season, episode) = target.sql_episode();
+        let exists = transaction
+            .query_row(
+                &format!(
+                    "{COLLECTION_TARGETS} SELECT 1 FROM collection_targets
+                 WHERE media_id = ?1 AND season = ?2 AND episode = ?3"
+                ),
+                params![target.media_id.as_str(), season, episode],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        let item = exists
+            .then(|| self.load_collection_target(target))
+            .transpose()?;
+        transaction.commit()?;
+        Ok(item)
+    }
+
+    fn added_torrent(&self, target: &PlaybackTarget) -> Result<Option<(String, StoredSource)>> {
+        let (season, episode) = target.sql_episode();
+        let record = self
+            .connection
+            .query_row(
+                "SELECT title, source_id, file_id FROM added_torrents
+             WHERE media_id = ?1 AND season = ?2 AND episode = ?3",
+                params![target.media_id.as_str(), season, episode],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        record
+            .map(|(title, id, file_id)| {
+                let id = SourceId::new(id).map_err(|_| Error::CorruptData("source ID"))?;
+                let source = self
+                    .source_with_selection(&id, Some(file_id))?
+                    .ok_or(Error::CorruptData("added torrent source"))?;
+                Ok((title, source))
+            })
+            .transpose()
+    }
+
+    fn load_collection_target(&self, target: &PlaybackTarget) -> Result<CollectionItem> {
+        let mut item = self.load_target_snapshot(target)?;
+        let mut added = target.episode.is_none() && item.entry.favorite;
+        if let Some((title, source)) = self.added_torrent(target)? {
+            let media = item
+                .media
+                .as_mut()
+                .ok_or(Error::CorruptData("added torrent title"))?;
+            media.title = title;
+            item.source = Some(source);
+            added = true;
+        }
+        Ok(CollectionItem { item, added })
+    }
+
     /// One consistent row per distinct stored playback target, not just the
     /// latest episode of each media item. Includes source-only and saved-only
     /// targets, legacy item history, and item-level favorites with no targets.
@@ -364,9 +547,18 @@ impl Storage {
     }
 
     fn load_library_target(&self, target: &PlaybackTarget) -> Result<LibraryItem> {
+        self.load_target_snapshot(target)
+    }
+
+    fn load_target_snapshot(&self, target: &PlaybackTarget) -> Result<LibraryItem> {
         let entry = self
             .library_entry(&target.media_id)?
-            .ok_or(Error::CorruptData("library target"))?;
+            .unwrap_or_else(|| LibraryEntry {
+                media_id: target.media_id.clone(),
+                favorite: false,
+                last_opened_at: None,
+                last_source_id: None,
+            });
         let history = self.target_history(target)?;
         let progress = self.load_progress(target)?;
         let source = if let Some(progress) = &progress {
@@ -453,6 +645,10 @@ impl Storage {
                 encode_path(&saved.path),
                 saved.saved_at
             ],
+        )?;
+        transaction.execute(
+            "DELETE FROM hidden_collection_copies WHERE media_id = ?1 AND season = ?2 AND episode = ?3",
+            params![saved.target.media_id.as_str(), season, episode],
         )?;
         transaction.commit()?;
         Ok(())

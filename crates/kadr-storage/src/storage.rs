@@ -10,7 +10,7 @@ use crate::{
     snapshots::link_source_row,
 };
 
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 18;
 
 /// Synchronous connection, intended to be owned by one background worker.
 /// No raw connection is exposed, so writes always pass validation.
@@ -471,7 +471,8 @@ impl Storage {
         )?;
         transaction.execute(
             "DELETE FROM library WHERE favorite = 0
-             AND media_id NOT IN (SELECT media_id FROM saved_files)",
+             AND media_id NOT IN (SELECT media_id FROM saved_files)
+             AND media_id NOT IN (SELECT media_id FROM added_torrents)",
             [],
         )?;
         transaction.execute(
@@ -479,7 +480,8 @@ impl Storage {
             [],
         )?;
         transaction.execute(
-            "DELETE FROM sources WHERE source_id NOT IN (SELECT source_id FROM target_sources)",
+            "DELETE FROM sources WHERE source_id NOT IN (SELECT source_id FROM target_sources
+             UNION SELECT source_id FROM added_torrents)",
             [],
         )?;
         transaction.execute(
@@ -786,6 +788,32 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     if version < 16 {
         crate::downloads::migrate(&transaction)?;
         transaction.pragma_update(None, "user_version", 16)?;
+    }
+    if version < 17 {
+        transaction.execute_batch(
+            "CREATE TABLE added_torrents (
+                 media_id TEXT NOT NULL REFERENCES library(media_id),
+                 season INTEGER NOT NULL,
+                 episode INTEGER NOT NULL,
+                 source_id TEXT NOT NULL REFERENCES sources(source_id),
+                 file_id INTEGER NOT NULL CHECK(file_id >= 0),
+                 title TEXT NOT NULL,
+                 added_at INTEGER NOT NULL CHECK(added_at >= 0),
+                 PRIMARY KEY(media_id, season, episode)
+             ) STRICT;",
+        )?;
+        transaction.pragma_update(None, "user_version", 17)?;
+    }
+    if version < 18 {
+        transaction.execute_batch(
+            "CREATE TABLE hidden_collection_copies (
+                 media_id TEXT NOT NULL,
+                 season INTEGER NOT NULL,
+                 episode INTEGER NOT NULL,
+                 PRIMARY KEY(media_id, season, episode)
+             ) STRICT;",
+        )?;
+        transaction.pragma_update(None, "user_version", 18)?;
     }
     if version < 1 {
         write_settings(&transaction, &Settings::default())?;

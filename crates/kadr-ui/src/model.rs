@@ -181,10 +181,8 @@ impl SectionState {
 pub enum UiEvent {
     PasteSource,
     OpenTorrent,
-    ImportSource {
-        torrent: bool,
-        attach: bool,
-    },
+    AddImportedTorrent(String),
+    DownloadImportedTorrent,
     Play,
     PlayFromStart,
     Stop,
@@ -249,6 +247,8 @@ pub enum UiEvent {
         favorite: bool,
     },
     OpenLibrary(String),
+    OpenCollection(String),
+    RemoveCollection(String),
     ResumeLibrary(String),
     OpenNextEpisode(String),
     PlayNextEpisode(String),
@@ -263,7 +263,6 @@ pub enum UiEvent {
     },
     Save,
     OpenIn(PlayerChoice),
-    UnlinkMedia,
 }
 
 /// Transient choices for one title. Outer `None` inherits the configured value.
@@ -579,6 +578,8 @@ pub(crate) struct ShellModel {
     pub movie_watch_pending: bool,
     pub files: Vec<TorrentFileRow>,
     pub library: Vec<LibraryRow>,
+    pub collection: Vec<LibraryRow>,
+    pub manual_torrent: bool,
     pub resume: Vec<ResumeRow>,
     pub resume_undo: Option<(String, String)>,
     pub transfer: Option<TransferView>,
@@ -596,7 +597,7 @@ impl Default for ShellModel {
                 SectionState::Empty(
                     match section {
                         Section::Search => "Введите название фильма или сериала.",
-                        Section::Library => "Нет избранного и истории просмотра.",
+                        Section::Library => "Библиотека пока пуста.",
                         Section::History => "История пока пуста.",
                         Section::Sources => {
                             "Вставьте HTTP(S)- или magnet-ссылку либо откройте файл .torrent."
@@ -627,6 +628,8 @@ impl Default for ShellModel {
             movie_watch_pending: false,
             files: Vec::new(),
             library: Vec::new(),
+            collection: Vec::new(),
+            manual_torrent: false,
             resume: Vec::new(),
             resume_undo: None,
             transfer: None,
@@ -641,6 +644,10 @@ impl Default for ShellModel {
 impl ShellModel {
     pub(crate) fn can_open_resume(&self) -> bool {
         !self.playback_active && !self.preparing
+    }
+
+    pub(crate) fn can_add_imported_torrent(&self) -> bool {
+        self.manual_torrent && self.can_open_resume() && !self.movie_watch_pending
     }
 
     pub fn can_play(&self) -> bool {
@@ -705,7 +712,7 @@ impl ShellModel {
             UiEvent::Play | UiEvent::PlayFromStart => self.can_play(),
             UiEvent::PlayNextEpisode(id) => self.can_play_next_episode(id),
             UiEvent::Stop => self.session_visible() && !self.session_stopping,
-            UiEvent::PasteSource | UiEvent::OpenTorrent | UiEvent::ImportSource { .. } => {
+            UiEvent::PasteSource | UiEvent::OpenTorrent => {
                 !self.playback_active
                     && !self.preparing
                     && !self.movie_watch_pending
@@ -715,6 +722,8 @@ impl ShellModel {
                             SectionState::Loading(_)
                         ))
             }
+            UiEvent::AddImportedTorrent(_) => self.can_add_imported_torrent(),
+            UiEvent::DownloadImportedTorrent => self.manual_torrent && self.can_play(),
             UiEvent::Retry(Section::Sources) if self.media.is_some() => {
                 self.accepts(&UiEvent::PasteSource)
             }
@@ -783,6 +792,10 @@ impl ShellModel {
             UiEvent::OpenLibrary(id) => {
                 self.can_open_resume() && self.library.iter().any(|row| row.id == *id)
             }
+            UiEvent::OpenCollection(id) => {
+                self.can_open_resume() && self.collection.iter().any(|row| row.id == *id)
+            }
+            UiEvent::RemoveCollection(id) => self.collection.iter().any(|row| row.id == *id),
             UiEvent::ResumeLibrary(id) | UiEvent::OpenNextEpisode(id) => {
                 let next = matches!(event, UiEvent::OpenNextEpisode(_));
                 self.can_open_resume()
@@ -799,12 +812,9 @@ impl ShellModel {
                         .is_some_and(|(id, _)| id == media_id)
                 }
             }
-            UiEvent::SetFavorite { id, .. } => self.library.iter().any(|row| row.id == *id),
-            UiEvent::UnlinkMedia => {
-                self.media.is_some()
-                    && !self.playback_active
-                    && !self.preparing
-                    && !self.movie_watch_pending
+            UiEvent::SetFavorite { id, .. } => {
+                self.library.iter().any(|row| row.id == *id)
+                    || self.collection.iter().any(|row| row.id == *id)
             }
             UiEvent::OpenIn(_) => {
                 self.source.is_some()
@@ -978,7 +988,6 @@ mod tests {
                 season: 1,
                 number: 2,
             },
-            UiEvent::UnlinkMedia,
         ] {
             assert!(!model.accepts(&event), "{event:?}");
         }

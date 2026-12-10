@@ -1,3 +1,4 @@
 /target/
+/.kadr-dev/
 __pycache__/
 /design_reference/

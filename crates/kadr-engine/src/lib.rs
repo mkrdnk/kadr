@@ -38,8 +38,9 @@ pub use downloads::{
     DownloadState, DownloadTarget, DownloadTitle, Downloads,
 };
 pub use dto::{
-    CacheUsage, EngineDirectories, LibraryEpisode, LibraryItem, LibraryProgress, NetworkLimits,
-    PlaybackPreferences, PlayerPreference, RateLimit, ResumeItem, Settings, SourceCandidate,
+    CacheUsage, CollectionItem, EngineDirectories, LibraryEpisode, LibraryItem, LibraryProgress,
+    NetworkLimits, PlaybackPreferences, PlayerPreference, RateLimit, ResumeItem, Settings,
+    SourceCandidate,
 };
 pub use kadr_catalog::BrowseCatalog;
 pub use kadr_core::source;
@@ -244,9 +245,11 @@ pub enum Event {
         title: String,
         playable: bool,
         suggested_filename: String,
+        manual_torrent: bool,
     },
     TorrentFiles(Vec<FileChoice>),
     Library(Vec<LibraryItem>),
+    Collection(Vec<CollectionItem>),
     ResumeItems(Vec<ResumeItem>),
     ResumeHidden {
         media_id: String,
@@ -334,10 +337,9 @@ pub enum Command {
     RetrySources,
     SelectEpisode(u16, u16),
     SelectSource(ManualSource),
-    ImportSource {
-        source: ManualSource,
-        attach: bool,
-    },
+    ImportSource(ManualSource),
+    AddImportedTorrent(String),
+    DownloadImportedTorrent,
     ChooseSource(usize),
     /// Explicit Watch action, bound to the winning handle of a completed search.
     WatchRelease(usize),
@@ -420,6 +422,8 @@ pub enum Command {
     },
     OpenLibrary(String),
     OpenDesktopLibrary(String),
+    OpenCollection(String),
+    RemoveCollection(String),
     PrepareLibraryPlayback(String),
     OpenNextEpisode(String),
     /// Explicit action on the latest next-episode offer from playback.
@@ -583,11 +587,12 @@ impl Engine {
                 | Command::OpenMediaDetails { .. }
                 | Command::OpenLibrary(_)
                 | Command::OpenDesktopLibrary(_)
+                | Command::OpenCollection(_)
                 | Command::OpenNextEpisode(_)
                 | Command::PlayDownload { .. }
                 | Command::PrepareLibraryPlayback(_)
                 | Command::PlayNextEpisode(_)
-                | Command::ImportSource { attach: false, .. }
+                | Command::ImportSource(_)
                 | Command::UnlinkMedia
                 | Command::Cancel
         ) && let Some(previous) = self.download_source_request.take()
@@ -714,10 +719,11 @@ impl Engine {
                 self.shutdown.child_token()
             }
             Command::SelectSource(_)
-            | Command::ImportSource { .. }
+            | Command::ImportSource(_)
             | Command::ChooseSource(_)
             | Command::OpenLibrary(_)
             | Command::OpenDesktopLibrary(_)
+            | Command::OpenCollection(_)
             | Command::OpenNextEpisode(_)
             | Command::SignInRuTracker { .. }
             | Command::ForgetRuTracker

@@ -23,26 +23,6 @@ impl Inputs {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum LibraryFilter {
-    #[default]
-    All,
-    Favorites,
-    Resume,
-    History,
-}
-
-impl LibraryFilter {
-    fn matches(self, row: &LibraryRow) -> bool {
-        match self {
-            Self::All => true,
-            Self::Favorites => row.favorite,
-            Self::Resume => false, // Uses the per-media shelf supplied by the engine.
-            Self::History => row.has_history(),
-        }
-    }
-}
-
 impl KadrView {
     pub(super) fn source_search_notice(&self) -> Option<(&'static str, Option<SettingsSection>)> {
         let Some(settings) = &self.settings else {
@@ -202,38 +182,32 @@ impl KadrView {
     }
 
     pub(super) fn library(&mut self, section: Section, cx: &mut Context<Self>) -> Div {
-        let filter = if section == Section::History {
-            LibraryFilter::History
+        let rows: Vec<_> = if section == Section::History {
+            self.model
+                .library
+                .iter()
+                .enumerate()
+                .filter_map(|(index, row)| row.has_history().then_some(index))
+                .collect()
         } else {
-            self.library_filter
+            (0..self.model.collection.len()).collect()
         };
-        let rows: Vec<_> = self
-            .model
-            .library
-            .iter()
-            .enumerate()
-            .filter_map(|(index, row)| filter.matches(row).then_some(index))
-            .collect();
         if rows.is_empty() {
             return div().size_full().child(
                 div()
                     .id(("library-content", section.index()))
                     .size_full()
                     .overflow_y_scroll()
-                    .child(utility_page(
-                        section,
-                        self.empty_or_resume_library(section, filter, cx),
-                    )),
+                    .child(utility_page(section, self.empty_library(section, cx))),
             );
         }
 
         let slot = usize::from(section == Section::History);
         let count = rows.len() + 2;
-        let (previous_filter, scroll) = self.library_scroll[slot]
-            .get_or_insert_with(|| (filter, ListState::new(count, ListAlignment::Top, px(240.))));
-        if *previous_filter != filter || scroll.item_count() != count {
+        let scroll = self.library_scroll[slot]
+            .get_or_insert_with(|| ListState::new(count, ListAlignment::Top, px(240.)));
+        if scroll.item_count() != count {
             scroll.reset(count);
-            *previous_filter = filter;
         }
         let scroll = scroll.clone();
         let scroll_for_row = scroll.clone();
@@ -243,15 +217,11 @@ impl KadrView {
                 view.update(cx, |this, cx| {
                     let row = if index == 0 {
                         column()
-                            .gap(px(20.))
                             .child(page_title(section.title()))
-                            .when(section == Section::Library, |header| {
-                                header.child(this.library_header(section, filter, cx))
-                            })
                             .pt(px(28.))
                             .pb(px(20.))
                     } else if let Some(&row) = rows.get(index - 1) {
-                        this.library_row(row, cx).mb_3()
+                        this.library_row(section, row, cx).mb_3()
                     } else {
                         this.library_footer(section, cx)
                     };
@@ -267,126 +237,58 @@ impl KadrView {
         )
     }
 
-    fn library_header(
-        &self,
-        section: Section,
-        filter: LibraryFilter,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let history = section == Section::History;
-        column().gap_5().when(!history, |content| {
-            content.child(
-                div().flex().flex_wrap().gap_2().children(
-                    [
-                        (LibraryFilter::All, "Все"),
-                        (LibraryFilter::Favorites, "Избранное"),
-                        (LibraryFilter::Resume, "Продолжить"),
-                        (LibraryFilter::History, "История"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (candidate, label))| {
-                        self.choice(
-                            ("library-filter", index),
-                            label,
-                            Command::FilterLibrary(candidate),
-                            filter == candidate,
-                            true,
-                            cx,
-                        )
-                    }),
-                ),
-            )
-        })
-    }
-
-    fn empty_or_resume_library(
-        &self,
-        section: Section,
-        filter: LibraryFilter,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn empty_library(&self, section: Section, cx: &mut Context<Self>) -> Div {
+        if !matches!(self.model.states[section.index()], SectionState::Empty(_)) {
+            return self.state_card(section, cx);
+        }
         let palette = self.palette;
         let history = section == Section::History;
-        let mut content = self.library_header(section, filter, cx);
-        let empty = filter != LibraryFilter::Resume || self.model.resume.is_empty();
-        if filter == LibraryFilter::Resume
-            && let Some(undo) = self.resume_undo(cx)
-        {
-            content = content.child(undo);
-        }
-        let state = &self.model.states[section.index()];
-        if empty && matches!(state, SectionState::Empty(_)) {
-            let (heading, message) = match filter {
-                LibraryFilter::All => (
-                    "Ваша коллекция начинается здесь",
-                    "Найдите фильм в каталоге и добавьте его в избранное. Открытые источники появятся в истории.",
-                ),
-                LibraryFilter::Favorites => (
-                    "Пока нет избранного",
-                    "Добавьте фильм или сериал в избранное — он появится здесь.",
-                ),
-                LibraryFilter::Resume => (
-                    "Пока нечего продолжить",
-                    "Здесь появятся незавершённые просмотры и следующие серии.",
-                ),
-                LibraryFilter::History => (
-                    "История пока пуста",
-                    "Здесь появятся успешно открытые источники. Само открытие не подтверждает просмотр.",
-                ),
-            };
-            content = content.child(
-                column()
-                    .items_center()
-                    .justify_center()
-                    .py(px(80.))
-                    .gap_3()
-                    .child(icon(
-                        if history { "clock" } else { "bookmark" },
-                        28.,
-                        palette.muted,
-                    ))
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_center()
-                            .child(heading),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(370.))
-                            .text_size(px(12.))
-                            .text_color(rgb(palette.muted))
-                            .text_center()
-                            .child(message),
-                    )
-                    .when(self.catalog_enabled(), |content| {
-                        content.child(div().pt_3().child(self.button(
-                            "library-browse",
-                            "Открыть каталог",
-                            Command::OpenSearch,
-                            true,
-                            true,
-                            cx,
-                        )))
-                    }),
-            );
-        }
-        if filter == LibraryFilter::Resume {
-            return content.child(
-                div().flex().flex_wrap().gap_3().children(
-                    self.model
-                        .resume
-                        .iter()
-                        .map(|row| self.resume_card(row, super::cinema::RESUME_CARD_WIDTH, cx)),
-                ),
-            );
-        }
-        if !matches!(state, SectionState::Empty(_)) {
-            content = content.child(self.state_card(section, cx));
-        }
-        content
+        let (heading, message) = if history {
+            (
+                "История пока пуста",
+                "Здесь появятся успешно открытые источники. Само открытие не подтверждает просмотр.",
+            )
+        } else {
+            (
+                "Библиотека пока пуста",
+                "Добавьте фильм или сериал из каталога, сохраните свой торрент с названием или скачайте видео.",
+            )
+        };
+        column()
+            .items_center()
+            .justify_center()
+            .py(px(80.))
+            .gap_3()
+            .child(icon(
+                if history { "clock" } else { "bookmark" },
+                28.,
+                palette.muted,
+            ))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_center()
+                    .child(heading),
+            )
+            .child(
+                div()
+                    .max_w(px(370.))
+                    .text_size(px(12.))
+                    .text_color(rgb(palette.muted))
+                    .text_center()
+                    .child(message),
+            )
+            .when(self.catalog_enabled(), |content| {
+                content.child(div().pt_3().child(self.button(
+                    "library-browse",
+                    "Открыть каталог",
+                    Command::OpenSearch,
+                    true,
+                    true,
+                    cx,
+                )))
+            })
     }
 
     fn library_footer(&self, section: Section, cx: &mut Context<Self>) -> Div {
@@ -397,20 +299,26 @@ impl KadrView {
                 !matches!(self.model.states[section.index()], SectionState::Empty(_)),
                 |content| content.child(self.state_card(section, cx)),
             )
-            .child(div().text_size(px(10.)).text_color(rgb(palette.muted)).child(
+            .when(section == Section::History, |content| content.child(div().text_size(px(10.)).text_color(rgb(palette.muted)).child(
                 "Точная позиция доступна при телеметрии mpv. Открытие в браузере не подтверждает просмотр.",
-            ))
+            )))
     }
 
-    fn library_row(&self, index: usize, cx: &mut Context<Self>) -> Div {
+    fn library_row(&self, section: Section, index: usize, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
-        let row = &self.model.library[index];
+        let (row, open) = if section == Section::History {
+            let row = &self.model.library[index];
+            (row, UiEvent::OpenLibrary(row.id.clone()))
+        } else {
+            let row = &self.model.collection[index];
+            (row, UiEvent::OpenCollection(row.id.clone()))
+        };
         tonal_panel(palette)
             .gap_2()
             .child(
                 self.poster_action(
                     ("library-card", index),
-                    Command::Emit(UiEvent::OpenLibrary(row.id.clone())),
+                    Command::Emit(open.clone()),
                     self.model.can_open_resume(),
                     cx,
                 )
@@ -478,26 +386,42 @@ impl KadrView {
                         } else {
                             "Открыть"
                         },
-                        Command::Emit(UiEvent::OpenLibrary(row.id.clone())),
+                        Command::Emit(open),
                         true,
                         self.model.can_open_resume(),
                         cx,
                     ))
-                    .child(self.button(
-                        ("favorite-library", index),
-                        if row.favorite {
-                            "Убрать из избранного"
-                        } else {
-                            "В избранное"
+                    .when(section == Section::Library, |actions| {
+                        actions.child(self.button(
+                            ("remove-collection", index),
+                            "Убрать из библиотеки",
+                            Command::Emit(UiEvent::RemoveCollection(row.id.clone())),
+                            false,
+                            true,
+                            cx,
+                        ))
+                    })
+                    .when(
+                        section == Section::History
+                            && (!row.media_id.starts_with("source:") || row.favorite),
+                        |actions| {
+                            actions.child(self.button(
+                                ("favorite-library", index),
+                                if row.favorite {
+                                    "Убрать из библиотеки"
+                                } else {
+                                    "В библиотеку"
+                                },
+                                Command::Emit(UiEvent::SetFavorite {
+                                    id: row.id.clone(),
+                                    favorite: !row.favorite,
+                                }),
+                                false,
+                                true,
+                                cx,
+                            ))
                         },
-                        Command::Emit(UiEvent::SetFavorite {
-                            id: row.id.clone(),
-                            favorite: !row.favorite,
-                        }),
-                        false,
-                        true,
-                        cx,
-                    )),
+                    ),
             )
     }
 }
@@ -615,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn library_filters_keep_history_independent_of_favorites_and_progress() {
+    fn history_depends_on_open_time() {
         let mut row = LibraryRow {
             id: "local:item".into(),
             media_id: "local:item".into(),
@@ -629,16 +553,13 @@ mod tests {
             position: None,
             duration: None,
         };
-        assert!(LibraryFilter::All.matches(&row));
-        assert!(LibraryFilter::Favorites.matches(&row));
-        assert!(!LibraryFilter::History.matches(&row));
+        assert!(!row.has_history());
         row.position = Some(25);
         row.duration = Some(100);
-        assert!(!LibraryFilter::History.matches(&row));
-        assert!(!LibraryFilter::Resume.matches(&row));
+        assert!(!row.has_history());
 
         row.opened_at = Some(100);
-        assert!(LibraryFilter::History.matches(&row));
+        assert!(row.has_history());
     }
 
     #[test]

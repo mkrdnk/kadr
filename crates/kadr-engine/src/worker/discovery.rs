@@ -443,14 +443,12 @@ impl Worker {
             .selection
             .as_ref()
             .and_then(|selection| match &selection.origin {
-                Origin::Manual { source, prepared }
-                    if self.target(selection).ok().as_ref() == Some(&target) =>
-                {
-                    Some((
-                        source.clone(),
-                        prepared.as_ref().map(|p| p.info_hash.clone()),
-                    ))
-                }
+                Origin::Manual {
+                    source, prepared, ..
+                } if self.target(selection).ok().as_ref() == Some(&target) => Some((
+                    source.clone(),
+                    prepared.as_ref().map(|p| p.info_hash.clone()),
+                )),
                 _ => None,
             });
         let local = current.or_else(|| match self.storage.source_for_target(&target) {
@@ -567,6 +565,7 @@ impl Worker {
         }
         self.send(Event::TorrentFiles(Vec::new()));
         self.send(Event::SourceSelected {
+            manual_torrent: false,
             kind: None,
             title: String::new(),
             playable: false,
@@ -842,14 +841,14 @@ impl Worker {
             }
             Locator::Http(uri) | Locator::Magnet(uri) => match ManualSource::parse_link(&uri) {
                 Ok(manual) => {
-                    self.select_source(manual, None, None, source.seeds, cancel)
+                    self.select_source(manual, None, None, source.seeds, false, cancel)
                         .await
                 }
                 Err(_) => self.source_error(Level::Error, "Некорректный URI источника."),
             },
             Locator::TorrentFile(path) => match ManualSource::torrent_file(path) {
                 Ok(manual) => {
-                    self.select_source(manual, None, None, source.seeds, cancel)
+                    self.select_source(manual, None, None, source.seeds, false, cancel)
                         .await
                 }
                 Err(_) => self.source_error(Level::Error, "Некорректный путь к файлу торрента."),

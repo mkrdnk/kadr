@@ -59,7 +59,7 @@ Python 3.11 or later. Platform prerequisites are listed below.
 | Command | Output |
 | --- | --- |
 | `make` or `make build` | Development executable in `target/debug/kadr-app` |
-| `make run` | Build and run the development executable |
+| `make run` | Build and run the development executable with its own profile in `.kadr-dev/` |
 | `make release` | Optimized executable in `target/release/kadr-app` |
 | `make rpm`, `make deb` | Native packages with system-installed desktop entry, icon and AppStream metadata |
 | `make appimage` | AppImage bundle |

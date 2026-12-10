@@ -54,18 +54,49 @@ pub(super) fn release_labels(quality: Option<&str>, language: Option<&str>) -> R
     Ok(())
 }
 
+fn local_torrent_identity(id: &str) -> bool {
+    id.rsplit_once(":file:").is_some_and(|(source, index)| {
+        !source.starts_with("source:v1:http:")
+            && source.parse::<kadr_core::source::SourceId>().is_ok()
+            && index
+                .parse::<usize>()
+                .is_ok_and(|value| value.to_string() == index)
+    })
+}
+
+pub(super) fn validate_local_source(
+    id: &str,
+    source: &StoredSource,
+    source_id: &SourceId,
+) -> Result<()> {
+    if !id.starts_with("source:") {
+        return Ok(());
+    }
+    let index = source
+        .file_id()
+        .ok_or(Error::InvalidInput("download torrent file"))?;
+    if !matches!(
+        source,
+        StoredSource::TorrentLink { .. } | StoredSource::TorrentFile { .. }
+    ) || id != format!("{}:file:{index}", source_id.as_str())
+    {
+        return Err(Error::InvalidInput("download source identity"));
+    }
+    Ok(())
+}
+
 pub(super) fn snapshot(media: &Media) -> Result<HashSet<EpisodeKey>> {
     let kind = match media.kind {
         MediaKind::Movie => "trakt:movie:",
         MediaKind::Series => "trakt:show:",
     };
-    let valid_id = media.id.strip_prefix(kind).is_some_and(|id| {
+    let catalog_id = media.id.strip_prefix(kind).is_some_and(|id| {
         !id.starts_with('0')
             && id.bytes().all(|byte| byte.is_ascii_digit())
             && id.parse::<u64>().is_ok_and(|id| id > 0)
     });
     let text_valid = |value: &str, limit: usize| value.len() <= limit && !value.contains('\0');
-    if !valid_id
+    if !(catalog_id || local_torrent_identity(&media.id))
         || media.title.trim().is_empty()
         || !text_valid(&media.title, 4096)
         || !text_valid(&media.description, 131_072)

@@ -386,6 +386,7 @@ impl ResolveOffer {
         };
         if let Locator::Http(url) = &source.locator {
             return Ok(Origin::Manual {
+                imported: false,
                 source: parse(url)?,
                 prepared: None,
             });
@@ -430,6 +431,7 @@ impl ResolveOffer {
                     parse(uri)?
                 };
                 Origin::Manual {
+                    imported: false,
                     source: manual,
                     prepared: Some(Arc::new(prepared)),
                 }
@@ -443,6 +445,7 @@ impl ResolveOffer {
                 let prepared = PreparedTorrent::from_bytes(bytes.into())
                     .map_err(|_| "Некорректные метаданные .torrent.")?;
                 Origin::Manual {
+                    imported: false,
                     source: manual,
                     prepared: Some(Arc::new(prepared)),
                 }

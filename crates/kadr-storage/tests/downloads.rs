@@ -553,3 +553,156 @@ fn v15_library_and_settings_survive_and_new_paths_round_trip() {
     assert_eq!(reset.downloads_directory, None);
     assert!(DownloadId::new(0).is_err());
 }
+
+#[test]
+fn v16_collection_keeps_explicit_entries_and_ready_copies_separate_from_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db");
+    let mut store = Storage::open(&db).unwrap();
+    let series = series(321, &[1, 2]);
+    let first = job(dir.path(), &series, Some(1), "one");
+    let second = job(dir.path(), &series, Some(2), "two");
+    let series_target = PlaybackTarget {
+        media_id: first.target.media_id.clone(),
+        episode: None,
+    };
+    let source_id = first.source.source_id().unwrap();
+    store
+        .record_opened_target(&second.target, &source_id, 10)
+        .unwrap();
+    store.set_favorite(&series_target.media_id, true).unwrap();
+    let ids = store
+        .enqueue_downloads(&series, &[first.clone(), second.clone()])
+        .unwrap();
+    store.finish_download(ids[0], 1024, 20).unwrap();
+    let export = SavedFile {
+        target: job(dir.path(), &movie(7), None, "export").target,
+        path: dir.path().join("export.mp4"),
+        saved_at: 21,
+    };
+    store.save_saved_file(&export).unwrap();
+    drop(store);
+
+    let raw = Connection::open(&db).unwrap();
+    raw.execute_batch(
+        "DROP TABLE hidden_collection_copies; DROP TABLE added_torrents; PRAGMA user_version = 16;",
+    )
+    .unwrap();
+    drop(raw);
+    let mut store = Storage::open(&db).unwrap();
+    let targets: Vec<_> = store
+        .collection(10)
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.item.target, entry.added))
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            (export.target, false),
+            (first.target.clone(), false),
+            (series_target.clone(), true),
+        ]
+    );
+    assert_eq!(
+        store
+            .library_target(&second.target)
+            .unwrap()
+            .unwrap()
+            .opened_at,
+        Some(10)
+    );
+    assert!(store.collection_target(&second.target).unwrap().is_none());
+
+    store.set_favorite(&series_target.media_id, false).unwrap();
+    assert!(store.collection_target(&series_target).unwrap().is_none());
+    assert!(store.collection_target(&first.target).unwrap().is_some());
+    store.remove_download_copies(&ids[..1]).unwrap();
+    assert!(store.collection_target(&first.target).unwrap().is_none());
+    store.cancel_download(ids[1]).unwrap();
+    assert_eq!(store.collection(10).unwrap().len(), 1);
+}
+
+#[test]
+fn removing_collection_entries_keeps_playback_and_copies_independent() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db");
+    let mut store = Storage::open(&db).unwrap();
+    let series = series(322, &[1, 2]);
+    let first = job(dir.path(), &series, Some(1), "one");
+    let second = job(dir.path(), &series, Some(2), "two");
+    let title = PlaybackTarget {
+        media_id: first.target.media_id.clone(),
+        episode: None,
+    };
+    store.set_favorite(&title.media_id, true).unwrap();
+    let source_id = first.source.source_id().unwrap();
+    store
+        .record_opened_target(&first.target, &source_id, 10)
+        .unwrap();
+    let ids = store
+        .enqueue_downloads(&series, &[first.clone(), second.clone()])
+        .unwrap();
+    for (&id, job) in ids.iter().zip([&first, &second]) {
+        fs::write(&job.location.output_path, b"copy").unwrap();
+        assert!(store.finish_download(id, 4, 20).unwrap());
+    }
+    let export = SavedFile {
+        target: first.target.clone(),
+        path: dir.path().join("export.mp4"),
+        saved_at: 21,
+    };
+    fs::write(&export.path, b"export").unwrap();
+    store.save_saved_file(&export).unwrap();
+
+    assert!(!store.remove_collection_target(&first.target).unwrap());
+    assert!(store.collection_target(&first.target).unwrap().is_none());
+    assert!(store.collection_target(&second.target).unwrap().is_some());
+    assert!(store.collection_target(&title).unwrap().unwrap().added);
+    assert_eq!(
+        store
+            .library_target(&first.target)
+            .unwrap()
+            .unwrap()
+            .opened_at,
+        Some(10)
+    );
+    assert!(store.remove_collection_target(&title).unwrap());
+    assert!(
+        !store
+            .library_entry(&title.media_id)
+            .unwrap()
+            .unwrap()
+            .favorite
+    );
+    assert!(store.collection_target(&title).unwrap().is_none());
+    drop(store);
+
+    let mut store = Storage::open(&db).unwrap();
+    assert!(store.collection_target(&first.target).unwrap().is_none());
+    assert_eq!(
+        store.saved_file(&first.target).unwrap(),
+        Some(export.clone())
+    );
+    assert_eq!(
+        store.download_copy(&first.target).unwrap().unwrap().id,
+        ids[0]
+    );
+    assert_eq!(fs::read(&first.location.output_path).unwrap(), b"copy");
+    assert_eq!(fs::read(&export.path).unwrap(), b"export");
+
+    let new_copy = job(dir.path(), &series, Some(1), "new");
+    let new_job = store.enqueue_downloads(&series, &[new_copy]).unwrap()[0];
+    assert!(store.collection_target(&first.target).unwrap().is_none());
+    assert!(store.finish_download(new_job, 4, 30).unwrap());
+    assert!(store.collection_target(&first.target).unwrap().is_some());
+
+    store.remove_collection_target(&first.target).unwrap();
+    store
+        .save_saved_file(&SavedFile {
+            saved_at: 31,
+            ..export
+        })
+        .unwrap();
+    assert!(store.collection_target(&first.target).unwrap().is_some());
+}

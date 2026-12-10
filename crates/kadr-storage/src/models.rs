@@ -193,6 +193,12 @@ pub struct LibraryItem {
     pub source: Option<StoredSource>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct CollectionItem {
+    pub item: LibraryItem,
+    pub added: bool,
+}
+
 /// A completed user-owned copy, independent of disposable cache and source input.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SavedFile {
