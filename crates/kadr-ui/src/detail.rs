@@ -778,12 +778,36 @@ impl KadrView {
                             .as_ref()
                             .filter(|_| self.catalog_enabled()),
                         |preview, url| {
+                            let url = url.clone();
+                            // Only lay out the image once its row is visible. GPUI
+                            // starts the request during image layout.
                             preview.relative().child(
-                                gpui::img(url.clone())
-                                    .absolute()
-                                    .inset_0()
-                                    .size_full()
-                                    .object_fit(gpui::ObjectFit::Cover),
+                                gpui::canvas(
+                                    move |bounds, window, cx| {
+                                        if !window.content_mask().bounds.intersects(&bounds) {
+                                            return None;
+                                        }
+                                        let mut image = gpui::img(url)
+                                            .w(bounds.size.width)
+                                            .h(bounds.size.height)
+                                            .object_fit(gpui::ObjectFit::Cover)
+                                            .into_any_element();
+                                        image.prepaint_as_root(
+                                            bounds.origin,
+                                            bounds.size.into(),
+                                            window,
+                                            cx,
+                                        );
+                                        Some(image)
+                                    },
+                                    |_, image, window, cx| {
+                                        if let Some(mut image) = image {
+                                            image.paint(window, cx);
+                                        }
+                                    },
+                                )
+                                .absolute()
+                                .inset_0(),
                             )
                         },
                     ),
