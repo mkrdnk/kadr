@@ -70,6 +70,7 @@ async fn latest(
 
 async fn list(client: &Client, api: &str, current: &Version) -> Option<Update> {
     let api = Url::parse(api).ok()?;
+    let allow_prereleases = !current.pre.is_empty();
     let current_order = precedence(current.clone());
     let mut best = None::<(Version, Update)>;
     for page in 1.. {
@@ -92,14 +93,14 @@ async fn list(client: &Client, api: &str, current: &Version) -> Option<Update> {
             .filter_map(|header| header.to_str().ok())
             .any(|header| header.split(',').any(|link| link.contains("rel=\"next\"")));
         for release in response.json::<Vec<Release>>().await.ok()? {
-            if release.draft || (current.pre.is_empty() && release.prerelease) {
+            if release.draft {
                 continue;
             }
             let tag = release.tag_name;
             let Ok(version) = Version::parse(tag.strip_prefix('v').unwrap_or(&tag)) else {
                 continue;
             };
-            if current.pre.is_empty() && !version.pre.is_empty() {
+            if !allow_prereleases && (release.prerelease || !version.pre.is_empty()) {
                 continue;
             }
             let order = precedence(version.clone());
@@ -119,21 +120,23 @@ async fn list(client: &Client, api: &str, current: &Version) -> Option<Update> {
 }
 
 fn precedence(mut version: Version) -> Version {
-    // Kadr publishes betaNN. Use a SemVer numeric identifier for NN when comparing.
+    // Compare compact tags such as alpha09 and beta10 by their numeric suffix.
     let mut identifiers = version.pre.splitn(2, '.');
     let first = identifiers.next().unwrap_or_default();
-    if let Some(number) = first.strip_prefix("beta")
+    if let Some((stage, number)) = ["alpha", "beta"]
+        .into_iter()
+        .find_map(|stage| first.strip_prefix(stage).map(|number| (stage, number)))
         && !number.is_empty()
         && number.bytes().all(|digit| digit.is_ascii_digit())
     {
         let digits = number.trim_start_matches('0');
         let digits = if digits.is_empty() { "0" } else { digits };
-        let mut normalized = format!("beta.{digits}");
+        let mut normalized = format!("{stage}.{digits}");
         if let Some(rest) = identifiers.next() {
             normalized.push('.');
             normalized.push_str(rest);
         }
-        version.pre = Prerelease::new(&normalized).expect("normalized numeric beta identifier");
+        version.pre = Prerelease::new(&normalized).expect("normalized prerelease identifier");
     }
     version
 }
@@ -224,19 +227,38 @@ mod tests {
     }
 
     #[test]
-    fn stable_build_filters_prereleases_and_beta_can_upgrade_to_stable() {
+    fn alpha_picks_highest_numeric_alpha_and_beta_can_upgrade_to_newer_alpha() {
         let releases = [r#"[
+            {"tag_name":"v0.2.0-alpha10","draft":false,"prerelease":true},
+            {"tag_name":"v0.2.0-alpha9","draft":false,"prerelease":true},
+            {"tag_name":"v0.1.0","draft":false,"prerelease":false}
+        ]"#];
+        for current in ["0.2.0-alpha09", "0.1.0-beta99"] {
+            assert_eq!(serve(&releases, current).unwrap().tag, "v0.2.0-alpha10");
+        }
+        assert!(serve(&releases, "0.2.0-alpha010").is_none());
+        assert_eq!(serve(&releases, "0.0.9").unwrap().tag, "v0.1.0");
+    }
+
+    #[test]
+    fn stable_build_filters_prereleases_and_preview_builds_can_upgrade_to_stable() {
+        let previews = r#"[
             {"tag_name":"0.2.0-beta01","draft":false,"prerelease":true},
             {"tag_name":"0.2.0-rc.1","draft":false,"prerelease":false},
             {"tag_name":"0.1.0","draft":false,"prerelease":false}
-        ]"#];
-        assert!(serve(&releases, "0.1.0").is_none());
+        ]"#;
+        let flagged = r#"[{"tag_name":"0.3.0","draft":false,"prerelease":true}]"#;
+        assert!(serve(&[previews, flagged], "0.1.0").is_none());
+        for current in ["0.2.0-alpha01", "0.2.0-beta01"] {
+            assert_eq!(serve(&[previews], current).unwrap().tag, "0.2.0-rc.1");
+        }
         let releases = [r#"[
             {"tag_name":"0.1.0-beta99","draft":false,"prerelease":true},
             {"tag_name":"0.1.0","draft":false,"prerelease":false}
         ]"#];
-        assert_eq!(serve(&releases, "0.1.0-beta01").unwrap().tag, "0.1.0");
-        assert_eq!(serve(&releases, "0.0.9").unwrap().tag, "0.1.0");
+        for current in ["0.1.0-alpha01", "0.1.0-beta01", "0.1.0-rc.1", "0.0.9"] {
+            assert_eq!(serve(&releases, current).unwrap().tag, "0.1.0");
+        }
     }
 
     #[test]
