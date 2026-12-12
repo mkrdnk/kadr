@@ -4,6 +4,7 @@ use crate::{Error, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayerPreference {
+    Kadr,
     Mpv,
     Vlc,
     Browser,

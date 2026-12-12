@@ -231,7 +231,9 @@ impl Desktop {
             return;
         };
         if matches!(command, Command::PlayDownload { .. }) {
-            if !self.playback_busy(view) {
+            if !self.playback_busy(view)
+                || view.browsing_during_playback() && !view.has_active_export()
+            {
                 self.start_player(command, view, cx);
             }
         } else if self.dispatch(command, view, cx) && matches!(action, DownloadAction::Refresh) {
@@ -286,7 +288,7 @@ impl Desktop {
     }
 
     fn launch(&mut self, command: Command, view: &mut KadrView, cx: &mut Context<KadrView>) {
-        if self.active || !self.playback_available() {
+        if self.active && !view.browsing_during_playback() || !self.playback_available() {
             return;
         }
         self.start_player(command, view, cx);
@@ -299,7 +301,7 @@ impl Desktop {
         view: &mut KadrView,
         cx: &mut Context<KadrView>,
     ) {
-        if self.active {
+        if self.active && !view.browsing_during_playback() {
             view.set_movie_watch_pending(false, cx);
             return;
         }
@@ -624,7 +626,7 @@ pub fn attach(
                     }
                 }
                 UiEvent::OpenMedia(id) | UiEvent::OpenDownloadedMedia(id) => {
-                    if state.playback_busy(view) {
+                    if state.playback_busy(view) && !view.browsing_during_playback() {
                         view.set_detail_error(
                             crate::interface_language(cx).text(
                                 "Сначала остановите текущую сессию.",
@@ -741,7 +743,7 @@ pub fn attach(
                 | UiEvent::OpenCollection(id)
                 | UiEvent::ResumeLibrary(id)
                 | UiEvent::OpenNextEpisode(id) => {
-                    if state.active {
+                    if state.active && !view.browsing_during_playback() {
                         return;
                     }
                     state.invalidate_source(view, cx);
@@ -823,7 +825,7 @@ pub fn attach(
                 }
                 UiEvent::WatchSource(index) => {
                     let resume = state.watch_resume;
-                    if !state.active
+                    if (!state.active || view.browsing_during_playback())
                         && state.start_player(
                             Command::WatchSourceWithOverrides {
                                 index: *index,
@@ -849,7 +851,7 @@ pub fn attach(
                 }
                 UiEvent::SelectEpisode { season, number }
                 | UiEvent::AssignEpisode { season, number } => {
-                    if state.active {
+                    if state.active && !view.browsing_during_playback() {
                         return;
                     }
                     state.source_requests.begin();
@@ -863,7 +865,7 @@ pub fn attach(
                     }
                 }
                 UiEvent::ChooseSource(index) | UiEvent::ChooseTorrentFile(index) => {
-                    if state.active {
+                    if state.active && !view.browsing_during_playback() {
                         return;
                     }
                     state.source_requests.begin();
@@ -926,15 +928,48 @@ pub fn attach(
                         cx,
                     );
                 }
+                UiEvent::Player { id, action } => {
+                    let command = match action {
+                        kadr_ui::PlayerAction::TorrentSubtitle(file) => Command::EmbeddedSubtitle {
+                            id: *id,
+                            file: *file,
+                        },
+                        action => Command::EmbeddedControl {
+                            id: *id,
+                            control: models::embedded_control(action),
+                        },
+                    };
+                    state.dispatch(command, view, cx);
+                }
+                UiEvent::SetPlayerScale(scale) => {
+                    let Desktop {
+                        preferences,
+                        backend,
+                        ..
+                    } = &mut *state;
+                    preferences.patch_app_state(AppStatePatch::EmbeddedScale(*scale), backend);
+                }
+                UiEvent::RetryPlayer(id) => {
+                    if view.failed_player() && !state.active && !view.is_preparing() {
+                        state.start_player(Command::RetryEmbedded(*id), view, cx);
+                    }
+                }
+                UiEvent::OpenInKadrFromAuto => {
+                    state.dispatch(
+                        Command::OpenIn(kadr_engine::PlayerPreference::Kadr),
+                        view,
+                        cx,
+                    );
+                }
                 UiEvent::OpenIn(player) => {
-                    let command = Command::OpenIn(models::preference(*player));
+                    let command = models::open_in(*player);
                     if state.active {
                         state.source_requests.begin();
                         if state.dispatch(command, view, cx) {
                             view.set_status(
                                 UiStatus::info(kadr_ui::UiText::localized(
-                                    "Смена внешнего плеера…",
-                                    "Switching external players…",
+                                    "Смена плеера…",
+                                    "Switching players…",
                                 )),
                                 cx,
                             );
@@ -1236,6 +1271,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
         Event::AppState(app_state) => {
             state.preferences.acknowledge_app_state(app_state);
             view.set_sidebar_collapsed(app_state.sidebar_collapsed, cx);
+            view.set_player_scale(app_state.embedded.scale, cx);
         }
         Event::Status(level, message) => {
             view.set_status(
@@ -1261,11 +1297,49 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             }
         }
         Event::PlaybackStopped => {
+            view.dismiss_player(cx);
             state.next_episode = NextEpisodeTransition::Idle;
             state.playing_download = false;
             view.set_next_episode(None, cx);
             state.set_playback_active(false, view, cx);
         }
+        Event::AutoPlayerUnavailable(unavailable) => {
+            view.set_auto_player_unavailable(unavailable, cx)
+        }
+        Event::EmbeddedOpened(player) => {
+            let frames = player.surface.clone();
+            view.open_player(
+                player.id,
+                kadr_ui::PlayerMedia {
+                    title: player.title,
+                    id: player.media_id,
+                    episode: player.episode,
+                    source: player.source,
+                },
+                player
+                    .subtitles
+                    .into_iter()
+                    .map(|subtitle| (subtitle.id, subtitle.name))
+                    .collect(),
+                move || {
+                    frames.take_frame().map(|frame| kadr_ui::PlayerFrame {
+                        width: frame.width,
+                        height: frame.height,
+                        bgra: frame.bgra,
+                    })
+                },
+                move |visible| player.surface.set_visible(visible),
+                cx,
+            );
+        }
+        Event::EmbeddedUpdated {
+            id,
+            state,
+            subtitle_pending,
+        } => {
+            view.update_player(id, models::embedded_state(state, subtitle_pending), cx);
+        }
+        Event::EmbeddedEnded { id, completed } => view.end_player(id, completed, cx),
         Event::NextEpisode(offer) => view.set_next_episode(offer.map(models::next_episode), cx),
         Event::NextEpisodeTransition { id, accepted } => {
             state.acknowledge_next_episode(&id, accepted, view, cx);
@@ -1278,7 +1352,9 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
         Event::PlaybackFailed(message) => {
             state.movie_choice = MovieChoice::Explicit;
             view.set_playback_error(message, cx);
-            if !matches!(state.next_episode, NextEpisodeTransition::Switching { .. }) {
+            if !view.failed_player()
+                && !matches!(state.next_episode, NextEpisodeTransition::Switching { .. })
+            {
                 view.show_source_overlay(cx);
             }
         }

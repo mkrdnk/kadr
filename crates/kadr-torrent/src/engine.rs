@@ -22,6 +22,7 @@ use librqbit::{
     ListenerOptions, ManagedTorrent, Session, SessionOptions, TorrentStatsState,
     limits::LimitsConfig,
 };
+use tokio::io::AsyncReadExt;
 pub use tokio_util::sync::CancellationToken;
 use unicode_normalization::UnicodeNormalization;
 
@@ -664,6 +665,40 @@ impl PlaybackTorrent {
             unpause_handle(&self.lease, &self.handle).await?;
         }
         Ok(())
+    }
+
+    /// Read a small ancillary file through the same verified piece store.
+    /// The caller reserves all writable piece coverage before opening this stream.
+    pub async fn read_sidecar(&self, file_id: usize, max_bytes: u64) -> Result<Vec<u8>> {
+        self.ensure_running()?;
+        let file = &self.layout.selected(file_id)?.file;
+        if file_id == self.selected_file || file.len == 0 || file.len > max_bytes {
+            bail!("invalid ancillary file selection");
+        }
+        let read = async {
+            let stream = self
+                .handle
+                .clone()
+                .stream(file_id)
+                .await
+                .map_err(|_| anyhow!("cannot initialize ancillary stream"))?;
+            let mut bytes = Vec::with_capacity(file.len as usize);
+            stream
+                .take(file.len)
+                .read_to_end(&mut bytes)
+                .await
+                .map_err(|_| anyhow!("cannot read ancillary stream"))?;
+            if bytes.len() as u64 != file.len {
+                bail!("incomplete ancillary file");
+            }
+            Ok(bytes)
+        };
+        let stopped = self.lease.session.cancellation_token();
+        tokio::select! {
+            biased;
+            () = stopped.cancelled() => bail!("torrent stopped"),
+            result = read => result,
+        }
     }
 
     /// Full selected file readiness, suitable for copying to permanent storage.

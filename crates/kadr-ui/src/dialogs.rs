@@ -83,13 +83,14 @@ impl KadrView {
         cx: &mut Context<Self>,
     ) -> Div {
         let palette = self.palette;
+        let max_width = if self.player.is_some() { 640. } else { 500. };
         div()
             .flex()
             .flex_col()
             .absolute()
             .right(px(12.))
             .bottom(px(10.))
-            .w(px((width - 24.).clamp(0., 500.)))
+            .w(px((width - 24.).clamp(0., max_width)))
             .rounded(px(7.))
             .bg(rgb(palette.elevated))
             .shadow_md()
@@ -156,6 +157,21 @@ impl KadrView {
                         |content, summary| content.child(body(palette, summary).truncate()),
                     ),
             )
+            .when(self.auto_player_unavailable, |bar| {
+                bar.child(
+                    self.button(
+                        "auto-open-in-kadr",
+                        self.language().text("Открыть в Kadr", "Open in Kadr"),
+                        Command::Emit(UiEvent::OpenInKadrFromAuto),
+                        true,
+                        !self.model.session_stopping,
+                        cx,
+                    )
+                    .px(px(8.))
+                    .h(px(32.))
+                    .flex_shrink_0(),
+                )
+            })
             .child(
                 self.button(
                     "session-details",
@@ -173,19 +189,21 @@ impl KadrView {
                 .flex_shrink_0()
                 .h(px(32.)),
             )
-            .child(
-                self.button(
-                    "stop-session",
-                    self.language().text("Стоп", "Stop"),
-                    Command::Emit(UiEvent::Stop),
-                    false,
-                    self.model.accepts(&UiEvent::Stop),
-                    cx,
+            .when(self.player.is_none() || self.model.export_active(), |bar| {
+                bar.child(
+                    self.button(
+                        "stop-session",
+                        self.language().text("Стоп", "Stop"),
+                        Command::Emit(UiEvent::Stop),
+                        false,
+                        self.model.accepts(&UiEvent::Stop),
+                        cx,
+                    )
+                    .flex_shrink_0()
+                    .bg(rgb(palette.panel))
+                    .h(px(32.)),
                 )
-                .flex_shrink_0()
-                .bg(rgb(palette.panel))
-                .h(px(32.)),
-            )
+            })
     }
 
     fn session_details(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -344,7 +362,7 @@ fn export_summary(language: Language, transfer: &TransferView) -> Option<String>
     }
 }
 
-fn session_metrics(language: Language, transfer: &TransferView) -> Vec<String> {
+pub(super) fn session_metrics(language: Language, transfer: &TransferView) -> Vec<String> {
     let volume = |bytes_received: Option<u64>| {
         bytes_received.map_or_else(|| "—".into(), |value| bytes(language, value))
     };

@@ -557,8 +557,9 @@ impl SettingsWindow {
             .child(body(palette, self.language().text("Авто запускает mpv, а при его отсутствии — VLC.", "Auto opens mpv, or VLC if mpv is unavailable.")))
             .child(self.choices([
                 ("player-auto", self.language().text("Авто", "Auto"), player == SettingsPlayer::Auto, SettingsChange::Player(SettingsPlayer::Auto)),
+                ("player-kadr", "Kadr", player == SettingsPlayer::Kadr, SettingsChange::Player(SettingsPlayer::Kadr)),
                 ("player-mpv", "mpv", player == SettingsPlayer::Mpv, SettingsChange::Player(SettingsPlayer::Mpv)),
-                ("player-vlc", "VLC", player == SettingsPlayer::Vlc, SettingsChange::Player(SettingsPlayer::Vlc)),
+                ("player-vlc", "vlc", player == SettingsPlayer::Vlc, SettingsChange::Player(SettingsPlayer::Vlc)),
                 ("player-browser", self.language().text("Браузер", "Browser"), player == SettingsPlayer::Browser, SettingsChange::Player(SettingsPlayer::Browser)),
             ], cx))
             .when(player == SettingsPlayer::Browser, |row| {

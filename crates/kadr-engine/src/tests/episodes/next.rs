@@ -466,3 +466,96 @@ fn startup_reservation_reuses_shared_ranges_without_recharging_them() {
     assert_eq!(reused.active_leases, 1);
     drop(current);
 }
+
+#[test]
+#[ignore = "requires FFmpeg, libmpv via KADR_LIBMPV and loopback BitTorrent"]
+fn real_embedded_torrent_subtitles_and_live_next_episode() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = paths(root.path());
+    let video = generate_video(&root.path().join("clip.mp4"));
+    let torrent = root.path().join("embedded.torrent");
+    let source = seed(
+        &root.path().join("seed"),
+        &[
+            ("Own.S01E01.mp4", video.clone()),
+            ("Own.S02E01.mp4", video),
+            (
+                "Own.S01E01.en.srt",
+                b"1\n00:00:00,000 --> 00:00:15,000\nKadr test\n".to_vec(),
+            ),
+        ],
+        &torrent,
+    );
+    configure(&paths, 8 * 1024 * 1024, true);
+    let (current, next) = prepare_episode_order(&paths, &torrent);
+    let (backend, events) = Engine::start_with_network(
+        Some(paths.clone()),
+        true,
+        Some(EngineOptions {
+            network_enabled: true,
+            discovery_enabled: false,
+            initial_peers: vec![source.address()],
+            download_limit: TorrentRate::Bps(1024 * 1024),
+            upload_limit: TorrentRate::Paused,
+            peer_limit: 1,
+        }),
+    )
+    .unwrap();
+    let mut app = App { backend, events };
+    app.ready();
+    app.command(Command::OpenLibrary(library_id(&current)));
+    app.selected();
+    app.command(Command::OpenIn(PlayerPreference::Kadr));
+    let Event::EmbeddedOpened(opened) = app.wait("embedded player opened", |event| {
+        matches!(event, Event::EmbeddedOpened(_))
+    }) else {
+        unreachable!()
+    };
+    assert_eq!(opened.subtitles.len(), 1);
+    let session = opened.id;
+    opened.surface.set_visible(false);
+    app.command(Command::EmbeddedSubtitle {
+        id: session,
+        file: opened.subtitles[0].id,
+    });
+    app.wait_for(
+        Duration::from_secs(12),
+        "verified torrent subtitle selected",
+        |event| {
+            matches!(event, Event::EmbeddedUpdated { id, state, .. } if *id == session
+            && state.tracks.iter().any(|track| track.subtitle && track.selected))
+        },
+    );
+
+    let id = library_id(&next);
+    let storage = Storage::open_default(&paths).unwrap();
+    next_state(&mut app, &next, NextEpisodeState::Ready);
+    app.command(Command::PlayNextEpisode(id.clone()));
+    app.wait("live next accepted", |event| {
+        matches!(event, Event::NextEpisodeTransition { id: found, accepted: true } if found == &id)
+    });
+    let Event::EmbeddedOpened(opened) = app.wait("the next episode also uses Kadr", |event| {
+        matches!(event, Event::EmbeddedOpened(_))
+    }) else {
+        unreachable!()
+    };
+    assert_ne!(opened.id, session);
+    assert!(
+        opened
+            .subtitles
+            .iter()
+            .all(|subtitle| subtitle.name.ends_with(".srt"))
+    );
+    let last = storage.load_progress(&current).unwrap().unwrap();
+    assert_eq!(last.origin, ProgressOrigin::Kadr);
+    assert!(last.position_seconds > 0. && !last.completed);
+    app.command(Command::EmbeddedControl {
+        id: session,
+        control: EmbeddedControl::TogglePause,
+    });
+    app.wait("the stale pause did not affect the new session", |event| {
+        matches!(event, Event::EmbeddedUpdated { id, state, .. } if *id == opened.id && !state.paused
+            && state.position.is_some_and(|position| position > 0.5))
+    });
+    app.stopped();
+}

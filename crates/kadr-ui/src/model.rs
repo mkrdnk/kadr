@@ -63,19 +63,23 @@ impl Section {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PlayerChoice {
+    Auto,
     #[default]
     Mpv,
+    Kadr,
     Vlc,
     Browser,
 }
 
 impl PlayerChoice {
-    pub const ALL: [Self; 3] = [Self::Mpv, Self::Vlc, Self::Browser];
+    pub const ALL: [Self; 5] = [Self::Auto, Self::Kadr, Self::Mpv, Self::Vlc, Self::Browser];
 
     pub fn label(self, language: Language) -> &'static str {
         match self {
+            Self::Auto => language.text("Авто", "Auto"),
+            Self::Kadr => "Kadr",
             Self::Mpv => "mpv",
-            Self::Vlc => "VLC",
+            Self::Vlc => "vlc",
             Self::Browser => language.text("Браузер", "Browser"),
         }
     }
@@ -235,6 +239,13 @@ impl SectionState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiEvent {
+    Player {
+        id: u64,
+        action: crate::PlayerAction,
+    },
+    OpenInKadrFromAuto,
+    RetryPlayer(u64),
+    SetPlayerScale(u8),
     PasteSource,
     OpenTorrent,
     AddImportedTorrent(String),
@@ -622,6 +633,7 @@ pub enum RateLimit {
 }
 
 pub(crate) struct ShellModel {
+    pub(crate) embedded: bool,
     pub section: Section,
     pub states: [SectionState; Section::ALL.len()],
     pub default_player: PlayerChoice,
@@ -680,6 +692,7 @@ impl Default for ShellModel {
                     _ => crate::CATALOG_NOT_LOADED,
                 })
             }),
+            embedded: false,
             default_player: PlayerChoice::Mpv,
             source: None,
             playback_available: false,
@@ -716,7 +729,7 @@ impl Default for ShellModel {
 
 impl ShellModel {
     pub(crate) fn can_open_resume(&self) -> bool {
-        !self.playback_active && !self.preparing
+        (!self.playback_active || self.embedded) && !self.preparing
     }
 
     pub(crate) fn can_add_imported_torrent(&self) -> bool {
@@ -727,7 +740,7 @@ impl ShellModel {
         self.playback_available
             && self.source.is_some()
             && !self.movie_watch_pending
-            && !self.playback_active
+            && (!self.playback_active || self.embedded)
             && !self.preparing
             && (self.discovering()
                 || !matches!(
@@ -757,18 +770,21 @@ impl ShellModel {
     }
 
     pub(super) fn can_play_next_episode(&self, id: &str) -> bool {
-        !self.playback_active
-            && !self.preparing
+        !self.preparing
             && !self.session_stopping
             && !self.export_active()
-            && self
-                .next_episode
-                .as_ref()
-                .is_some_and(|episode| episode.id == id)
+            && self.next_episode.as_ref().is_some_and(|episode| {
+                episode.id == id
+                    && if self.embedded {
+                        episode.state == NextEpisodeState::Ready
+                    } else {
+                        !self.playback_active
+                    }
+            })
     }
 
     pub(super) fn can_open_media(&self, id: &str, in_catalog: impl FnOnce() -> bool) -> bool {
-        !self.playback_active
+        (!self.playback_active || self.embedded)
             && !self.preparing
             && (self
                 .movies
@@ -784,9 +800,9 @@ impl ShellModel {
         match event {
             UiEvent::Play | UiEvent::PlayFromStart => self.can_play(),
             UiEvent::PlayNextEpisode(id) => self.can_play_next_episode(id),
-            UiEvent::Stop => self.session_visible() && !self.session_stopping,
+            UiEvent::Stop => (self.session_visible() || self.embedded) && !self.session_stopping,
             UiEvent::PasteSource | UiEvent::OpenTorrent => {
-                !self.playback_active
+                (!self.playback_active || self.embedded)
                     && !self.preparing
                     && !self.movie_watch_pending
                     && (self.discovering()
@@ -813,13 +829,13 @@ impl ShellModel {
             }
             UiEvent::ChooseTorrentFile(index) => {
                 self.files.iter().any(|row| row.index == *index)
-                    && !self.playback_active
+                    && (!self.playback_active || self.embedded)
                     && !self.preparing
                     && !self.movie_watch_pending
             }
             UiEvent::AssignEpisode { .. } => {
                 self.selected_file.is_some()
-                    && !self.playback_active
+                    && (!self.playback_active || self.embedded)
                     && !self.preparing
                     && !self.movie_watch_pending
             }
@@ -837,7 +853,7 @@ impl ShellModel {
             }
             UiEvent::ToggleFavorite => self.media.is_some(),
             UiEvent::SelectEpisode { season, number } => {
-                !self.playback_active
+                (!self.playback_active || self.embedded)
                     && !self.preparing
                     && self.media.as_ref().is_some_and(|media| {
                         media

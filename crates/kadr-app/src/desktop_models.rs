@@ -91,12 +91,15 @@ pub(super) fn playback_overrides(
     }
 }
 
-pub(super) fn preference(player: PlayerChoice) -> PlayerPreference {
-    match player {
+pub(super) fn open_in(player: PlayerChoice) -> kadr_engine::Command {
+    let preference = match player {
+        PlayerChoice::Auto => return kadr_engine::Command::OpenInAuto,
+        PlayerChoice::Kadr => PlayerPreference::Kadr,
         PlayerChoice::Mpv => PlayerPreference::Mpv,
         PlayerChoice::Vlc => PlayerPreference::Vlc,
         PlayerChoice::Browser => PlayerPreference::Browser,
-    }
+    };
+    kadr_engine::Command::OpenIn(preference)
 }
 
 pub(super) fn source_kind(kind: Option<SourceKind>) -> UiSourceKind {
@@ -965,5 +968,91 @@ mod tests {
     #[test]
     fn saved_local_video_is_not_labeled_as_http_or_torrent() {
         assert_eq!(source_kind(None), UiSourceKind::LocalFile);
+    }
+}
+
+pub(super) fn embedded_control(action: &kadr_ui::PlayerAction) -> kadr_engine::EmbeddedControl {
+    use kadr_engine::EmbeddedControl as Engine;
+    use kadr_ui::PlayerAction as Ui;
+    match *action {
+        Ui::TogglePause => Engine::TogglePause,
+        Ui::Seek(position) => Engine::Seek(position as f64 / 1000.),
+        Ui::SeekRelative(delta) => Engine::SeekRelative(f64::from(delta)),
+        Ui::Volume(volume) => Engine::Volume(f64::from(volume)),
+        Ui::ToggleMute => Engine::ToggleMute,
+        Ui::Speed(percent) => Engine::Speed(f64::from(percent) / 100.),
+        Ui::CaptionScale(percent) => Engine::CaptionScale(f64::from(percent) / 100.),
+        Ui::CaptionPosition(percent) => Engine::CaptionPosition(percent),
+        Ui::Audio(track) => Engine::Audio(track),
+        Ui::Subtitle(track) => Engine::Subtitle(track),
+        Ui::TorrentSubtitle(_) => unreachable!("subtitle downloads are dispatched separately"),
+    }
+}
+
+pub(super) fn embedded_state(
+    state: kadr_engine::EmbeddedState,
+    subtitle_pending: Option<usize>,
+) -> kadr_ui::PlayerState {
+    let diagnostics = [
+        state.video_size.map(|(w, h)| format!("{w} × {h}")),
+        state.video_codec,
+        state.audio_codec,
+        state.fps.map(|fps| format!("{fps:.2} FPS")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    kadr_ui::PlayerState {
+        loaded: state.loaded,
+        failed: state.failed,
+        seeking: state.seeking,
+        buffered: state.buffered,
+        chapters: state.chapters,
+        speed: state.speed,
+        caption_scale: state.caption_scale,
+        dropped_frames: state.dropped_frames,
+        buffer_seconds: state.buffer_seconds,
+        diagnostics,
+        position: state.position,
+        duration: state.duration,
+        seekable: state.seekable,
+        paused: state.paused,
+        muted: state.muted,
+        buffering: state.buffering,
+        volume: state.volume,
+        subtitle_pending,
+        subtitle_error: state.subtitle_error,
+        tracks: state
+            .tracks
+            .into_iter()
+            .map(|track| {
+                let mut name = match (track.title, track.language) {
+                    (Some(title), Some(language)) => format!("{title} · {language}"),
+                    (Some(name), None) | (None, Some(name)) => name,
+                    (None, None) => format!("#{}", track.id),
+                };
+                for detail in [
+                    (!track.subtitle).then_some(track.codec).flatten(),
+                    track
+                        .channels
+                        .filter(|channels| *channels > 0)
+                        .map(|channels| format!("{channels} ch")),
+                    track.forced.then(|| "Forced".into()),
+                    track.hearing_impaired.then(|| "SDH".into()),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    name.push_str(" · ");
+                    name.push_str(&detail);
+                }
+                kadr_ui::PlayerTrack {
+                    id: track.id,
+                    subtitle: track.subtitle,
+                    selected: track.selected,
+                    name,
+                }
+            })
+            .collect(),
     }
 }

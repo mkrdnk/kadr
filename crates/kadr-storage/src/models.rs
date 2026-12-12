@@ -278,6 +278,7 @@ pub struct LibraryEntry {
 /// has no position contract and is rejected by save_progress.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProgressOrigin {
+    Kadr,
     Mpv,
     Vlc,
     Browser,

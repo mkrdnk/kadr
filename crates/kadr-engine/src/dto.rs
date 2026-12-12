@@ -6,6 +6,7 @@ use kadr_core::source::SourceKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayerPreference {
+    Kadr,
     Mpv,
     Vlc,
     Browser,
@@ -14,6 +15,7 @@ pub enum PlayerPreference {
 impl PlayerPreference {
     pub(crate) fn from_storage(value: kadr_storage::PlayerPreference) -> Self {
         match value {
+            kadr_storage::PlayerPreference::Kadr => Self::Kadr,
             kadr_storage::PlayerPreference::Mpv => Self::Mpv,
             kadr_storage::PlayerPreference::Vlc => Self::Vlc,
             kadr_storage::PlayerPreference::Browser => Self::Browser,
@@ -22,6 +24,7 @@ impl PlayerPreference {
 
     pub(crate) fn into_storage(self) -> kadr_storage::PlayerPreference {
         match self {
+            Self::Kadr => kadr_storage::PlayerPreference::Kadr,
             Self::Mpv => kadr_storage::PlayerPreference::Mpv,
             Self::Vlc => kadr_storage::PlayerPreference::Vlc,
             Self::Browser => kadr_storage::PlayerPreference::Browser,
@@ -426,6 +429,7 @@ mod tests {
     #[test]
     fn settings_roundtrip_preserves_all_variants_and_fields() {
         let players = [
+            PlayerPreference::Kadr,
             PlayerPreference::Mpv,
             PlayerPreference::Vlc,
             PlayerPreference::Browser,
@@ -459,6 +463,7 @@ mod tests {
                             assert_eq!(
                                 stored.default_player,
                                 match player {
+                                    PlayerPreference::Kadr => kadr_storage::PlayerPreference::Kadr,
                                     PlayerPreference::Mpv => kadr_storage::PlayerPreference::Mpv,
                                     PlayerPreference::Vlc => kadr_storage::PlayerPreference::Vlc,
                                     PlayerPreference::Browser => {

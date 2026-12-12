@@ -458,6 +458,18 @@ fn only_safe_replay_fields_reach_the_database_or_debug_output() {
     );
 }
 
+fn drop_embedded_preferences(connection: &Connection) {
+    connection
+        .execute_batch(
+            "ALTER TABLE app_state DROP COLUMN player_volume;
+         ALTER TABLE app_state DROP COLUMN player_muted;
+         ALTER TABLE app_state DROP COLUMN player_speed;
+         ALTER TABLE app_state DROP COLUMN caption_scale;
+         ALTER TABLE app_state DROP COLUMN player_scale;",
+        )
+        .unwrap();
+}
+
 #[test]
 fn v15_library_and_settings_survive_and_new_paths_round_trip() {
     let dir = tempfile::tempdir().unwrap();
@@ -491,6 +503,7 @@ fn v15_library_and_settings_survive_and_new_paths_round_trip() {
 
     let old = Connection::open(paths.database_path()).unwrap();
     common::drop_download_schema(&old);
+    drop_embedded_preferences(&old);
     old.pragma_update(None, "user_version", 15).unwrap();
     drop(old);
     let mut storage = Storage::open_default(&paths).unwrap();
@@ -499,6 +512,10 @@ fn v15_library_and_settings_survive_and_new_paths_round_trip() {
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(
+        storage.load_app_state().unwrap().embedded,
+        kadr_storage::EmbeddedPreferences::default()
+    );
     assert_eq!(
         storage
             .library_target(&first.target)
@@ -584,6 +601,7 @@ fn v16_collection_keeps_explicit_entries_and_ready_copies_separate_from_history(
     drop(store);
 
     let raw = Connection::open(&db).unwrap();
+    drop_embedded_preferences(&raw);
     raw.execute_batch(
         "DROP TABLE hidden_collection_copies; DROP TABLE added_torrents; PRAGMA user_version = 16;",
     )

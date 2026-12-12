@@ -106,6 +106,7 @@ pub(super) fn encode(settings: &UserSettings) -> DocumentMut {
         "player",
         value(match settings.default_player {
             PlayerChoice::Auto => "auto",
+            PlayerChoice::Explicit(PlayerPreference::Kadr) => "kadr",
             PlayerChoice::Explicit(PlayerPreference::Mpv) => "mpv",
             PlayerChoice::Explicit(PlayerPreference::Vlc) => "vlc",
             PlayerChoice::Explicit(PlayerPreference::Browser) => "browser",
@@ -221,6 +222,7 @@ fn parse_integer<T: TryFrom<i64>>(item: &Item) -> Option<T> {
 fn parse_player(item: &Item) -> Option<PlayerChoice> {
     Some(match item.as_str()? {
         "auto" => PlayerChoice::Auto,
+        "kadr" => PlayerChoice::Explicit(PlayerPreference::Kadr),
         "mpv" => PlayerChoice::Explicit(PlayerPreference::Mpv),
         "vlc" => PlayerChoice::Explicit(PlayerPreference::Vlc),
         "browser" => PlayerChoice::Explicit(PlayerPreference::Browser),

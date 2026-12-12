@@ -59,11 +59,33 @@ impl WindowBounds {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EmbeddedPreferences {
+    pub volume: u8,
+    pub muted: bool,
+    pub speed: u16,
+    pub caption_scale: u16,
+    pub scale: u8,
+}
+
+impl Default for EmbeddedPreferences {
+    fn default() -> Self {
+        Self {
+            volume: 100,
+            muted: false,
+            speed: 100,
+            caption_scale: 100,
+            scale: 0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AppState {
     pub sidebar_collapsed: bool,
     pub settings_window_bounds: Option<WindowBounds>,
     pub settings_section: SettingsSection,
+    pub embedded: EmbeddedPreferences,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,6 +93,8 @@ pub enum AppStatePatch {
     SidebarCollapsed(bool),
     SettingsWindowBounds(Option<WindowBounds>),
     SettingsSection(SettingsSection),
+    EmbeddedControls(EmbeddedPreferences),
+    EmbeddedScale(u8),
 }
 
 impl Storage {
@@ -105,6 +129,24 @@ impl Storage {
                     ],
                 )?;
             }
+            AppStatePatch::EmbeddedControls(preferences) => {
+                transaction.execute(
+                    "UPDATE app_state SET player_volume = ?1, player_muted = ?2,
+                        player_speed = ?3, caption_scale = ?4 WHERE singleton = 1",
+                    params![
+                        preferences.volume,
+                        preferences.muted,
+                        preferences.speed,
+                        preferences.caption_scale
+                    ],
+                )?;
+            }
+            AppStatePatch::EmbeddedScale(scale) => {
+                transaction.execute(
+                    "UPDATE app_state SET player_scale = ?1 WHERE singleton = 1",
+                    [scale],
+                )?;
+            }
             AppStatePatch::SettingsSection(section) => {
                 transaction.execute(
                     "UPDATE app_state SET settings_section = ?1 WHERE singleton = 1",
@@ -119,9 +161,10 @@ impl Storage {
 }
 
 fn read_state(connection: &Connection) -> Result<AppState> {
-    let (sidebar, x, y, width, height, section) = connection.query_row(
+    let (sidebar, x, y, width, height, section, embedded) = connection.query_row(
         "SELECT settings.sidebar_collapsed, settings_x, settings_y,
-                settings_width, settings_height, settings_section
+                settings_width, settings_height, settings_section,
+                player_volume, player_muted, player_speed, caption_scale, player_scale
          FROM settings JOIN app_state USING (singleton) WHERE singleton = 1",
         [],
         |row| {
@@ -132,6 +175,13 @@ fn read_state(connection: &Connection) -> Result<AppState> {
                 row.get::<_, Option<f32>>(3)?,
                 row.get::<_, Option<f32>>(4)?,
                 row.get::<_, String>(5)?,
+                EmbeddedPreferences {
+                    volume: row.get(6)?,
+                    muted: row.get(7)?,
+                    speed: row.get(8)?,
+                    caption_scale: row.get(9)?,
+                    scale: row.get(10)?,
+                },
             ))
         },
     )?;
@@ -159,6 +209,7 @@ fn read_state(connection: &Connection) -> Result<AppState> {
         },
         settings_window_bounds: bounds,
         settings_section: SettingsSection::from_key(&section)?,
+        embedded,
     })
 }
 
@@ -192,6 +243,17 @@ pub(crate) fn mark_legacy_settings(connection: &Connection) -> Result<()> {
         "UPDATE app_state SET settings_file_state = 'legacy'
          WHERE singleton = 1 AND settings_file_state = 'fresh'",
         [],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn migrate_embedded_preferences(connection: &Connection) -> Result<()> {
+    connection.execute_batch(
+        "ALTER TABLE app_state ADD COLUMN player_volume INTEGER NOT NULL DEFAULT 100 CHECK(player_volume BETWEEN 0 AND 100);
+         ALTER TABLE app_state ADD COLUMN player_muted INTEGER NOT NULL DEFAULT 0 CHECK(player_muted IN (0, 1));
+         ALTER TABLE app_state ADD COLUMN player_speed INTEGER NOT NULL DEFAULT 100 CHECK(player_speed BETWEEN 25 AND 400);
+         ALTER TABLE app_state ADD COLUMN caption_scale INTEGER NOT NULL DEFAULT 100 CHECK(caption_scale BETWEEN 50 AND 200);
+         ALTER TABLE app_state ADD COLUMN player_scale INTEGER NOT NULL DEFAULT 0 CHECK(player_scale BETWEEN 0 AND 2);",
     )?;
     Ok(())
 }

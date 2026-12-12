@@ -13,6 +13,9 @@ mod source;
 #[cfg(unix)]
 pub mod players;
 
+#[cfg(unix)]
+pub mod embedded;
+
 pub use download::HttpDownload;
 pub use remote::{RemoteSource, ResumableHttp};
 pub use server::{Server, ServerOptions};

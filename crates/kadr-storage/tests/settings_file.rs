@@ -419,6 +419,19 @@ fn app_state_survives_toml_recovery_and_does_not_depend_on_legacy_config() {
             })))
             .is_err()
     );
+    let embedded = kadr_storage::EmbeddedPreferences {
+        volume: 45,
+        muted: true,
+        speed: 125,
+        caption_scale: 150,
+        scale: 1,
+    };
+    store
+        .patch_app_state(AppStatePatch::EmbeddedControls(embedded))
+        .unwrap();
+    store
+        .patch_app_state(AppStatePatch::EmbeddedScale(embedded.scale))
+        .unwrap();
     fs::write(file.path(), b"broken TOML").unwrap();
     file.reset(&mut store).unwrap();
     drop(store);
@@ -430,6 +443,7 @@ fn app_state_survives_toml_recovery_and_does_not_depend_on_legacy_config() {
             sidebar_collapsed: true,
             settings_window_bounds: Some(bounds),
             settings_section: SettingsSection::Network,
+            embedded,
         }
     );
     assert!(store.load_settings().unwrap().sidebar_collapsed);

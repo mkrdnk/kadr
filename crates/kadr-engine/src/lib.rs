@@ -44,6 +44,9 @@ pub use dto::{
 };
 pub use kadr_catalog::BrowseCatalog;
 pub use kadr_core::source;
+pub use kadr_media::embedded::{
+    Control as EmbeddedControl, State as EmbeddedState, Surface as EmbeddedSurface,
+};
 pub use kadr_storage::{
     AppState, AppStatePatch, Language, ResumeAction, SettingsSection, SourcePreferences,
     TorznabConfig, WindowBounds,
@@ -52,6 +55,7 @@ pub use settings::{
     CacheLimit, PlaybackOverrides, PlayerChoice, SettingsPatch, SettingsResult, SettingsState,
     SubtitlePreference, ThemePreference, UserSettings,
 };
+pub use worker::embedded::{EmbeddedPlayback, TorrentSubtitle};
 
 /// Provider-neutral metadata, without actionable source descriptors.
 ///
@@ -203,6 +207,17 @@ pub enum Event {
     SidebarCollapsed(bool),
     Status(Level, String),
     PlaybackActive(bool),
+    EmbeddedOpened(EmbeddedPlayback),
+    EmbeddedUpdated {
+        id: u64,
+        state: EmbeddedState,
+        subtitle_pending: Option<usize>,
+    },
+    EmbeddedEnded {
+        id: u64,
+        completed: bool,
+    },
+    AutoPlayerUnavailable(bool),
     PlaybackFailed(String),
     PlaybackStopped,
     NextEpisode(Option<NextEpisode>),
@@ -409,6 +424,16 @@ pub enum Command {
     },
     Stop,
     OpenIn(PlayerPreference),
+    OpenInAuto,
+    EmbeddedControl {
+        id: u64,
+        control: EmbeddedControl,
+    },
+    RetryEmbedded(u64),
+    EmbeddedSubtitle {
+        id: u64,
+        file: usize,
+    },
     SaveTo(PathBuf),
     FindDownloadSources {
         request: u64,
@@ -757,6 +782,7 @@ impl Engine {
                 self.source_stop.clone()
             }
             Command::Play { .. }
+            | Command::RetryEmbedded(_)
             | Command::PlayWithPreferences { .. }
             | Command::PlayWithOverrides { .. }
             | Command::WatchRelease(_)
@@ -784,7 +810,7 @@ impl Engine {
                 }
                 self.next_episode_stop.clone()
             }
-            Command::OpenIn(_) => {
+            Command::OpenIn(_) | Command::OpenInAuto => {
                 if self.playback_stop.is_cancelled() {
                     self.playback_stop = self.shutdown.child_token();
                 }

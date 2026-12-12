@@ -30,42 +30,53 @@ pub(crate) fn frame(
     content: impl IntoElement,
     close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
-    let frame = div().size_full();
-    let Some(tiling) = client_decorations(window) else {
-        return frame.child(content);
+    if !has_client_decorations(window) {
+        return div().size_full().child(content);
+    }
+
+    resize_frame(
+        window,
+        div()
+            .size_full()
+            .relative()
+            .pt(px(TITLE_BAR_HEIGHT))
+            .child(content)
+            .child(
+                title_bar(window, palette, title, close)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0(),
+            ),
+    )
+}
+
+pub(super) fn has_client_decorations(window: &Window) -> bool {
+    client_decorations(window).is_some()
+}
+
+pub(super) fn resize_frame(window: &Window, frame: Div) -> Div {
+    let Some(tiling) = client_decorations(window).filter(|_| !window.is_maximized()) else {
+        return frame;
     };
+    use ResizeEdge::*;
 
     frame
-        .relative()
-        .pt(px(TITLE_BAR_HEIGHT))
-        .child(content)
-        .child(
-            title_bar(window, palette, title, close)
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0(),
-        )
-        .when(!window.is_maximized(), |frame| {
-            use ResizeEdge::*;
-
-            frame
-                .when(!tiling.top, |frame| frame.child(resize_handle(Top)))
-                .when(!tiling.right, |frame| frame.child(resize_handle(Right)))
-                .when(!tiling.bottom, |frame| frame.child(resize_handle(Bottom)))
-                .when(!tiling.left, |frame| frame.child(resize_handle(Left)))
-                .when(!tiling.top && !tiling.left, |frame| {
-                    frame.child(resize_handle(TopLeft))
-                })
-                .when(!tiling.top && !tiling.right, |frame| {
-                    frame.child(resize_handle(TopRight))
-                })
-                .when(!tiling.bottom && !tiling.left, |frame| {
-                    frame.child(resize_handle(BottomLeft))
-                })
-                .when(!tiling.bottom && !tiling.right, |frame| {
-                    frame.child(resize_handle(BottomRight))
-                })
+        .when(!tiling.top, |frame| frame.child(resize_handle(Top)))
+        .when(!tiling.right, |frame| frame.child(resize_handle(Right)))
+        .when(!tiling.bottom, |frame| frame.child(resize_handle(Bottom)))
+        .when(!tiling.left, |frame| frame.child(resize_handle(Left)))
+        .when(!tiling.top && !tiling.left, |frame| {
+            frame.child(resize_handle(TopLeft))
+        })
+        .when(!tiling.top && !tiling.right, |frame| {
+            frame.child(resize_handle(TopRight))
+        })
+        .when(!tiling.bottom && !tiling.left, |frame| {
+            frame.child(resize_handle(BottomLeft))
+        })
+        .when(!tiling.bottom && !tiling.right, |frame| {
+            frame.child(resize_handle(BottomRight))
         })
 }
 

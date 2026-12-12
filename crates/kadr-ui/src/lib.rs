@@ -18,6 +18,7 @@ mod modal;
 mod model;
 mod navigation;
 mod palette;
+mod player;
 mod screens;
 mod search;
 pub mod settings_window;
@@ -35,6 +36,7 @@ pub use icons::IconAssets;
 pub use kadr_i18n::{language::Language, localized_format};
 pub use model::*;
 pub use palette::set_theme;
+pub use player::{PlayerAction, PlayerFrame, PlayerMedia, PlayerState, PlayerTrack};
 
 use gpui::{
     Context, Div, ElementId, EventEmitter, FocusHandle, ImageSource, KeyDownEvent, ListState,
@@ -103,6 +105,13 @@ pub struct KadrView {
     download_dialog: Option<download_source_dialog::DownloadDialog>,
     download_request_sequence: u64,
     session_details: bool,
+    player: Option<player::Player>,
+    player_focus: Option<FocusHandle>,
+    player_image: Option<(u64, std::sync::Arc<gpui::RenderImage>)>,
+    player_return_to_shell: bool,
+    player_exit_fullscreen: bool,
+    player_scale: player::Scale,
+    auto_player_unavailable: bool,
 }
 
 impl EventEmitter<UiEvent> for KadrView {}
@@ -571,7 +580,10 @@ impl KadrView {
     }
 
     fn source_exit_event(&self, next: Section) -> Option<UiEvent> {
-        if next == self.model.section || self.model.preparing || self.model.playback_active {
+        if next == self.model.section
+            || self.model.preparing
+            || self.model.playback_active && !self.browsing_during_playback()
+        {
             None
         } else if self.model.movie_watch_pending
             || (next != Section::Sources && self.source_work_active())
@@ -600,7 +612,7 @@ impl KadrView {
     }
 
     fn cancel_detail_sources(&mut self, cx: &mut Context<Self>) {
-        if self.model.preparing || self.model.playback_active {
+        if self.model.preparing || self.model.playback_active && !self.browsing_during_playback() {
             return;
         }
         if self.source_work_active() || self.model.discovering() {
@@ -962,7 +974,9 @@ impl KadrView {
         self.catalog_available = catalog_available;
         self.set_default_player(
             match settings.player {
-                SettingsPlayer::Auto | SettingsPlayer::Mpv => PlayerChoice::Mpv,
+                SettingsPlayer::Auto => PlayerChoice::Auto,
+                SettingsPlayer::Mpv => PlayerChoice::Mpv,
+                SettingsPlayer::Kadr => PlayerChoice::Kadr,
                 SettingsPlayer::Vlc => PlayerChoice::Vlc,
                 SettingsPlayer::Browser => PlayerChoice::Browser,
             },
@@ -1540,6 +1554,25 @@ impl Render for KadrView {
             self.search_shortcut_subscription = Some(self.observe_search_shortcut(window, cx));
             self.focus = Some(focus);
         }
+        if std::mem::take(&mut self.player_return_to_shell) {
+            if std::mem::take(&mut self.player_exit_fullscreen) && window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+            if let Some(focus) = &self.focus {
+                window.focus(focus);
+            }
+        }
+        let player_expanded = self.player.as_ref().is_some_and(|player| player.expanded);
+        if self.player.is_none()
+            && let Some((_, image)) = self.player_image.take()
+        {
+            let _ = window.drop_image(image);
+        }
+        if player_expanded {
+            self.modal_focus.update(false, window, cx);
+            let player = self.render_player(window, cx);
+            return window_chrome::resize_frame(window, div().relative().size_full().child(player));
+        }
         self.sync_source_dialog();
         let modal_active = self.modal_active();
         self.modal_focus.update(modal_active, window, cx);
@@ -1592,6 +1625,12 @@ impl Render for KadrView {
             StatusLevel::Error => palette.error,
         };
 
+        let mini_player = self.render_mini_player(window, cx);
+        let mini_clearance = if mini_player.is_some() {
+            player::MINI_WIDTH + 16.
+        } else {
+            0.
+        };
         let session_visible = self.model.session_visible();
         let session_details = session_visible && self.session_details && !modal_active;
         let next_episode = self.model.next_episode.as_ref().filter(|episode| {
@@ -1729,14 +1768,18 @@ impl Render for KadrView {
             })
             .when_some(overlay, |root, layer| root.child(layer))
             .when(panel_visible, |root| {
-                root.child(self.playback_panel(
-                    width,
-                    session_visible,
-                    session_details,
-                    next_episode,
-                    cx,
-                ))
-            });
+                root.child(
+                    self.playback_panel(
+                        width - mini_clearance,
+                        session_visible,
+                        session_details,
+                        next_episode,
+                        cx,
+                    )
+                    .right(px(12. + mini_clearance)),
+                )
+            })
+            .when_some(mini_player, |root, mini| root.child(mini));
         window_chrome::frame(
             window,
             palette,

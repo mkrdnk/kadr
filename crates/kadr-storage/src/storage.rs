@@ -10,7 +10,7 @@ use crate::{
     snapshots::link_source_row,
 };
 
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 20;
 
 /// Synchronous connection, intended to be owned by one background worker.
 /// No raw connection is exposed, so writes always pass validation.
@@ -115,6 +115,7 @@ impl Storage {
         ) = settings;
         Ok(Settings {
             default_player: match player.as_str() {
+                "kadr" => PlayerPreference::Kadr,
                 "mpv" => PlayerPreference::Mpv,
                 "vlc" => PlayerPreference::Vlc,
                 "browser" => PlayerPreference::Browser,
@@ -378,6 +379,7 @@ impl Storage {
                 progress.updated_at,
                 progress.completed,
                 match progress.origin {
+                    ProgressOrigin::Kadr => "kadr",
                     ProgressOrigin::Mpv => "mpv",
                     ProgressOrigin::Vlc => "vlc",
                     ProgressOrigin::Browser => unreachable!("validated above"),
@@ -442,6 +444,7 @@ impl Storage {
                 _ => return Err(Error::CorruptData("completion flag")),
             },
             origin: match origin.as_str() {
+                "kadr" => ProgressOrigin::Kadr,
                 "mpv" => ProgressOrigin::Mpv,
                 "vlc" => ProgressOrigin::Vlc,
                 _ => return Err(Error::CorruptData("progress origin")),
@@ -541,6 +544,7 @@ fn write_settings(connection: &Connection, settings: &Settings) -> Result<()> {
              trakt_client_id = excluded.trakt_client_id",
         params![
             match settings.default_player {
+                PlayerPreference::Kadr => "kadr",
                 PlayerPreference::Mpv => "mpv",
                 PlayerPreference::Vlc => "vlc",
                 PlayerPreference::Browser => "browser",
@@ -814,6 +818,56 @@ fn migrate(connection: &mut Connection) -> Result<()> {
              ) STRICT;",
         )?;
         transaction.pragma_update(None, "user_version", 18)?;
+    }
+    if version < 19 {
+        transaction.execute_batch(
+            "CREATE TABLE settings_new (
+                singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                player TEXT NOT NULL CHECK(player IN ('mpv', 'vlc', 'browser', 'kadr')),
+                torrents_enabled INTEGER NOT NULL CHECK(torrents_enabled IN (0, 1)),
+                download_kind TEXT NOT NULL,
+                download_bytes INTEGER,
+                upload_kind TEXT NOT NULL,
+                upload_bytes INTEGER,
+                max_connections INTEGER NOT NULL CHECK(max_connections BETWEEN 1 AND 4096),
+                cache_limit_bytes INTEGER NOT NULL CHECK(cache_limit_bytes >= 1048576),
+                catalog_enabled INTEGER NOT NULL DEFAULT 1 CHECK(catalog_enabled IN (0, 1)),
+                cache_directory BLOB,
+                catalog_proxy TEXT,
+                sidebar_collapsed INTEGER NOT NULL DEFAULT 0 CHECK(sidebar_collapsed IN (0, 1)),
+                trakt_client_id TEXT,
+                CHECK ((download_kind = 'limited' AND download_bytes IS NOT NULL AND download_bytes > 0)
+                    OR (download_kind IN ('paused', 'unlimited') AND download_bytes IS NULL)),
+                CHECK ((upload_kind = 'limited' AND upload_bytes IS NOT NULL AND upload_bytes > 0)
+                    OR (upload_kind IN ('paused', 'unlimited') AND upload_bytes IS NULL))
+             ) STRICT;
+             INSERT INTO settings_new SELECT * FROM settings;
+             DROP TABLE settings;
+             ALTER TABLE settings_new RENAME TO settings;
+             CREATE TABLE playback_progress_new (
+                media_id TEXT NOT NULL REFERENCES library(media_id) ON DELETE CASCADE,
+                season INTEGER NOT NULL,
+                episode INTEGER NOT NULL,
+                source_id TEXT NOT NULL,
+                position_seconds REAL NOT NULL CHECK(position_seconds >= 0),
+                duration_seconds REAL CHECK(duration_seconds > 0 AND position_seconds <= duration_seconds),
+                updated_at INTEGER NOT NULL CHECK(updated_at >= 0),
+                completed INTEGER NOT NULL CHECK(completed IN (0, 1)),
+                origin TEXT NOT NULL CHECK(origin IN ('mpv', 'vlc', 'kadr')),
+                file_id INTEGER CHECK(file_id >= 0),
+                PRIMARY KEY(media_id, season, episode),
+                CHECK ((season = -1 AND episode = -1)
+                    OR (season BETWEEN 0 AND 65535 AND episode BETWEEN 1 AND 65535))
+             ) STRICT;
+             INSERT INTO playback_progress_new SELECT * FROM playback_progress;
+             DROP TABLE playback_progress;
+             ALTER TABLE playback_progress_new RENAME TO playback_progress;",
+        )?;
+        transaction.pragma_update(None, "user_version", 19)?;
+    }
+    if version < 20 {
+        crate::app_state::migrate_embedded_preferences(&transaction)?;
+        transaction.pragma_update(None, "user_version", 20)?;
     }
     if version < 1 {
         write_settings(&transaction, &Settings::default())?;

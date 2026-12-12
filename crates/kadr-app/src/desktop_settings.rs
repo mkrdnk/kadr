@@ -979,6 +979,7 @@ pub(super) fn values(settings: &UserSettings) -> SettingsValues {
         },
         player: match settings.default_player {
             Auto => SettingsPlayer::Auto,
+            Explicit(PlayerPreference::Kadr) => SettingsPlayer::Kadr,
             Explicit(PlayerPreference::Mpv) => SettingsPlayer::Mpv,
             Explicit(PlayerPreference::Vlc) => SettingsPlayer::Vlc,
             Explicit(PlayerPreference::Browser) => SettingsPlayer::Browser,
@@ -1012,6 +1013,7 @@ fn patch(language: Language, change: &SettingsChange) -> Result<SettingsPatch, &
         SettingsChange::Language(language) => SettingsPatch::Language(*language),
         SettingsChange::Player(player) => SettingsPatch::DefaultPlayer(match player {
             SettingsPlayer::Auto => PlayerChoice::Auto,
+            SettingsPlayer::Kadr => PlayerChoice::Explicit(PlayerPreference::Kadr),
             SettingsPlayer::Mpv => PlayerChoice::Explicit(PlayerPreference::Mpv),
             SettingsPlayer::Vlc => PlayerChoice::Explicit(PlayerPreference::Vlc),
             SettingsPlayer::Browser => PlayerChoice::Explicit(PlayerPreference::Browser),

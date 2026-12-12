@@ -52,6 +52,7 @@ pub enum ThemePreference {
 pub enum SettingsPlayer {
     #[default]
     Auto,
+    Kadr,
     Mpv,
     Vlc,
     Browser,

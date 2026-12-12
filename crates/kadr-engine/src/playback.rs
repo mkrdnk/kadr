@@ -126,6 +126,20 @@ pub(super) struct Stream {
 }
 
 impl Stream {
+    pub(super) fn reserve_sidecar(
+        &self,
+        prepared: &PreparedTorrent,
+        file_id: usize,
+        language: Language,
+    ) -> io::Result<()> {
+        let coverage = selected_coverage(language, prepared, file_id)?;
+        self.lease
+            .as_ref()
+            .ok_or_else(|| io::Error::other("missing torrent cache lease"))?
+            .grow(&coverage)
+            .map_err(|_| io::Error::other("cannot reserve subtitle cache space"))
+    }
+
     pub async fn http(
         language: Language,
         source: &ManualSource,

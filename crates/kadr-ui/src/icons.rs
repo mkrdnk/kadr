@@ -58,6 +58,20 @@ impl AssetSource for IconAssets {
             "kadr/link.svg" => glyph!(
                 "M10 13a4 4 0 0 0 6 .3l3-3a4 4 0 0 0-5.7-5.7L11.6 6m2.4 5a4 4 0 0 0-6-.3l-3 3a4 4 0 0 0 5.7 5.7l1.7-1.4"
             ),
+            "kadr/pause.svg" => glyph!("M9 5v14m6-14v14"),
+            "kadr/rewind.svg" => glyph!("M3 9a9 9 0 1 1 1 10M3 4v5h5m2 1v6m4-6h3v6h-3z"),
+            "kadr/forward.svg" => glyph!("M21 9a9 9 0 1 0-1 10m1-15v5h-5m-6 1v6m4-6h3v6h-3z"),
+            "kadr/next.svg" => glyph!("m5 5 10 7-10 7zM19 5v14"),
+            "kadr/volume.svg" => {
+                glyph!("M3 9h4l5-4v14l-5-4H3zm12 0a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12")
+            }
+            "kadr/muted.svg" => glyph!("M3 9h4l5-4v14l-5-4H3zm13 1 5 5m0-5-5 5"),
+            "kadr/audio.svg" => glyph!("M4 13v-2a8 8 0 0 1 16 0v2M4 12h4v7H4zm12 0h4v7h-4z"),
+            "kadr/captions.svg" => glyph!("M3 5h18v14H3zm4 5h3m4 0h3m-10 4h6m3 0h1"),
+            "kadr/fullscreen.svg" => glyph!("M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"),
+            "kadr/fullscreen-exit.svg" => glyph!("M4 9h5V4m11 5h-5V4M9 20v-5H4m11 5v-5h5"),
+            "kadr/mini-player.svg" => glyph!("M3 5h18v14H3zm10 8h8v6h-8z"),
+            "kadr/retry.svg" => glyph!("M3 10a9 9 0 1 1 1 8M3 4v6h6"),
             _ => return Ok(None),
         };
         Ok(Some(Cow::Borrowed(data.as_bytes())))

@@ -42,6 +42,7 @@ use super::{
 
 mod discovery;
 mod downloads;
+pub(crate) mod embedded;
 mod episode;
 mod metadata;
 mod settings;
@@ -180,9 +181,13 @@ impl Selection {
 struct Active {
     stream: Stream,
     selection: Selection,
+    title: String,
     settings: UserSettings,
     preferences: PlaybackPreferences,
     player: Option<PlayerSession>,
+    embedded: Option<embedded::ActivePlayer>,
+    awaiting_player: bool,
+    awaiting_resume: bool,
     browser: bool,
     stop: CancellationToken,
     target: PlaybackTarget,
@@ -193,6 +198,49 @@ struct Active {
     progress_failed: bool,
     last_progress: Option<PlaybackProgress>,
     eof: bool,
+}
+
+impl Active {
+    fn has_player(&self) -> bool {
+        self.player.is_some() || self.embedded.is_some() || self.browser || self.awaiting_player
+    }
+}
+
+fn persist_progress(
+    storage: &mut Storage,
+    active: &mut Active,
+    position: Option<f64>,
+    duration: Option<f64>,
+    completed: bool,
+) {
+    let progress = position
+        .map(|position| PlaybackProgress {
+            target: active.target.clone(),
+            source_id: active.source_id.clone(),
+            position_seconds: position,
+            duration_seconds: duration.filter(|duration| *duration > 0.0 && *duration >= position),
+            updated_at: now(),
+            completed,
+            origin: active.origin,
+        })
+        .or_else(|| {
+            let mut progress = completed.then(|| active.last_progress.clone()).flatten()?;
+            progress.completed = true;
+            progress.updated_at = now();
+            progress.origin = active.origin;
+            Some(progress)
+        });
+    if let Some(progress) = progress {
+        let result = match &active.descriptor {
+            Some(descriptor) => storage.save_progress_for_source(&progress, descriptor),
+            None => storage.save_progress(&progress),
+        };
+        active.progress_failed = result.is_err();
+        active.progress_saved |= result.is_ok();
+        active.last_progress = Some(progress);
+    } else if completed {
+        active.progress_failed = storage.record_resume_eof(&active.target, now()).is_err();
+    }
 }
 
 enum CatalogAnswer {
@@ -261,6 +309,7 @@ struct Worker {
     pending_tracker: Option<tracker::Pending>,
     tracker_vault: tracker::Vault,
     active: Option<Active>,
+    embedded_retry: Option<(u64, Selection, PlaybackPreferences)>,
     next_episode: Option<episode::Next>,
     downloads: downloads::Queue,
     save: Option<JoinHandle<SaveResult>>,
@@ -407,6 +456,7 @@ pub(super) async fn run(
         pending_tracker: None,
         tracker_vault: tracker::Vault::default(),
         active: None,
+        embedded_retry: None,
         next_episode: None,
         save: None,
         save_stop: None,
@@ -432,6 +482,8 @@ pub(super) async fn run(
     worker.publish_library();
     worker.schedule_download();
     worker.publish_downloads();
+    let mut video_tick = tokio::time::interval(Duration::from_millis(100));
+    video_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -472,7 +524,7 @@ pub(super) async fn run(
                 worker.save_finished(result);
                 worker.publish_library();
                 worker.publish_transfer();
-                if worker.active.as_ref().is_some_and(|active| active.player.is_none() && !active.browser) {
+                if worker.active.as_ref().is_some_and(|active| !active.has_player()) {
                     let eof = worker.active.as_ref().is_some_and(|active| active.eof);
                     worker.finish_active(language.text("Загрузка для сохранения завершена.", "Download complete. Saving the file."), eof).await;
                 }
@@ -480,6 +532,9 @@ pub(super) async fn run(
             result = episode::wait(&mut worker.next_episode) => worker.episode_prepared(result).await,
             result = worker.downloads.wait() => worker.download_finished(result),
             Some(_) = worker.catalog_jobs.join_next(), if !worker.catalog_jobs.is_empty() => {},
+            _ = video_tick.tick(), if worker.active.as_ref().is_some_and(|active| active.embedded.is_some()) => {
+                worker.publish_embedded().await;
+            },
             _ = tick.tick() => {
                 worker.download_tick().await;
                 worker.tick().await;
@@ -511,6 +566,12 @@ impl Worker {
     fn playback_failed(&self, message: &str) {
         self.send(Event::PlaybackFailed(message.into()));
         self.status(Level::Error, message);
+    }
+
+    fn browsing_allowed(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_none_or(|active| active.embedded.is_some())
     }
 
     fn idle(&self) -> bool {
@@ -692,7 +753,7 @@ impl Worker {
             }
             Command::CancelMoviePrefetch => self.discovery.cancel_movie_prefetch(),
             Command::FindPopcornSources { refresh } => {
-                if self.idle() {
+                if self.browsing_allowed() {
                     self.reset_tracker_prompt();
                     if !self.popcorn_only {
                         self.discovery.clear();
@@ -706,7 +767,7 @@ impl Worker {
                     self.discovery.clear();
                     self.popcorn_only = false;
                 }
-                if self.idle() {
+                if self.browsing_allowed() {
                     self.reset_tracker_prompt();
                     self.find_sources(cancel);
                 }
@@ -724,7 +785,7 @@ impl Worker {
                 }
             }
             Command::RetrySources => {
-                if !self.idle() {
+                if !self.browsing_allowed() {
                     return;
                 }
                 if matches!(self.pending_tracker, Some(tracker::Pending::Source(_))) {
@@ -757,7 +818,7 @@ impl Worker {
                 }
             }
             Command::SelectEpisode(season, number) => {
-                if !self.idle() {
+                if !self.browsing_allowed() {
                     return;
                 }
                 self.reset_tracker_prompt();
@@ -787,7 +848,7 @@ impl Worker {
                 self.select_current_managed_copy();
             }
             Command::ImportSource(source) => {
-                if self.idle() {
+                if self.browsing_allowed() {
                     self.reset_tracker_prompt();
                     self.discovery.clear();
                     self.media = None;
@@ -803,7 +864,7 @@ impl Worker {
                 }
             }
             Command::SelectSource(source) => {
-                if self.idle() {
+                if self.browsing_allowed() {
                     self.reset_tracker_prompt();
                     self.select_source(source, None, None, None, false, cancel)
                         .await;
@@ -818,7 +879,7 @@ impl Worker {
                 self.report_import_action(result, language.text("Видео добавлено в очередь загрузок.", "Video added to the download queue."));
             }
             Command::ChooseSource(index) => {
-                if self.idle() {
+                if self.browsing_allowed() {
                     self.choose_offer(index, cancel).await;
                 }
             }
@@ -890,12 +951,12 @@ impl Worker {
                 self.forget_tracker(cancel).await;
             }
             Command::ChooseTorrentFile(index) => {
-                if self.idle() {
+                if self.browsing_allowed() {
                     self.choose_file(index);
                 }
             }
             Command::AssignEpisode(season, number) => {
-                if self.idle() {
+                if self.browsing_allowed() {
                     if number == 0 {
                         self.status(Level::Error, language.text("Номер эпизода должен быть больше нуля.", "The episode number must be greater than zero."));
                         return;
@@ -950,15 +1011,20 @@ impl Worker {
                 )
                 .await;
             }
-            Command::OpenIn(player) => {
-                let player = player.into_storage();
+            Command::OpenIn(_) | Command::OpenInAuto => {
+                let choice = match request.command {
+                    Command::OpenIn(player) => PlayerChoice::Explicit(player.into_storage()),
+                    _ => PlayerChoice::Auto,
+                };
                 if self.active.is_some() {
-                    self.switch_player(player).await;
+                    self.switch_player(choice).await;
                 } else {
-                    self.play(true, PlayerChoice::Explicit(player), cancel)
-                        .await;
+                    self.play(true, choice, cancel).await;
                 }
             }
+            Command::EmbeddedControl { id, control } => self.embedded_control(id, control).await,
+            Command::RetryEmbedded(id) => self.retry_embedded(id, cancel).await,
+            Command::EmbeddedSubtitle { id, file } => self.embedded_subtitle(id, file).await,
             Command::Stop => {
                 self.close_active(language.text("Сессия остановлена.", "Session stopped.")).await;
                 self.send(Event::PlaybackStopped);
@@ -986,12 +1052,12 @@ impl Worker {
                 }
             }
             Command::OpenDesktopLibrary(id) => {
-                if self.idle() {
+                if self.browsing_allowed() {
                     self.open_library(&id, cancel, LibraryOpen::Desktop).await;
                 }
             }
             Command::OpenCollection(id) => {
-                if self.idle() {
+                if self.browsing_allowed() {
                     self.open_library(&id, cancel, LibraryOpen::Collection)
                         .await;
                 }
@@ -1075,7 +1141,7 @@ impl Worker {
                 }
                 self.reset_tracker_prompt();
                 self.discovery.clear();
-                if self.active.is_none() {
+                if self.browsing_allowed() {
                     self.selection = None;
                     self.send(Event::TorrentFiles(Vec::new()));
                     self.send(Event::SourceSelected {
@@ -1172,7 +1238,7 @@ impl Worker {
 
     fn open_media(&mut self, id: String, request: Option<u64>, cancel: CancellationToken) {
         let language = self.settings.language;
-        if !self.idle() {
+        if !self.browsing_allowed() {
             if let Some(request) = request {
                 self.send(Event::MediaDetails {
                     request,
@@ -1276,7 +1342,7 @@ impl Worker {
                         media,
                         episode_airings,
                     } = *details;
-                    if self.active.is_some() {
+                    if !self.browsing_allowed() {
                         let message = language.text(
                             "Остановите просмотр перед выбором другого произведения.",
                             "Stop playback before selecting another title.",
@@ -1738,6 +1804,7 @@ impl Worker {
             self.send(Event::PlaybackActive(true));
             return false;
         }
+        self.embedded_retry = None;
         self.cancel_episode_preparation(true).await;
         self.apply_pending_cache();
         let result = self
@@ -1896,12 +1963,21 @@ impl Worker {
                 language.text("Запуск отменён.", "Playback cancelled."),
             ));
         }
+        let title = self
+            .media
+            .as_ref()
+            .filter(|media| media.id == target.media_id.as_str())
+            .map_or_else(|| selection.title.clone(), |media| media.title.clone());
         Ok(Active {
             stream,
             selection,
+            title,
             settings: self.settings.clone(),
             preferences,
             player: None,
+            embedded: None,
+            awaiting_player: false,
+            awaiting_resume: false,
             browser: false,
             stop: cancel,
             target,
@@ -1930,10 +2006,17 @@ impl Worker {
                 Ok(PlayerKind::Mpv) => PlayerPreference::Mpv,
                 Ok(PlayerKind::Vlc) => PlayerPreference::Vlc,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    return Err(io::Error::other(language.text(
-                        "Установите mpv или VLC либо выберите браузер в настройках.",
-                        "Install mpv or VLC, or select Browser in Settings.",
-                    )));
+                    active.awaiting_player = true;
+                    active.awaiting_resume = restore;
+                    self.send(Event::AutoPlayerUnavailable(true));
+                    self.status(
+                        Level::Warning,
+                        language.text(
+                            "Внешний плеер не найден. Откройте видео в Kadr.",
+                            "No external player was found. Open the video in Kadr.",
+                        ),
+                    );
+                    return Ok(());
                 }
                 Err(_) => {
                     return Err(io::Error::other(language.text(
@@ -1943,6 +2026,13 @@ impl Worker {
                 }
             },
             PlayerChoice::Explicit(player) => player,
+        };
+        let was_waiting = std::mem::take(&mut active.awaiting_player);
+        let explicit_launch = explicit_launch || was_waiting;
+        let restore = if was_waiting {
+            active.awaiting_resume
+        } else {
+            restore
         };
         if preference == PlayerPreference::Browser {
             if active.stream.bytes.is_none() {
@@ -1969,45 +2059,70 @@ impl Worker {
             } else {
                 None
             };
-            let kind = match preference {
-                PlayerPreference::Mpv => PlayerKind::Mpv,
-                _ => PlayerKind::Vlc,
-            };
-            let mut options = PlayerOptions::for_player(kind);
-            options.headless = self.headless;
-            options.sequential_http = active.stream.sequential_http;
             let track_preferences =
                 super::playback::player_preferences(language, &active.preferences)?;
-            let player = PlayerSession::launch_with_preferences(
-                kind,
-                PlayRequest {
+            if preference == PlayerPreference::Kadr {
+                let player = embedded::ActivePlayer::launch(
+                    active,
+                    resume,
+                    track_preferences,
+                    self.headless,
+                    self.app_state.embedded,
+                )
+                .await
+                .map_err(|_| {
+                    io::Error::other(language.text(
+                        "Не удалось запустить встроенный плеер Kadr.",
+                        "Could not start the built-in Kadr player.",
+                    ))
+                })?;
+                self.events
+                    .unbounded_send(Event::EmbeddedOpened(player.presentation(active)))
+                    .ok();
+                active.embedded = Some(player);
+                active.origin = ProgressOrigin::Kadr;
+            } else {
+                let kind = match preference {
+                    PlayerPreference::Mpv => PlayerKind::Mpv,
+                    PlayerPreference::Vlc => PlayerKind::Vlc,
+                    _ => unreachable!("other player choices handled above"),
+                };
+                let mut options = PlayerOptions::for_player(kind);
+                options.headless = self.headless;
+                options.sequential_http = active.stream.sequential_http;
+                let request = PlayRequest {
                     media: OsString::from(&active.stream.url),
                     resume,
-                },
-                options,
-                track_preferences,
-                &active.stop,
-            )
-            .await
-            .map_err(|error| {
-                if error.kind() == io::ErrorKind::NotFound {
-                    io::Error::other(
-                        language.text("Плеер не найден. Установите выбранный mpv/VLC или выберите другой.", "Player unavailable. Install the selected mpv or VLC player, or choose another."),
-                    )
+                };
+                let player = PlayerSession::launch_with_preferences(
+                    kind, request, options, track_preferences, &active.stop,
+                )
+                .await
+                .map_err(|error| {
+                    let message = if error.kind() == io::ErrorKind::NotFound {
+                        language.text(
+                            "Плеер не найден. Установите выбранный mpv/VLC или выберите другой.",
+                            "Player unavailable. Install the selected mpv or VLC player, or choose another.",
+                        )
+                    } else {
+                        language.text(
+                            "Не удалось запустить плеер или IPC. Проверьте установку и повторите.",
+                            "Couldn’t start the player or its IPC connection. Check the installation and try again.",
+                        )
+                    };
+                    io::Error::other(message)
+                })?;
+                active.player = Some(player);
+                active.browser = false;
+                active.origin = if kind == PlayerKind::Mpv {
+                    ProgressOrigin::Mpv
                 } else {
-                    io::Error::other(
-                        language.text("Не удалось запустить плеер или IPC. Проверьте установку и повторите.", "Couldn’t start the player or its IPC connection. Check the installation and try again."),
-                    )
-                }
-            })?;
-            active.player = Some(player);
-            active.browser = false;
-            active.origin = if kind == PlayerKind::Mpv {
-                ProgressOrigin::Mpv
-            } else {
-                ProgressOrigin::Vlc
-            };
+                    ProgressOrigin::Vlc
+                };
+            }
         }
+        self.send(Event::AutoPlayerUnavailable(false));
+        let active = self.active.as_mut().expect("launch keeps the session");
         let record_open = if explicit_launch {
             Storage::record_opened_target
         } else {
@@ -2017,9 +2132,10 @@ impl Worker {
             record_open(&mut self.storage, &active.target, &active.source_id, now()).is_err();
         let warning = active.stream.proxy_warning;
         self.status(
-            if history_failed || warning || preference != PlayerPreference::Mpv { Level::Warning } else { Level::Info },
+            if history_failed || warning || !matches!(preference, PlayerPreference::Mpv | PlayerPreference::Kadr) { Level::Warning } else { Level::Info },
             if history_failed { language.text("Источник открыт, но историю не удалось сохранить.", "The source opened, but watch history couldn’t be saved.") }
             else if preference == PlayerPreference::Browser { language.text("Поток открыт в браузере. Контейнер/кодек могут не поддерживаться; автоматический прогресс браузера недоступен. Для завершения нажмите «Стоп».", "The stream opened in your browser. The browser may not support the container or codec, and watch progress won’t be saved automatically. Select Stop to end the session.") }
+            else if preference == PlayerPreference::Kadr { language.text("Видео открыто в Kadr.", "Video opened in Kadr.") }
             else if preference == PlayerPreference::Vlc { language.text("VLC открыт. Эта версия RC не предоставляет надёжную телеметрию; новый прогресс не записывается.", "VLC opened. This version of its remote control interface doesn’t reliably report watch progress.") }
             else if warning { language.text("mpv открыт напрямую: для этого источника локальный Range-прокси недоступен. Сохранение использует отдельный HTTP-запрос; браузер недоступен.", "mpv opened the source directly because the local Range proxy is unavailable. Saving uses a separate HTTP request. Browser playback is unavailable.") }
             else { language.text("mpv открыт. Реальная позиция сохраняется в приватной локальной БД.", "mpv opened. Watch progress is stored in the private local database.") },
@@ -2027,7 +2143,8 @@ impl Worker {
         Ok(())
     }
 
-    async fn switch_player(&mut self, preference: PlayerPreference) {
+    async fn switch_player(&mut self, choice: PlayerChoice) {
+        self.stop_embedded(false).await;
         self.cancel_episode_preparation(true).await;
         if let Some(active) = &mut self.active {
             active.eof = false;
@@ -2036,10 +2153,7 @@ impl Worker {
             }
             active.browser = false;
         }
-        if let Err(error) = self
-            .launch_player(PlayerChoice::Explicit(preference), true, false)
-            .await
-        {
+        if let Err(error) = self.launch_player(choice, true, false).await {
             let cancelled = self
                 .active
                 .as_ref()
@@ -2071,55 +2185,46 @@ impl Worker {
                         near_end = remaining <= episode::MAX_REMAINING_SECONDS;
                         before_window = !near_end;
                     }
-                    let progress = if let Telemetry::Seconds(position) = snapshot.position {
-                        let duration = match snapshot.duration {
-                            Telemetry::Seconds(duration)
-                                if duration > 0.0 && duration >= position =>
-                            {
-                                Some(duration)
-                            }
-                            _ => None,
-                        };
-                        Some(PlaybackProgress {
-                            target: active.target.clone(),
-                            source_id: active.source_id.clone(),
-                            position_seconds: position,
-                            duration_seconds: duration,
-                            updated_at: now(),
-                            completed: snapshot.completed,
-                            origin: active.origin,
-                        })
-                    } else if snapshot.completed {
-                        active.last_progress.clone().map(|mut progress| {
-                            // Preserve the last real observation. EOF is a
-                            // separate IPC fact, not a fabricated final position.
-                            progress.completed = true;
-                            progress.updated_at = now();
-                            progress
-                        })
-                    } else {
-                        None
+                    let seconds = |value| match value {
+                        Telemetry::Seconds(seconds) => Some(seconds),
+                        _ => None,
                     };
-                    if let Some(progress) = progress {
-                        let result = match &active.descriptor {
-                            Some(descriptor) => {
-                                self.storage.save_progress_for_source(&progress, descriptor)
-                            }
-                            None => self.storage.save_progress(&progress),
-                        };
-                        active.progress_failed = result.is_err();
-                        active.progress_saved |= result.is_ok();
-                        active.last_progress = Some(progress);
-                    } else if snapshot.completed {
-                        active.progress_failed = self
-                            .storage
-                            .record_resume_eof(&active.target, now())
-                            .is_err();
-                    }
+                    persist_progress(
+                        &mut self.storage,
+                        active,
+                        seconds(snapshot.position),
+                        seconds(snapshot.duration),
+                        snapshot.completed,
+                    );
                     exited = snapshot.exit.map(|exit| exit.success());
                 }
                 Err(_) => exited = Some(false),
             }
+        }
+        if let Some(player) = &active.embedded {
+            let snapshot = player.session.snapshot();
+            active.eof |= snapshot.completed;
+            if let Some(remaining) = snapshot
+                .duration
+                .zip(snapshot.position)
+                .map(|(duration, position)| duration - position)
+                .filter(|time| *time >= 0.0)
+            {
+                near_end = remaining <= episode::MAX_REMAINING_SECONDS;
+                before_window = !near_end;
+            }
+            persist_progress(
+                &mut self.storage,
+                active,
+                snapshot.position,
+                snapshot.duration,
+                snapshot.completed,
+            );
+            exited = if snapshot.failed {
+                Some(false)
+            } else {
+                snapshot.completed.then_some(true)
+            };
         }
         if active.stop.is_cancelled() {
             return;
@@ -2138,6 +2243,20 @@ impl Worker {
             self.consider_next_episode(near_end && !eof && exited.is_none());
         }
         if exited == Some(false) || torrent_failed {
+            if let Some(active) = &self.active
+                && let Some(player) = &active.embedded
+            {
+                let mut selection = active.selection.clone();
+                selection.target = Some(active.target.clone());
+                self.embedded_retry = Some((player.id(), selection, active.preferences.clone()));
+                let mut state = player.session.snapshot();
+                state.failed = true;
+                self.send(Event::EmbeddedUpdated {
+                    id: player.id(),
+                    state,
+                    subtitle_pending: None,
+                });
+            }
             self.close_active("").await;
             self.playback_failed(if torrent_failed {
                 language.text("Торрент остановился с ошибкой. Выберите другой источник.", "The torrent stopped with an error. Choose another source.")
@@ -2146,6 +2265,7 @@ impl Worker {
             });
         } else if exited == Some(true) {
             if self.save.is_some() {
+                self.stop_embedded(eof).await;
                 self.publish_library();
                 if let Some(active) = &mut self.active
                     && let Some(mut player) = active.player.take()
@@ -2368,6 +2488,15 @@ impl Worker {
     }
 
     async fn finish_active(&mut self, message: &str, retain_next: bool) {
+        if let Some(active) = &mut self.active
+            && active.embedded.is_some()
+            && self.save.is_none()
+        {
+            // Close any blocked Range requests before joining the native player.
+            active.stream.close_reader().await;
+        }
+        self.stop_embedded(retain_next).await;
+        self.send(Event::AutoPlayerUnavailable(false));
         let language = self.settings.language;
         if !retain_next {
             self.cancel_episode_preparation(true).await;

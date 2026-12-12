@@ -38,6 +38,7 @@ pub(super) fn remaining(snapshot: &PlayerSnapshot) -> Option<f64> {
 pub(super) struct Next {
     target: PlaybackTarget,
     preferences: PlaybackPreferences,
+    player: Option<PlayerChoice>,
     attempted: bool,
     job: Option<Job>,
     candidate: Option<Candidate>,
@@ -152,7 +153,8 @@ impl Next {
 impl Worker {
     pub(super) fn consider_next_episode(&mut self, allow_preparation: bool) {
         let Some(active) = self.active.as_ref().filter(|active| {
-            active.origin == ProgressOrigin::Mpv && active.stream.torrent.is_some()
+            matches!(active.origin, ProgressOrigin::Mpv | ProgressOrigin::Kadr)
+                && active.stream.torrent.is_some()
         }) else {
             return;
         };
@@ -173,6 +175,8 @@ impl Worker {
             let next = Next {
                 target,
                 preferences: active.preferences.clone(),
+                player: (active.origin == ProgressOrigin::Kadr)
+                    .then_some(PlayerChoice::Explicit(PlayerPreference::Kadr)),
                 attempted: false,
                 job: None,
                 candidate: None,
@@ -323,11 +327,10 @@ impl Worker {
 
     pub(super) async fn play_next_episode(&mut self, id: String, cancel: CancellationToken) {
         let language = self.settings.language;
-        if self
-            .next_episode
-            .as_ref()
-            .is_none_or(|next| library_target_id(&next.target) != id)
-        {
+        if self.next_episode.as_ref().is_none_or(|next| {
+            library_target_id(&next.target) != id
+                || (next.player.is_some() && next.state() != NextEpisodeState::Ready)
+        }) {
             self.send(Event::NextEpisodeTransition {
                 id,
                 accepted: false,
@@ -356,6 +359,7 @@ impl Worker {
         self.send(Event::NextEpisode(None));
         next.cancel_job().await;
         let candidate = next.candidate.take();
+        self.stop_embedded(false).await;
         if candidate
             .as_ref()
             .is_some_and(|candidate| matches!(candidate.source, Input::SameTorrent))
@@ -405,7 +409,7 @@ impl Worker {
                 if self
                     .start_playback(
                         true,
-                        self.settings.default_player,
+                        next.player.unwrap_or(self.settings.default_player),
                         next.preferences.clone(),
                         cancel.clone(),
                         result,
@@ -430,6 +434,14 @@ impl Worker {
     }
 
     fn show_next_selection(&mut self, selection: Selection, target: &PlaybackTarget) {
+        if self
+            .media
+            .as_ref()
+            .is_none_or(|media| media.id != target.media_id.as_str())
+        {
+            self.media = self.managed_media(target.media_id.as_str());
+            self.media_airings = None;
+        }
         self.reset_tracker_prompt();
         self.discovery.clear();
         let key = target.episode.expect("next target is an episode");
