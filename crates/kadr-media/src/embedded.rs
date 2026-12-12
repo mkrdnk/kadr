@@ -554,7 +554,7 @@ impl Native {
                 let bytes = std::slice::from_raw_parts(start.cast::<u8>(), width as usize * 4);
                 bgra.extend_from_slice(bytes);
             }
-            for pixel in bgra.chunks_exact_mut(4) {
+            for pixel in bgra.as_chunks_mut::<4>().0 {
                 pixel[3] = 255;
             }
             let mut pending = shared.frame.lock().unwrap();

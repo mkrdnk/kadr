@@ -542,6 +542,75 @@ pub(super) fn suggested_filename(input: &str) -> String {
     }
 }
 
+pub(super) fn embedded_control(action: &kadr_ui::PlayerAction) -> kadr_engine::EmbeddedControl {
+    use kadr_engine::EmbeddedControl as Engine;
+    use kadr_ui::PlayerAction as Ui;
+    match *action {
+        Ui::TogglePause => Engine::TogglePause,
+        Ui::Seek(position) => Engine::Seek(position as f64 / 1000.),
+        Ui::SeekRelative(delta) => Engine::SeekRelative(f64::from(delta)),
+        Ui::Volume(volume) => Engine::Volume(f64::from(volume)),
+        Ui::ToggleMute => Engine::ToggleMute,
+        Ui::Speed(percent) => Engine::Speed(f64::from(percent) / 100.),
+        Ui::CaptionScale(percent) => Engine::CaptionScale(f64::from(percent) / 100.),
+        Ui::CaptionPosition(percent) => Engine::CaptionPosition(percent),
+        Ui::Audio(track) => Engine::Audio(track),
+        Ui::Subtitle(track) => Engine::Subtitle(track),
+        Ui::TorrentSubtitle(_) => unreachable!("subtitle downloads are dispatched separately"),
+    }
+}
+
+pub(super) fn embedded_state(
+    state: kadr_engine::EmbeddedState,
+    subtitle_pending: Option<usize>,
+) -> kadr_ui::PlayerState {
+    let diagnostics = [
+        state.video_size.map(|(w, h)| format!("{w} × {h}")),
+        state.video_codec,
+        state.audio_codec,
+        state.fps.map(|fps| format!("{fps:.2} FPS")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    kadr_ui::PlayerState {
+        loaded: state.loaded,
+        failed: state.failed,
+        seeking: state.seeking,
+        buffered: state.buffered,
+        chapters: state.chapters,
+        speed: state.speed,
+        caption_scale: state.caption_scale,
+        dropped_frames: state.dropped_frames,
+        buffer_seconds: state.buffer_seconds,
+        diagnostics,
+        position: state.position,
+        duration: state.duration,
+        seekable: state.seekable,
+        paused: state.paused,
+        muted: state.muted,
+        buffering: state.buffering,
+        volume: state.volume,
+        subtitle_pending,
+        subtitle_error: state.subtitle_error,
+        tracks: state
+            .tracks
+            .into_iter()
+            .map(|track| kadr_ui::PlayerTrack {
+                id: track.id,
+                subtitle: track.subtitle,
+                selected: track.selected,
+                title: track.title,
+                language: track.language,
+                codec: track.codec,
+                channels: track.channels,
+                forced: track.forced,
+                hearing_impaired: track.hearing_impaired,
+            })
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -973,74 +1042,5 @@ mod tests {
     #[test]
     fn saved_local_video_is_not_labeled_as_http_or_torrent() {
         assert_eq!(source_kind(None), UiSourceKind::LocalFile);
-    }
-}
-
-pub(super) fn embedded_control(action: &kadr_ui::PlayerAction) -> kadr_engine::EmbeddedControl {
-    use kadr_engine::EmbeddedControl as Engine;
-    use kadr_ui::PlayerAction as Ui;
-    match *action {
-        Ui::TogglePause => Engine::TogglePause,
-        Ui::Seek(position) => Engine::Seek(position as f64 / 1000.),
-        Ui::SeekRelative(delta) => Engine::SeekRelative(f64::from(delta)),
-        Ui::Volume(volume) => Engine::Volume(f64::from(volume)),
-        Ui::ToggleMute => Engine::ToggleMute,
-        Ui::Speed(percent) => Engine::Speed(f64::from(percent) / 100.),
-        Ui::CaptionScale(percent) => Engine::CaptionScale(f64::from(percent) / 100.),
-        Ui::CaptionPosition(percent) => Engine::CaptionPosition(percent),
-        Ui::Audio(track) => Engine::Audio(track),
-        Ui::Subtitle(track) => Engine::Subtitle(track),
-        Ui::TorrentSubtitle(_) => unreachable!("subtitle downloads are dispatched separately"),
-    }
-}
-
-pub(super) fn embedded_state(
-    state: kadr_engine::EmbeddedState,
-    subtitle_pending: Option<usize>,
-) -> kadr_ui::PlayerState {
-    let diagnostics = [
-        state.video_size.map(|(w, h)| format!("{w} × {h}")),
-        state.video_codec,
-        state.audio_codec,
-        state.fps.map(|fps| format!("{fps:.2} FPS")),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    kadr_ui::PlayerState {
-        loaded: state.loaded,
-        failed: state.failed,
-        seeking: state.seeking,
-        buffered: state.buffered,
-        chapters: state.chapters,
-        speed: state.speed,
-        caption_scale: state.caption_scale,
-        dropped_frames: state.dropped_frames,
-        buffer_seconds: state.buffer_seconds,
-        diagnostics,
-        position: state.position,
-        duration: state.duration,
-        seekable: state.seekable,
-        paused: state.paused,
-        muted: state.muted,
-        buffering: state.buffering,
-        volume: state.volume,
-        subtitle_pending,
-        subtitle_error: state.subtitle_error,
-        tracks: state
-            .tracks
-            .into_iter()
-            .map(|track| kadr_ui::PlayerTrack {
-                id: track.id,
-                subtitle: track.subtitle,
-                selected: track.selected,
-                title: track.title,
-                language: track.language,
-                codec: track.codec,
-                channels: track.channels,
-                forced: track.forced,
-                hearing_impaired: track.hearing_impaired,
-            })
-            .collect(),
     }
 }

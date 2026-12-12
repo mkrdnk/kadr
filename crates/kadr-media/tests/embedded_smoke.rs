@@ -118,7 +118,9 @@ title=Opening
                 && frame.height == 1080
                 && frame
                     .bgra
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .any(|pixel| pixel[3] == 255 && pixel[0] > 0)
         })
     })

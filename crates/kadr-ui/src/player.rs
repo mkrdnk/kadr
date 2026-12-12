@@ -928,15 +928,7 @@ impl KadrView {
                 .child(top)
                 .child(bottom)
                 .when_some(player.menu, |screen, menu| {
-                    screen.child(self.player_menu(
-                        player,
-                        menu,
-                        width,
-                        f32::from(viewport.height),
-                        inset,
-                        window,
-                        cx,
-                    ))
+                    screen.child(self.player_menu(player, menu, inset, window, cx))
                 }),
         )
     }

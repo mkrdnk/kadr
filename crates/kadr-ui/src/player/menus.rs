@@ -41,12 +41,13 @@ impl KadrView {
         &self,
         player: &Player,
         menu: Menu,
-        width: f32,
-        height: f32,
         inset: f32,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let viewport = window.viewport_size();
+        let width = f32::from(viewport.width);
+        let height = f32::from(viewport.height);
         let language = self.language();
         let state = &player.state;
         let top = menu == Menu::Episodes;
