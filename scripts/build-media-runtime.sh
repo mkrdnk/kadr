@@ -55,7 +55,8 @@ meson_build() {
   meson install -C "$BUILD/$package/build"
 }
 
-case "$(uname -s)" in
+platform=$(uname -s)
+case "$platform" in
   Linux)
     TLS=--enable-gnutls
     AUDIO=(-Dpulse=enabled -Dalsa=enabled)
@@ -88,6 +89,13 @@ esac
 
 fetch libplacebo https://distfiles.macports.org/libplacebo/libplacebo-7.351.0.tar.gz \
   716954501d9b76e6906fddda66febc5886493d0673dd265ec1e6e52f4e5cd7c6
+if [[ $platform == Darwin ]]; then
+  # macOS 13 needs the fast_float submodule missing from the libplacebo tarball.
+  fetch fast_float https://codeload.github.com/fastfloat/fast_float/tar.gz/1bf70101536d37fa9954cc4f03fd0903d045a9f3 \
+    95c7730f3db8bfb8568e26387bed5df5284158c408d2c6411ed8ad4f5a6dc9ae
+  rmdir "$BUILD/libplacebo/3rdparty/fast_float"
+  mv "$BUILD/fast_float" "$BUILD/libplacebo/3rdparty/fast_float"
+fi
 fetch mpv https://distfiles.macports.org/mpv/mpv-0.41.0.tar.gz \
   ee21092a5ee427353392360929dc64645c54479aefdb5babc5cfbb5fad626209
 meson_build libplacebo -Ddemos=false
