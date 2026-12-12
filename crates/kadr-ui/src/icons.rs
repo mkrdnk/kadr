@@ -38,6 +38,16 @@ impl AssetSource for IconAssets {
             "kadr/bookmark.svg" => glyph!("M6 3h12v18l-6-4-6 4Z"),
             "kadr/clock.svg" => glyph!("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Zm-9-5v5l3 2"),
             "kadr/download.svg" => glyph!("M12 3v12m-4-4 4 4 4-4M5 20h14"),
+            "kadr/player-settings.svg" => glyph!(
+                "m9 3-.5 2.5-2 .9-2.2-.9L2.5 8.6l1.8 1.7v2.5l-1.8 1.7 1.8 3.1 2.2-.9 2 .9L9 20h3.7l.5-2.4 2-.9 2.2.9 1.8-3.1-1.8-1.7v-2.5l1.8-1.7-1.8-3.1-2.2.9-2-.9-.5-2.5ZM14 11.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"
+            ),
+            "kadr/play-solid.svg" => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 4.8a1 1 0 0 0-1.5.9v12.6a1 1 0 0 0 1.5.9l11-6.3a1 1 0 0 0 0-1.8z"/></svg>"#
+            }
+            "kadr/pause-solid.svg" => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="7" y="5" width="3.5" height="14" rx="1"/><rect x="13.5" y="5" width="3.5" height="14" rx="1"/></svg>"#
+            }
+            "kadr/info.svg" => glyph!("M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 11v5m0-8v.1"),
             "kadr/settings.svg" => glyph!("M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-6 2v4"),
             "kadr/sliders.svg" => {
                 glyph!("M4 6h9m4 0h3M4 12h3m4 0h9M4 18h7m4 0h5m-7-14v4m-6 2v4m4 2v4")

@@ -1627,7 +1627,7 @@ impl Render for KadrView {
 
         let mini_player = self.render_mini_player(window, cx);
         let mini_clearance = if mini_player.is_some() {
-            player::MINI_WIDTH + 16.
+            self.mini_clearance(width)
         } else {
             0.
         };

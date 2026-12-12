@@ -1,6 +1,6 @@
 use gpui::{Context, Div, MouseButton, Stateful, Window, div, prelude::*, px, rgb, rgba};
 
-use super::{KadrView, Player, PlayerAction, time};
+use super::{KadrView, Player, PlayerAction, time, timecode};
 use crate::Palette;
 
 impl KadrView {
@@ -9,6 +9,7 @@ impl KadrView {
         player: &Player,
         left: f32,
         width: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let state = &player.state;
@@ -16,8 +17,11 @@ impl KadrView {
             .duration
             .filter(|value| *value > 0.)
             .unwrap_or_default();
-        let enabled =
-            duration > 0. && state.seekable && !player.completed && !self.model.session_stopping;
+        let enabled = duration > 0.
+            && player.menu.is_none()
+            && state.seekable
+            && !player.completed
+            && !self.model.session_stopping;
         let fraction = |seconds: f64| {
             if duration > 0. {
                 (seconds / duration).clamp(0., 1.) as f32
@@ -42,54 +46,87 @@ impl KadrView {
                 );
             }
         };
+        let mut boundaries = vec![0.];
+        boundaries.extend(
+            state
+                .chapters
+                .iter()
+                .filter_map(|(start, _)| (*start > 0. && *start < duration).then_some(*start)),
+        );
+        boundaries.sort_by(f64::total_cmp);
+        boundaries.dedup();
+        boundaries.push(duration);
         let mut bar = div()
             .relative()
             .w_full()
             .h(px(if selected.is_some() && enabled {
                 6.
             } else {
-                3.
-            }))
-            .rounded(px(2.))
-            .bg(rgba(0xffffff46));
-        for &(start, end) in &state.buffered {
-            bar = bar.child(
+                4.
+            }));
+        for (index, times) in boundaries.windows(2).enumerate() {
+            let [start, end] = [times[0], times[1]];
+            let left = width * fraction(start);
+            let right = if duration > 0. {
+                width * fraction(end)
+            } else {
+                width
+            };
+            let span = right - left;
+            let gap = (span * 0.2).min(1.25);
+            let segment_left = if index > 0 { left + gap } else { left };
+            let segment_right = if index + 2 < boundaries.len() {
+                right - gap
+            } else {
+                right
+            };
+            let hovered =
+                selected.is_some_and(|time| time >= start && (time < end || end == duration));
+            let mut segment = div()
+                .absolute()
+                .h_full()
+                .left(px(segment_left))
+                .w(px((segment_right - segment_left).max(0.)))
+                .rounded_full()
+                .overflow_hidden()
+                .bg(rgba(0xffffff46));
+            for &(buffer_start, buffer_end) in &state.buffered {
+                let from = (width * fraction(buffer_start)).max(segment_left);
+                let to = (width * fraction(buffer_end)).min(segment_right);
+                if to > from {
+                    segment = segment.child(
+                        div()
+                            .absolute()
+                            .h_full()
+                            .left(px(from - segment_left))
+                            .w(px(to - from))
+                            .bg(rgba(0xffffff58)),
+                    );
+                }
+            }
+            segment = segment.child(
                 div()
                     .absolute()
                     .h_full()
-                    .left(px(width * fraction(start)))
-                    .w(px(width * (fraction(end) - fraction(start)).max(0.)))
-                    .bg(rgba(0xffffff58)),
+                    .w(px(
+                        (width * played).clamp(segment_left, segment_right) - segment_left
+                    ))
+                    .bg(rgb(accent)),
             );
-        }
-        bar = bar.child(
-            div()
-                .absolute()
-                .h_full()
-                .w(px(width * played))
-                .bg(rgb(accent)),
-        );
-        for (start, _) in &state.chapters {
-            if *start > 0. && *start < duration {
-                bar = bar.child(
-                    div()
-                        .absolute()
-                        .h_full()
-                        .left(px(width * fraction(*start)))
-                        .w(px(2.))
-                        .bg(rgba(0x000000b0)),
-                );
-            }
+            bar = bar.child(segment.when(hovered, |segment| {
+                segment.child(div().absolute().inset_0().bg(rgba(0xffffff24)))
+            }));
         }
         div()
             .id("player-timeline")
             .relative()
-            .h(px(20.))
+            .h(px(28.))
             .flex()
             .items_center()
             .child(bar)
             .when(enabled, |timeline| {
                 timeline
+                    .occlude()
                     .cursor_pointer()
                     .on_mouse_move(
                         cx.listener(move |view, event: &gpui::MouseMoveEvent, _, cx| {
@@ -131,8 +168,8 @@ impl KadrView {
                         let chapter = state
                             .chapters
                             .iter()
-                            .rev()
-                            .find(|(start, _)| *start <= seconds);
+                            .filter(|(start, _)| *start <= seconds)
+                            .max_by(|a, b| a.0.total_cmp(&b.0));
                         let label = match chapter.filter(|(_, title)| !title.is_empty()) {
                             Some((_, title)) => format!("{} · {title}", time(seconds)),
                             None => time(seconds),
@@ -141,18 +178,18 @@ impl KadrView {
                             .child(
                                 div()
                                     .absolute()
-                                    .size(px(12.))
+                                    .size(px(14.))
                                     .rounded_full()
-                                    .top(px(4.))
+                                    .top(px(7.))
                                     .left(
-                                        px((width * played - 6.).clamp(0., (width - 12.).max(0.))),
+                                        px((width * played - 7.).clamp(0., (width - 14.).max(0.))),
                                     )
                                     .bg(rgb(accent)),
                             )
                             .child(
-                                div()
+                                timecode(window)
                                     .absolute()
-                                    .bottom(px(24.))
+                                    .bottom(px(32.))
                                     .left(px((width * fraction(seconds) - 48.)
                                         .clamp(0., (width - 160.).max(0.))))
                                     .max_w(px(width.min(160.)))
@@ -161,7 +198,6 @@ impl KadrView {
                                     .py_1()
                                     .rounded(px(4.))
                                     .bg(rgba(0x171717f2))
-                                    .text_size(px(12.))
                                     .child(label),
                             )
                     })

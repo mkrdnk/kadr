@@ -1025,33 +1025,16 @@ pub(super) fn embedded_state(
         tracks: state
             .tracks
             .into_iter()
-            .map(|track| {
-                let mut name = match (track.title, track.language) {
-                    (Some(title), Some(language)) => format!("{title} · {language}"),
-                    (Some(name), None) | (None, Some(name)) => name,
-                    (None, None) => format!("#{}", track.id),
-                };
-                for detail in [
-                    (!track.subtitle).then_some(track.codec).flatten(),
-                    track
-                        .channels
-                        .filter(|channels| *channels > 0)
-                        .map(|channels| format!("{channels} ch")),
-                    track.forced.then(|| "Forced".into()),
-                    track.hearing_impaired.then(|| "SDH".into()),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    name.push_str(" · ");
-                    name.push_str(&detail);
-                }
-                kadr_ui::PlayerTrack {
-                    id: track.id,
-                    subtitle: track.subtitle,
-                    selected: track.selected,
-                    name,
-                }
+            .map(|track| kadr_ui::PlayerTrack {
+                id: track.id,
+                subtitle: track.subtitle,
+                selected: track.selected,
+                title: track.title,
+                language: track.language,
+                codec: track.codec,
+                channels: track.channels,
+                forced: track.forced,
+                hearing_impaired: track.hearing_impaired,
             })
             .collect(),
     }

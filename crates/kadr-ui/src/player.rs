@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -13,13 +14,61 @@ use super::{KadrView, UiEvent, icons::icon};
 
 mod controls;
 mod menus;
+mod mini;
 mod timeline;
+mod tracks;
 
-pub(super) const MINI_WIDTH: f32 = 304.;
+const BUTTON: f32 = 42.;
+const BUTTON_GAP: f32 = 3.;
+const MINI_WIDTH: f32 = 384.;
+const MINI_INSET: f32 = 20.;
+const FADE: Duration = Duration::from_millis(150);
 
 const IDLE: Duration = Duration::from_secs(3);
 const FEEDBACK: Duration = Duration::from_millis(650);
 const CLICK_DELAY: Duration = Duration::from_millis(500);
+
+const BUSY_DELAY: Duration = Duration::from_millis(250);
+const BUFFER_DETAIL_DELAY: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy)]
+struct Transition {
+    from: f32,
+    to: f32,
+    start: Instant,
+}
+
+impl Transition {
+    fn new(visible: bool) -> Self {
+        let value = f32::from(visible);
+        Self {
+            from: value,
+            to: value,
+            start: Instant::now(),
+        }
+    }
+
+    fn value(self) -> f32 {
+        let progress = (self.start.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.);
+        self.from + (self.to - self.from) * progress * (2. - progress)
+    }
+
+    fn update(&mut self, visible: bool, window: &Window) -> f32 {
+        let target = f32::from(visible);
+        if self.to != target {
+            *self = Self {
+                from: self.value(),
+                to: target,
+                start: Instant::now(),
+            };
+        }
+        let value = self.value();
+        if value != target {
+            window.request_animation_frame();
+        }
+        value
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
@@ -85,7 +134,12 @@ pub struct PlayerTrack {
     pub id: i64,
     pub subtitle: bool,
     pub selected: bool,
-    pub name: String,
+    pub title: Option<String>,
+    pub language: Option<String>,
+    pub codec: Option<String>,
+    pub channels: Option<i64>,
+    pub forced: bool,
+    pub hearing_impaired: bool,
 }
 
 #[derive(Default)]
@@ -119,7 +173,7 @@ pub(super) struct Player {
     autoplay: Option<gpui::Task<()>>,
     autoplay_deadline: Option<Instant>,
     autoplay_cancelled: bool,
-    fade: (bool, Instant),
+    fade: Transition,
     pub(super) expanded: bool,
     pub(super) completed: bool,
     pub(super) state: PlayerState,
@@ -128,8 +182,16 @@ pub(super) struct Player {
     subtitles: Vec<(usize, String)>,
     menu: Option<Menu>,
     last_input: Instant,
-    buffer_since: Instant,
-    hovered: bool,
+    busy_since: Option<Instant>,
+    volume_reveal: Cell<Transition>,
+    overlay_hover: u8,
+    volume_focus: gpui::FocusHandle,
+    mini_focus: gpui::FocusHandle,
+    mini_width: f32,
+    mini_position: Option<gpui::Point<gpui::Pixels>>,
+    menu_focus: gpui::FocusHandle,
+    menu_trigger: Option<gpui::FocusHandle>,
+    center_fade: Transition,
     scrub: Option<f64>,
     timeline_hover: Option<f64>,
     click: Option<gpui::Task<()>>,
@@ -179,7 +241,7 @@ impl KadrView {
             autoplay: None,
             autoplay_deadline: None,
             autoplay_cancelled: false,
-            fade: (true, Instant::now() - Duration::from_millis(180)),
+            fade: Transition::new(true),
             subtitles,
             take_frame: Box::new(take_frame),
             set_visible: Box::new(set_visible),
@@ -188,8 +250,16 @@ impl KadrView {
             restore_focus: true,
             menu: None,
             last_input: Instant::now(),
-            buffer_since: Instant::now(),
-            hovered: false,
+            busy_since: Some(Instant::now()),
+            volume_reveal: Cell::new(Transition::new(false)),
+            overlay_hover: 0,
+            volume_focus: cx.focus_handle(),
+            mini_focus: cx.focus_handle(),
+            mini_width: MINI_WIDTH,
+            mini_position: None,
+            menu_focus: cx.focus_handle(),
+            menu_trigger: None,
+            center_fade: Transition::new(false),
             scrub: None,
             timeline_hover: None,
             click: None,
@@ -209,8 +279,10 @@ impl KadrView {
 
     pub fn update_player(&mut self, id: u64, state: PlayerState, cx: &mut Context<Self>) {
         if let Some(player) = self.player.as_mut().filter(|player| player.id == id) {
-            if !player.state.buffering {
-                player.buffer_since = Instant::now();
+            if state.seeking || state.buffering || !state.loaded {
+                player.busy_since.get_or_insert_with(Instant::now);
+            } else {
+                player.busy_since = None;
             }
             if player.state.paused && !state.paused {
                 player.last_input = Instant::now();
@@ -297,7 +369,7 @@ impl KadrView {
             player.autoplay_cancelled = true;
             player.scrub = None;
             player.timeline_hover = None;
-            player.hovered = false;
+            player.overlay_hover = 0;
             if player.entered_fullscreen && window.is_fullscreen() {
                 window.toggle_fullscreen();
             }
@@ -334,10 +406,10 @@ impl KadrView {
             } else {
                 language.text("Пауза", "Paused").into()
             }),
-            PlayerAction::SeekRelative(delta) => {
-                Some(format!("{delta:+} {}", language.text("с", "s")))
+            PlayerAction::SeekRelative(_) | PlayerAction::Seek(_) => {
+                player.feedback = None;
+                None
             }
-            PlayerAction::Seek(ms) => Some(time(*ms as f64 / 1000.)),
             PlayerAction::Volume(volume) => Some(format!("{volume}%")),
             PlayerAction::ToggleMute => Some(if player.state.muted {
                 format!("{:.0}%", player.state.volume)
@@ -382,6 +454,22 @@ impl KadrView {
         {
             return;
         }
+        if let Some(menu) = player.menu {
+            match key {
+                "up" => window.focus_prev(),
+                "down" => window.focus_next(),
+                "left" if menu.root() != menu => {
+                    player.menu = Some(menu.root());
+                    window.focus(&player.menu_focus);
+                }
+                "left" | "right" => {}
+                _ => {}
+            }
+            if matches!(key, "up" | "down" | "left" | "right") {
+                cx.stop_propagation();
+                return;
+            }
+        }
         let state = &player.state;
         let action = match key {
             "space" | "k" if !event.is_held => PlayerAction::TogglePause,
@@ -415,10 +503,15 @@ impl KadrView {
                 return;
             }
             "escape" if !event.is_held => {
-                if player.scrub.take().is_none()
-                    && player.menu.take().is_none()
-                    && window.is_fullscreen()
-                {
+                if player.menu.take().is_some() {
+                    if let Some(trigger) = player
+                        .menu_trigger
+                        .take()
+                        .or_else(|| self.player_focus.clone())
+                    {
+                        window.focus(&trigger);
+                    }
+                } else if player.scrub.take().is_none() && window.is_fullscreen() {
                     self.fullscreen_player(window, cx);
                 }
                 cx.stop_propagation();
@@ -444,6 +537,7 @@ impl KadrView {
             window.focus(focus);
         }
         if player.menu.take().is_some() {
+            player.menu_trigger = None;
             cx.notify();
             return;
         }
@@ -504,6 +598,7 @@ impl KadrView {
                     video.child(
                         img(image.clone())
                             .size_full()
+                            .when(!player.expanded, |video| video.rounded(px(8.)))
                             .object_fit(player.scale.fit()),
                     )
                 },
@@ -522,6 +617,22 @@ impl KadrView {
             .player_focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
+        let viewport = window.viewport_size();
+        let width = f32::from(viewport.width);
+        let inset = if width < 520. { 10. } else { 22. };
+        let pointer = window.mouse_position();
+        let footer_height = 12.
+            + BUTTON
+            + 32.
+            + if width < 560. { 22. } else { 0. }
+            + if self.split_player_controls(width) {
+                BUTTON
+            } else {
+                0.
+            };
+        let over_controls = window.is_window_hovered()
+            && (px(inset)..=viewport.width - px(inset)).contains(&pointer.x)
+            && (pointer.y <= px(66.) || pointer.y >= viewport.height - px(footer_height));
         let player = self.player.as_mut().expect("expanded player");
         if std::mem::take(&mut player.restore_focus) {
             window.focus(&focus);
@@ -529,7 +640,6 @@ impl KadrView {
         if !window.is_window_active() {
             player.scrub = None;
         }
-        let viewport = window.viewport_size();
         let video_height = self.player_image.as_ref().and_then(|(id, image)| {
             if *id != player.id {
                 return None;
@@ -552,23 +662,13 @@ impl KadrView {
             || state.seeking
             || player.menu.is_some()
             || player.scrub.is_some()
-            || player.hovered
+            || player.overlay_hover & 3 != 0
+            || over_controls
             || (self.keyboard_focus
                 && !focus.is_focused(window)
                 && focus.contains_focused(window, cx))
             || player.last_input.elapsed() < IDLE;
-        if player.fade.0 != controls {
-            player.fade = (controls, Instant::now());
-        }
-        let transition = (player.fade.1.elapsed().as_secs_f32() / 0.18).min(1.);
-        let opacity = if controls {
-            transition
-        } else {
-            1. - transition
-        };
-        if player.completed && transition < 1. {
-            window.request_animation_frame();
-        }
+        let opacity = player.fade.update(controls, window);
         if let Some(video_height) = video_height
             && video_height > 0.
             && player
@@ -583,7 +683,7 @@ impl KadrView {
             let clearance = if menu_near_center {
                 (height * 0.48).min(310.)
             } else if controls {
-                74.
+                footer_height
             } else {
                 0.
             };
@@ -599,10 +699,12 @@ impl KadrView {
                 });
             }
         }
+        let busy_elapsed = player.busy_since.map(|since| since.elapsed());
+        let show_busy = active && busy_elapsed.is_some_and(|elapsed| elapsed >= BUSY_DELAY);
+        let center_visible = active && player.state.paused && player.state.loaded && !show_busy;
+        let center_opacity = player.center_fade.update(center_visible, window);
         let player = self.player.as_ref().unwrap();
         let state = &player.state;
-        let width = f32::from(viewport.width);
-        let inset = if width < 520. { 10. } else { 22. };
         let mut screen = div()
             .id("kadr-video")
             .track_focus(&focus)
@@ -657,25 +759,45 @@ impl KadrView {
             ))
         } else if player.completed {
             Some(language.text("Просмотр завершён", "Playback finished"))
-        } else if state.seeking {
-            Some(language.text("Перемотка…", "Seeking…"))
-        } else if !state.loaded {
-            Some(language.text("Загрузка видео…", "Loading video…"))
-        } else if state.buffering && player.buffer_since.elapsed() >= Duration::from_secs(5) {
-            Some(language.text(
-                "Ожидание данных от источника…",
-                "Waiting for data from the source…",
-            ))
-        } else if state.buffering {
-            Some(language.text("Буферизация…", "Buffering…"))
         } else {
             None
         };
+        if let Some(elapsed) = busy_elapsed.filter(|_| show_busy && status.is_none()) {
+            screen = screen.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .justify_center()
+                            .child(buffer_spinner())
+                            .when(elapsed >= BUFFER_DETAIL_DELAY, |indicator| {
+                                indicator.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(32.))
+                                        .w(px(250.))
+                                        .text_center()
+                                        .text_color(rgb(0xf5f5f5))
+                                        .child(language.text(
+                                            "Ожидаем данные от источника…",
+                                            "Waiting for data from the source…",
+                                        )),
+                                )
+                            }),
+                    ),
+            );
+        }
         let feedback = player
             .feedback
             .as_ref()
-            .filter(|(at, _)| at.elapsed() < FEEDBACK);
-        if status.is_some() || state.paused && active || feedback.is_some() {
+            .filter(|(at, _)| busy_elapsed.is_none() && at.elapsed() < FEEDBACK);
+        if status.is_some() || feedback.is_some() {
             let countdown = player.autoplay_deadline.map(|deadline| {
                 deadline
                     .saturating_duration_since(Instant::now())
@@ -700,31 +822,10 @@ impl KadrView {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .when(
-                                active && (state.buffering || state.seeking || !state.loaded),
-                                |status| {
-                                    status.child(
-                                        div()
-                                            .size(px(12.))
-                                            .rounded_full()
-                                            .border_2()
-                                            .border_color(rgba(0xffffff85))
-                                            .with_animation(
-                                                "player-buffering",
-                                                gpui::Animation::new(Duration::from_millis(850))
-                                                    .with_easing(gpui::bounce(gpui::linear))
-                                                    .repeat(),
-                                                |indicator, progress| {
-                                                    indicator.opacity(0.35 + progress * 0.65)
-                                                },
-                                            ),
-                                    )
-                                },
-                            )
                             .child(label)
                             .when(retry, |status| {
                                 status.child(
-                                    player_button(
+                                    self.player_button(
                                         "player-retry",
                                         "retry",
                                         language.text("Повторить", "Retry"),
@@ -744,7 +845,7 @@ impl KadrView {
                                         language.text("с", "s")
                                     ))
                                     .child(
-                                        player_button(
+                                        self.player_button(
                                             "autoplay-cancel",
                                             "close",
                                             language
@@ -766,25 +867,50 @@ impl KadrView {
                             })
                     } else if let Some((_, label)) = feedback {
                         div()
+                            .relative()
+                            .when(center_opacity > 0., |label| label.bottom(px(60.)))
                             .px_3()
                             .py_2()
                             .rounded(px(5.))
                             .bg(rgba(0x101010d9))
                             .child(label.clone())
                     } else {
-                        div().child(
-                            self.action_button(
-                                "center-play",
-                                "play",
-                                pause_label(language, true),
-                                true,
-                                PlayerAction::TogglePause,
-                                cx,
-                            )
-                            .occlude()
-                            .bg(rgba(0x141414cc)),
-                        )
+                        div()
                     }),
+            );
+        }
+        if center_opacity > 0. && status.is_none() && !show_busy {
+            screen = screen.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("center-play")
+                            .size(px(72.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon("play-solid", 32., 0xffffff))
+                            .bg(rgba(0x000000a6))
+                            .opacity(center_opacity)
+                            .when(center_visible, |button| {
+                                button
+                                    .occlude()
+                                    .cursor_pointer()
+                                    .tab_stop(true)
+                                    .hover(|style| style.bg(rgba(0x000000ca)))
+                                    .focus(|style| style.border_1().border_color(rgba(0xffffff85)))
+                                    .active(|style| style.bg(rgba(0x000000e0)))
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.perform_player_action(PlayerAction::TogglePause, cx)
+                                    }))
+                            }),
+                    ),
             );
         }
         if !controls && opacity == 0. {
@@ -802,7 +928,15 @@ impl KadrView {
                 .child(top)
                 .child(bottom)
                 .when_some(player.menu, |screen, menu| {
-                    screen.child(self.player_menu(player, menu, width, inset, cx))
+                    screen.child(self.player_menu(
+                        player,
+                        menu,
+                        width,
+                        f32::from(viewport.height),
+                        inset,
+                        window,
+                        cx,
+                    ))
                 }),
         )
     }
@@ -851,119 +985,67 @@ impl KadrView {
         }));
     }
 
-    fn hover_controls(&mut self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>) {
+    fn player_button(
+        &self,
+        id: &'static str,
+        glyph: &str,
+        label: &'static str,
+        enabled: bool,
+    ) -> Stateful<Div> {
+        player_button_surface(id, glyph, enabled, BUTTON, 24.).when(
+            self.player
+                .as_ref()
+                .is_none_or(|player| player.menu.is_none()),
+            |button| button.tooltip(move |_, cx| cx.new(|_| PlayerTooltip(label.into())).into()),
+        )
+    }
+
+    fn set_overlay_hover(&mut self, bit: u8, hovered: bool, cx: &mut Context<Self>) {
         if let Some(player) = &mut self.player {
-            player.hovered = *hovered;
+            if hovered {
+                player.overlay_hover |= bit;
+            } else {
+                player.overlay_hover &= !bit;
+            }
             player.last_input = Instant::now();
             cx.notify();
         }
     }
+}
 
-    pub(super) fn render_mini_player(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        if self.modal_active() || self.player.as_ref().is_none_or(|player| player.expanded) {
-            return None;
-        }
-        self.refresh_video(window);
-        let player = self.player.as_mut()?;
-        if player.caption_position != 100 {
-            player.caption_position = 100;
-            cx.emit(UiEvent::Player {
-                id: player.id,
-                action: PlayerAction::CaptionPosition(100),
-            });
-        }
-        let player = self.player.as_ref()?;
-        let language = self.language();
-        let width = f32::from(window.viewport_size().width);
-        let mini_width = (width - 32.).clamp(1., MINI_WIDTH);
-        let left = width - 16. - mini_width;
-        Some(
-            div()
-                .absolute()
-                .right(px(16.))
-                .bottom(px(16.))
-                .w(px(mini_width))
-                .h(px(mini_width * 9. / 16.))
-                .overflow_hidden()
-                .rounded(px(6.))
-                .text_color(rgb(0xf5f5f5))
-                .child(
-                    div()
-                        .id("mini-surface")
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .child(self.video_surface(player)),
+fn buffer_spinner() -> impl IntoElement {
+    div().size(px(24.)).with_animation(
+        "player-buffer-spinner",
+        gpui::Animation::new(Duration::from_millis(850)).repeat(),
+        |indicator, progress| {
+            indicator.child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |bounds, (), window, _| {
+                        let center = bounds.center();
+                        let radius = px(9.);
+                        let at = |turns: f32| {
+                            let angle = turns * std::f32::consts::TAU;
+                            center + gpui::point(radius * angle.cos(), radius * angle.sin())
+                        };
+                        let mut arc = gpui::PathBuilder::stroke(px(2.));
+                        arc.move_to(at(progress));
+                        arc.arc_to(
+                            gpui::point(radius, radius),
+                            px(0.),
+                            true,
+                            true,
+                            at(progress + 0.72),
+                        );
+                        if let Ok(path) = arc.build() {
+                            window.paint_path(path, rgb(0xf5f5f5));
+                        }
+                    },
                 )
-                .child(gradient(false))
-                .child(
-                    div()
-                        .id("mini-controls")
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .px_2()
-                        .occlude()
-                        .child(self.timeline(player, left + 8., (mini_width - 16.).max(1.), cx))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .child(self.action_button(
-                                    "mini-pause",
-                                    if player.state.paused { "play" } else { "pause" },
-                                    pause_label(language, player.state.paused),
-                                    !player.completed,
-                                    PlayerAction::TogglePause,
-                                    cx,
-                                ))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(12.))
-                                        .child(player.media.title.clone()),
-                                )
-                                .child(
-                                    player_button(
-                                        "mini-expand",
-                                        "fullscreen",
-                                        language.text("Развернуть", "Expand"),
-                                        true,
-                                    )
-                                    .on_click(cx.listener(|view, _, _, cx| view.expand_player(cx))),
-                                )
-                                .child(
-                                    player_button(
-                                        "mini-close",
-                                        "close",
-                                        language.text("Завершить просмотр", "End playback"),
-                                        true,
-                                    )
-                                    .on_click(cx.listener(
-                                        |view, _, _, cx| {
-                                            if view
-                                                .player
-                                                .as_ref()
-                                                .is_some_and(|player| player.completed)
-                                            {
-                                                view.dismiss_player(cx);
-                                            } else {
-                                                cx.emit(UiEvent::Stop);
-                                            }
-                                        },
-                                    )),
-                                ),
-                        ),
-                ),
-        )
-    }
+                .size_full(),
+            )
+        },
+    )
 }
 
 fn gradient(top: bool) -> Div {
@@ -971,32 +1053,37 @@ fn gradient(top: bool) -> Div {
         .absolute()
         .left_0()
         .right_0()
-        .h(px(if top { 84. } else { 108. }))
+        .h(px(if top { 112. } else { 132. }))
         .when(top, |layer| layer.top_0())
         .when(!top, |layer| layer.bottom_0())
         .bg(linear_gradient(
             if top { 0. } else { 180. },
             linear_color_stop(rgba(0x00000000), 0.),
-            linear_color_stop(rgba(0x000000d9), 1.),
+            linear_color_stop(rgba(0x000000c9), 1.),
         ))
 }
 
-fn player_button(
+fn player_button_surface(
     id: &'static str,
     glyph: &str,
-    label: &'static str,
     enabled: bool,
+    size: f32,
+    glyph_size: f32,
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .size(px(38.))
+        .size(px(size))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(5.))
-        .child(icon(glyph, 22., if enabled { 0xf5f5f5 } else { 0x777777 }))
-        .tooltip(move |_, cx| cx.new(|_| PlayerTooltip(label.into())).into())
+        .rounded(px(6.))
+        .occlude()
+        .child(icon(
+            glyph,
+            glyph_size,
+            if enabled { 0xf5f5f5 } else { 0x777777 },
+        ))
         .when(enabled, |button| {
             button
                 .tab_stop(true)
@@ -1028,6 +1115,12 @@ pub(super) fn pause_label(language: crate::Language, paused: bool) -> &'static s
     } else {
         language.text("Пауза", "Pause")
     }
+}
+
+fn timecode(window: &Window) -> Div {
+    let mut font = window.text_style().font();
+    font.features = gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]));
+    div().font(font).text_size(px(14.))
 }
 
 fn time(seconds: f64) -> String {
