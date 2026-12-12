@@ -493,16 +493,30 @@ impl Native {
         }
     }
 
-    fn frame(&mut self, shared: &Shared, size: [c_int; 2], visible: bool, redraw: bool) {
+    fn frame(
+        &mut self,
+        shared: &Shared,
+        size: [c_int; 2],
+        visible: bool,
+        redraw: bool,
+        held: &mut bool,
+    ) {
         // SAFETY: render is valid on this owner thread. The parameter data and
         // the entire writable pixel allocation outlive the native render call.
         unsafe {
             let update = (self.api.render_update)(self.render);
-            if update & ffi::UPDATE_FRAME == 0 && !redraw {
+            if update & ffi::UPDATE_FRAME == 0 && !redraw && !*held {
                 return;
             }
             let mut block = 0;
-            if !visible {
+            // The software renderer can clear its output while mpv is replacing
+            // the video frame. Retain the published image until a seek completes.
+            let seeking = self.property::<c_int>(c"seeking", ffi::FLAG) == Some(1);
+            if seeking || !visible {
+                *held = seeking && visible;
+                if update & ffi::UPDATE_FRAME == 0 && !redraw {
+                    return;
+                }
                 let mut skip = 1;
                 let mut params = [
                     ffi::Parameter::new(ffi::BLOCK_FOR_TARGET_TIME, &mut block),
@@ -512,6 +526,7 @@ impl Native {
                 let _ = (self.api.render)(self.render, params.as_mut_ptr());
                 return;
             }
+            *held = false;
             let [width, height] = size;
             let mut stride = (width as usize * 4).next_multiple_of(64);
             let mut size = size;
@@ -527,6 +542,10 @@ impl Native {
                 ffi::Parameter::end(),
             ];
             if (self.api.render)(self.render, params.as_mut_ptr()) < 0 {
+                return;
+            }
+            if self.property::<c_int>(c"seeking", ffi::FLAG) == Some(1) {
+                *held = true;
                 return;
             }
             let mut bgra = Vec::with_capacity(width as usize * height as usize * 4);
@@ -560,9 +579,22 @@ impl Native {
         let mut track_sample = sample;
         let mut loaded = false;
         let mut was_visible = false;
+        let mut held = false;
         let mut size = [640, 360];
         while !shared.stop.load(Ordering::Relaxed) {
+            let mut absolute_seek = None;
             while let Ok(request) = requests.try_recv() {
+                if let Request::Control(Control::Seek(target)) = request {
+                    if target.is_finite() && target >= 0. {
+                        absolute_seek = Some(target);
+                    }
+                    continue;
+                }
+                // Keep the newest queued scrub target, without reordering it
+                // across relative seeks or other controls.
+                if let Some(target) = absolute_seek.take() {
+                    let _ = self.apply(Control::Seek(target));
+                }
                 match request {
                     Request::Control(control) => {
                         if matches!(control, Control::Subtitle(_)) {
@@ -584,6 +616,9 @@ impl Native {
                             .is_err();
                     }
                 }
+            }
+            if let Some(target) = absolute_seek {
+                let _ = self.apply(Control::Seek(target));
             }
             // Event payloads are valid only until the next wait call.
             loop {
@@ -669,7 +704,7 @@ impl Native {
                 break;
             }
             let visible = shared.visible.load(Ordering::Relaxed);
-            self.frame(shared, size, visible, visible && !was_visible);
+            self.frame(shared, size, visible, visible && !was_visible, &mut held);
             was_visible = visible;
             thread::sleep(Duration::from_millis(2));
         }
