@@ -581,7 +581,8 @@ mod tests {
                 .unwrap();
         // A broken cache regression must never contact the real CDN in tests.
         policy.0.route.lock().unwrap().proxy = Some("http://[".into());
-        let url = "https://media.trakt.tv/movies/1398468/medium/poster.webp";
+        let url =
+            "https://media.trakt.tv/images/episodes/014/038/701/screenshots/medium/a.jpg.webp";
         let old_origin = "https://image.tmdb.org/t/p/w500/item.jpg";
         for key in [url, old_origin] {
             client

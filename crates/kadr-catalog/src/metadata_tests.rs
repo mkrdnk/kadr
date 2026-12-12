@@ -267,7 +267,7 @@ async fn optional_ratings_transport_failures_do_not_discard_details() {
 }
 
 #[test]
-fn episode_runtime_and_screenshot_use_explicit_metadata_and_existing_allowlist_only() {
+fn episode_runtime_and_screenshot_use_explicit_trakt_metadata() {
     for (screenshot, expected) in [
         (
             "walter-r2.trakt.tv/images/movies/000/012/601/fanarts/medium/a.jpg.webp",
@@ -277,17 +277,43 @@ fn episode_runtime_and_screenshot_use_explicit_metadata_and_existing_allowlist_o
             "evil.invalid/images/episodes/000/012/601/screenshots/medium/a.webp",
             None,
         ),
-        // No official screenshot path example: do not speculate/widen policy.
         (
-            "walter-r2.trakt.tv/images/episodes/000/012/601/screenshots/medium/a.webp",
+            "walter-r2.trakt.tv/images/episodes/000/798/321/screenshots/thumb/59d59f84b5.jpg.webp",
+            Some(
+                "https://walter-r2.trakt.tv/images/episodes/000/798/321/screenshots/thumb/59d59f84b5.jpg.webp",
+            ),
+        ),
+        (
+            "media.trakt.tv/images/episodes/014/038/701/screenshots/medium/a.jpg.webp",
+            Some(
+                "https://media.trakt.tv/images/episodes/014/038/701/screenshots/medium/a.jpg.webp",
+            ),
+        ),
+        (
+            "media.trakt.tv/episodes/1/medium/screenshot.webp",
+            Some("https://media.trakt.tv/episodes/1/medium/screenshot.webp"),
+        ),
+        (
+            "media.trakt.tv/images/episodes/1/screenshots/medium/a.webp",
             None,
         ),
-        ("media.trakt.tv/episodes/1/medium/screenshot.webp", None),
         (
-            "media.trakt.tv/movies/1/medium/poster.webp?token=secret",
+            "media.trakt.tv/images/shows/000/012/601/screenshots/medium/a.webp",
             None,
         ),
-        ("media.trakt.tv/movies/1/medium/../poster.webp", None),
+        (
+            "media.trakt.tv/images/episodes/000/012/601/posters/medium/a.webp",
+            None,
+        ),
+        ("media.trakt.tv/episodes/1/medium/poster.webp", None),
+        (
+            "media.trakt.tv/episodes/1/medium/screenshot.webp?token=secret",
+            None,
+        ),
+        (
+            "media.trakt.tv/episodes/1/../1/medium/screenshot.webp",
+            None,
+        ),
     ] {
         let data = json!([{"number":1,"episodes":[{
             "season":1,"number":1,"title":"Pilot","runtime":45,
@@ -300,7 +326,8 @@ fn episode_runtime_and_screenshot_use_explicit_metadata_and_existing_allowlist_o
     let episodes = trakt::episodes(&json!([{"number":1,"episodes":[
         {"season":1,"number":1},
         {"season":1,"number":2,"runtime":0,"images":{"screenshot":null}},
-        {"season":1,"number":3,"runtime":"45","images":{"screenshot":"bad"}}
+        {"season":1,"number":3,"runtime":"45","images":{"screenshot":"bad"}},
+        {"season":1,"number":4,"images":{"screenshot":[]}}
     ]}]))
     .unwrap();
     assert!(

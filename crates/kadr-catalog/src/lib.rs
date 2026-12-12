@@ -7,8 +7,7 @@
 //! genre/year filters; `Client::genres` loads official labels and slugs. Home
 //! `browse` and `search` retain their original first-page behavior. Details use
 //! optional `ratings?extended=all` enrichment, preserving the card on failure.
-//! Episode screenshots remain absent unless the returned URL passes the existing
-//! public image allowlist: official docs currently give no episode path example.
+//! Details include episode screenshots when Trakt supplies an allowed image URL.
 #![forbid(unsafe_code)]
 
 mod browse;

@@ -189,10 +189,9 @@ fn external_metadata(data: &Value) -> ExternalMetadata {
 /// Canonical public image allowlist, also used by image downloaders and storage.
 /// Images must not carry credentials, tracking queries, fragments or arbitrary
 /// hosts. URL parsing normalizes HTTPS's explicit default port to no port.
-/// Accept current `media.trakt.tv/{movies|shows}/{id}/{size}/{poster|fanart}`
-/// raster paths and the documented `/images/.../{posters|fanarts}/...` layout
-/// on `media.trakt.tv` and `walter-r2.trakt.tv`. Downloaders must cache images,
-/// as required by <https://developer.trakt.tv/docs/images>.
+/// Accept Trakt movie and show artwork and episode screenshots in the compact
+/// `media.trakt.tv` layout or the segmented `/images/` layout on either CDN.
+/// Downloaders must cache images as required by <https://developer.trakt.tv/docs/images>.
 pub fn is_public_catalog_image(url: &Url) -> bool {
     if url.scheme() != "https"
         || !matches!(
@@ -230,30 +229,25 @@ fn safe_image_path(host: &str, path: &str) -> bool {
     }
     match (host, segments.as_slice()) {
         ("media.trakt.tv", [kind, id, size, file]) => {
-            matches!(*kind, "movies" | "shows")
-                && positive_decimal(id)
+            positive_decimal(id)
                 && image_size(size)
-                && matches!(
-                    *file,
-                    "poster.jpg"
-                        | "poster.jpeg"
-                        | "poster.png"
-                        | "poster.webp"
-                        | "fanart.jpg"
-                        | "fanart.jpeg"
-                        | "fanart.png"
-                        | "fanart.webp"
-                )
+                && file.rsplit_once('.').is_some_and(|(stem, _)| {
+                    matches!(
+                        (*kind, stem),
+                        ("movies" | "shows", "poster" | "fanart") | ("episodes", "screenshot")
+                    )
+                })
         }
         (
             "media.trakt.tv" | "walter-r2.trakt.tv",
             ["images", kind, first, second, third, category, size, _],
         ) => {
-            matches!(*kind, "movies" | "shows")
-                && [first, second, third]
-                    .iter()
-                    .all(|part| part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()))
-                && matches!(*category, "posters" | "fanarts")
+            matches!(
+                (*kind, *category),
+                ("movies" | "shows", "posters" | "fanarts") | ("episodes", "screenshots")
+            ) && [first, second, third]
+                .iter()
+                .all(|part| part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()))
                 && image_size(size)
         }
         _ => false,
@@ -464,9 +458,6 @@ pub(super) fn episodes_with_airings(
                 title: plain_title(&row["title"]),
                 description: plain(&row["overview"], 8_000),
                 runtime_minutes: runtime(&row["runtime"]),
-                // The official image guide documents screenshot arrays but no
-                // episode URL path. Do not widen the canonical image allowlist
-                // or invent URLs; retain only already-approved public layouts.
                 screenshot_url: image(&row["images"]["screenshot"]),
             });
         }

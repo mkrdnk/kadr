@@ -1354,7 +1354,10 @@ fn episode_collection_limits_accept_boundaries_and_reject_instead_of_truncating(
 
 #[tokio::test]
 async fn show_details_fetch_all_seasons_once_without_per_season_fanout() {
-    let seasons: Vec<_> = (0..=9).rev().map(|n| season(n, 2)).collect();
+    let mut seasons: Vec<_> = (0..=9).rev().map(|n| season(n, 2)).collect();
+    seasons[0]["episodes"][0]["images"] = json!({
+        "screenshot":["media.trakt.tv/images/episodes/014/038/701/screenshots/medium/a.jpg.webp"]
+    });
     let fixture = fixture(vec![
         ("/shows/2".into(), (200, show(2))),
         ("/shows/2/seasons".into(), (200, json!(seasons))),
@@ -1370,6 +1373,11 @@ async fn show_details_fetch_all_seasons_once_without_per_season_fanout() {
         (media.episodes[19].season, media.episodes[19].number),
         (9, 2)
     );
+    assert_eq!(
+        media.episodes[19].screenshot_url.as_deref(),
+        Some("https://media.trakt.tv/images/episodes/014/038/701/screenshots/medium/a.jpg.webp")
+    );
+    assert!(media.episodes[0].screenshot_url.is_none());
     let requests = fixture.requests.lock().unwrap();
     assert_eq!(requests.len(), 3);
     assert_eq!(fixture.max_active.load(Ordering::SeqCst), 1);
