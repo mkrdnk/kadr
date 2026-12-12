@@ -2,11 +2,12 @@
 
 Package identity is **`dev.kadr.Kadr`** on Linux and macOS. The executable inside
 packages is `kadr`; Cargo's executable is `kadr-app`. Packaging reads the version
-from the local workspace, never clones/uploads source, and writes only to ignored
-`target/packaging/` and `target/dist/`. Do not commit generated packages or icons.
+from the local workspace and stages generated files under ignored `target/`
+directories. Do not commit generated packages or icons.
 Project code, desktop assets and icon are GPL-3.0-only; AppStream metadata is
-CC0-1.0. Rust dependency notices and GPUI provenance accompany every format;
-the AppImage also carries the bundled native-library notices.
+CC0-1.0. Rust dependency notices, GPUI provenance and embedded media notices
+accompany every format. The AppImage also carries notices for its bundled
+graphics libraries.
 
 The reusable/manual `release.yml` workflow builds unsigned packages.
 Workflow artifact retention is off by default for manual runs.
@@ -50,6 +51,19 @@ packages. It reuses the draft and skips files with matching hashes. If a draft
 already has a file with the same name and different contents, the job stops.
 To attach packages from an earlier tag run using the current workflow, dispatch
 `publish-release.yml` with that tag and the completed run ID.
+
+## Embedded media runtime
+
+The package targets build the embedded media runtime when a prepared bundle is
+absent. To build just the runtime, run `make media-runtime` on a native build host
+with the dependencies listed in the release workflow. The workflow builds on
+the same baseline as Kadr and runs the real embedded playback smoke test. The result
+is staged in `target/media-runtime`, with the shared libraries in `lib/` and
+the dependency notices and source inventory in `notices/`. Set
+`KADR_MEDIA_BUNDLE` to an equivalent prepared directory to reuse a build.
+
+For a debug build, point `KADR_LIBMPV` at a local libmpv 2.x shared library.
+Installed builds load the private runtime next to Kadr.
 
 ## Build commands
 

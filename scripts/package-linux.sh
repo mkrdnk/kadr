@@ -29,6 +29,7 @@ install -Dm644 "packaging/$APP_ID.svg" "$PREFIX/share/icons/hicolor/scalable/app
 install -Dm644 "packaging/$APP_ID.metainfo.xml" "$PREFIX/share/metainfo/$APP_ID.metainfo.xml"
 install -Dm644 LICENSE "$LICENSE_DIR/LICENSE"
 cp -R "$LICENSES/." "$LICENSE_DIR/"
+bundle_media "$PREFIX/lib/kadr" "$LICENSE_DIR"
 
 # Debian and RPM sort a tilde before the corresponding final release.
 PACKAGE_VERSION=${VERSION/-/\~}

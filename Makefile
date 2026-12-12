@@ -4,8 +4,10 @@ CARGO ?= cargo
 RELEASE_BINARY = $(or $(CARGO_TARGET_DIR),target)/release/kadr-app
 HOST = $(shell uname -s)-$(shell uname -m)
 LINUX_PACKAGES = rpm deb appimage bin
+MEDIA_BUNDLE = $(or $(KADR_MEDIA_BUNDLE),$(CURDIR)/target/media-runtime)
+MEDIA_LIBRARY = $(if $(filter Darwin-arm64,$(HOST)),libmpv.2.dylib,libmpv.so.2)
 
-.PHONY: build release run check test fmt clippy packages linux-release $(LINUX_PACKAGES) macos
+.PHONY: build release run check test fmt clippy packages linux-release media-runtime $(LINUX_PACKAGES) macos
 
 build:
 	$(CARGO) build --locked -p kadr-app
@@ -28,18 +30,25 @@ linux-release:
 	@test "$(HOST)" = Linux-x86_64 || { echo "Expected a Linux x86_64 build host" >&2; exit 1; }
 	$(MAKE) release
 
-rpm deb bin: linux-release
+media-runtime:
+	@test -s "$(MEDIA_BUNDLE)/lib/$(MEDIA_LIBRARY)" && test -s "$(MEDIA_BUNDLE)/notices/SOURCES.tsv" || \
+		KADR_MEDIA_BUNDLE="$(MEDIA_BUNDLE)" bash scripts/build-media-runtime.sh
+
+rpm deb bin: linux-release media-runtime
 	bash scripts/package-linux.sh $@ --binary "$(RELEASE_BINARY)"
 
-appimage: linux-release
+appimage: linux-release media-runtime
 	scripts/package-$@.sh --binary "$(RELEASE_BINARY)"
 
-macos:
+macos: media-runtime
 	@test "$(HOST)" = Darwin-arm64 || { echo "Expected an Apple Silicon macOS build host" >&2; exit 1; }
 	MACOSX_DEPLOYMENT_TARGET=13.0 $(MAKE) release
 	scripts/package-dmg.sh --binary "$(RELEASE_BINARY)"
 
 run:
+	@if test -f "$(MEDIA_BUNDLE)/lib/$(MEDIA_LIBRARY)"; then \
+		export KADR_LIBMPV="$${KADR_LIBMPV:-$(MEDIA_BUNDLE)/lib/$(MEDIA_LIBRARY)}"; \
+	fi; \
 	KADR_PROFILE_DIR="$$PWD/.kadr-dev" $(CARGO) run --locked -p kadr-app
 
 check:

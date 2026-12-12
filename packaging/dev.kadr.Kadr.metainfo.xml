@@ -4,10 +4,10 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-only</project_license>
   <name>kadr</name>
-  <summary>Watch video with your own sources and external player</summary>
+  <summary>Watch video from your own sources</summary>
   <description>
-    <p>kadr is a desktop video application for user-provided sources. Playback uses
-    a separately installed mpv or VLC. Only access content you are authorized to use.</p>
+    <p>kadr is a desktop video application for user-provided sources. Watch with
+    the built-in player or open the video in mpv or VLC. Only access content you are authorized to use.</p>
   </description>
   <launchable type="desktop-id">dev.kadr.Kadr.desktop</launchable>
   <url type="homepage">https://github.com/mkrdnk/kadr</url>

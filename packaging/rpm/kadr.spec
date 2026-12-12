@@ -1,6 +1,8 @@
 # The single release binary has already been built by Cargo. Preserve its bytes.
 %global debug_package %{nil}
 %global __os_install_post %{nil}
+%global __provides_exclude_from ^%{_prefix}/lib/kadr/.*$
+%global __requires_exclude_from ^%{_prefix}/lib/kadr/.*$
 Name: kadr
 Version: %{kadr_version}
 Release: 1
@@ -24,7 +26,7 @@ Requires: dejavu-sans-fonts
 
 %description
 Browse video metadata, manage a local library and play video with a
-separately installed mpv or VLC.
+the built-in Kadr player, mpv or VLC.
 
 %install
 mkdir -p "%{buildroot}"
@@ -32,6 +34,7 @@ cp -a "%{kadr_payload}/." "%{buildroot}/"
 
 %files
 %{_bindir}/kadr
+%{_prefix}/lib/kadr/
 %{_datadir}/applications/dev.kadr.Kadr.desktop
 %{_datadir}/icons/hicolor/scalable/apps/dev.kadr.Kadr.svg
 %{_datadir}/metainfo/dev.kadr.Kadr.metainfo.xml

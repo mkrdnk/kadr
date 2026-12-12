@@ -21,6 +21,7 @@ cp -R "$LICENSES/." "$APPDIR/usr/share/licenses/kadr/"
 # Bundle the non-driver runtime closure, including GPUI's dlopen dependencies.
 # Keep glibc, Vulkan loader/ICDs and graphics drivers on the target host.
 python3 scripts/package-linux-libs.py "$APPDIR"
+bundle_media "$APPDIR/usr/lib/kadr" "$APPDIR/usr/share/licenses/kadr"
 TOOLS="$ROOT/target/packaging/tools"
 mkdir -p "$TOOLS"
 download() {
@@ -47,7 +48,7 @@ ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOLS/appimagetool-1.9.1" \
   echo "Input ELF SHA-256:"
   sha256sum < "$BINARY"
   echo "Required GLIBC symbols (binary plus bundled libraries):"
-  readelf --version-info "$APPDIR/usr/bin/kadr" "$APPDIR"/usr/lib/*.so* |
+  readelf --version-info "$APPDIR/usr/bin/kadr" "$APPDIR"/usr/lib/*.so* "$APPDIR"/usr/lib/kadr/*.so* |
     grep -oE 'GLIBC_[0-9.]+' | sort -Vu
   echo "Rust notice inventory SHA-256 (not a legal audit/SBOM):"
   sha256sum < "$APPDIR/usr/share/licenses/kadr/third-party/manifest.json"

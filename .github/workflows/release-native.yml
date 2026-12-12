@@ -73,10 +73,21 @@ jobs:
             libvulkan1 mesa-vulkan-drivers fonts-dejavu-core \
             libwayland-cursor0 libwayland-egl1 \
             elfutils appstream-util desktop-file-utils dpkg-dev rpm \
-            squashfs-tools curl file xvfb openbox xdotool wmctrl mpv vlc
+            squashfs-tools curl file xvfb openbox xdotool wmctrl mpv vlc ffmpeg \
+            ninja-build nasm patchelf libgnutls28-dev libass-dev libpulse-dev libasound2-dev libvulkan-dev
+      - name: Build native embedded media runtime
+        run: |
+          python3 -m pip install 'meson>=1.3,<2' Jinja2
+          bash scripts/build-media-runtime.sh
       - name: Fetch complete locked metadata source graph
         run: cargo fetch --locked --target x86_64-unknown-linux-gnu
       - run: cargo test --locked -p kadr-media --test players
+      - name: Verify native embedded video and audio tracks
+        run: |
+          KADR_LIBMPV="$PWD/target/media-runtime/lib/libmpv.so.2" KADR_TEST_EMBEDDED_HTTP=1 \
+            cargo test --locked -p kadr-media --test embedded_smoke -- --ignored
+          KADR_LIBMPV="$PWD/target/media-runtime/lib/libmpv.so.2" \
+            cargo test --locked -p kadr-engine real_embedded_torrent_subtitles_and_live_next_episode -- --ignored
       - name: Build unsigned Linux candidates with the built-in Trakt Client ID
         env:
           KADR_TRAKT_CLIENT_ID: ${{ secrets.KADR_TRAKT_CLIENT_ID }}
@@ -133,9 +144,19 @@ jobs:
       - name: Install macOS packaging tools
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
-        run: brew install librsvg
+        run: brew install librsvg ninja nasm pkgconf ffmpeg vulkan-headers
+      - name: Build native embedded media runtime
+        run: |
+          python3 -m pip install 'meson>=1.3,<2' Jinja2
+          bash scripts/build-media-runtime.sh
       - name: Fetch complete locked metadata source graph
         run: cargo fetch --locked --target aarch64-apple-darwin
+      - name: Verify native embedded video and audio tracks
+        run: |
+          KADR_LIBMPV="$PWD/target/media-runtime/lib/libmpv.2.dylib" KADR_TEST_EMBEDDED_HTTP=1 \
+            cargo test --locked -p kadr-media --test embedded_smoke -- --ignored
+          KADR_LIBMPV="$PWD/target/media-runtime/lib/libmpv.2.dylib" \
+            cargo test --locked -p kadr-engine real_embedded_torrent_subtitles_and_live_next_episode -- --ignored
       - name: Build unsigned macOS candidate with the built-in Trakt Client ID
         env:
           KADR_TRAKT_CLIENT_ID: ${{ secrets.KADR_TRAKT_CLIENT_ID }}
@@ -151,6 +172,7 @@ jobs:
           trap 'hdiutil detach "$RUNNER_TEMP/kadr-dmg"' EXIT
           app="$RUNNER_TEMP/kadr-dmg/kadr.app"
           test -x "$app/Contents/MacOS/kadr"
+          test -s "$app/Contents/Frameworks/kadr/libmpv.2.dylib"
           codesign --verify --strict --verbose=2 "$app"
           plutil -lint "$app/Contents/Info.plist"
           python3 - "$app" <<'PY'

@@ -16,6 +16,8 @@ STAGE=$(mktemp -d "$ROOT/target/packaging/check.XXXXXXXX")
 trap 'rm -rf -- "$STAGE"' EXIT
 tar -xf "$DIST/$NAME-unsigned.tar.gz" -C "$STAGE"
 test -x "$STAGE/$NAME/bin/kadr"
+test -s "$STAGE/$NAME/lib/kadr/libmpv.so.2"
+test -s "$STAGE/$NAME/share/licenses/kadr/third-party/media/SOURCES.tsv"
 for file in README.md share/licenses/kadr/{LICENSE,third-party/manifest.json}; do
   test -s "$STAGE/$NAME/$file"
 done
@@ -51,6 +53,8 @@ apt-get install -y --no-install-recommends \
   /candidate.deb
 test "$(dpkg-query -W -f='${Version}' kadr)" = "$version"
 test -x /usr/bin/kadr
+test -s /usr/lib/kadr/libmpv.so.2
+! ldd /usr/lib/kadr/libmpv.so.2 | grep -F 'not found'
 paths=(
   /usr/share/applications/dev.kadr.Kadr.desktop
   /usr/share/icons/hicolor/scalable/apps/dev.kadr.Kadr.svg
@@ -63,7 +67,7 @@ for file in "${paths[@]}"; do test -s "$file"; done
 resolved=$(ldd /usr/bin/kadr)
 if grep -F 'not found' <<< "$resolved"; then exit 1; fi
 apt-get purge -y kadr
-for file in /usr/bin/kadr "${paths[@]}"; do test ! -e "$file"; done
+for file in /usr/bin/kadr /usr/lib/kadr/libmpv.so.2 "${paths[@]}"; do test ! -e "$file"; done
 UBUNTU
 
 docker run --rm -i -e PACKAGE_VERSION -e STABLE_VERSION \
@@ -82,6 +86,8 @@ done
 dnf -y install /candidate.rpm
 test "$(rpm -q --qf '%{VERSION}-%{RELEASE}' kadr)" = "$version"
 test -x /usr/bin/kadr
+test -s /usr/lib/kadr/libmpv.so.2
+! ldd /usr/lib/kadr/libmpv.so.2 | grep -F 'not found'
 paths=(
   /usr/share/applications/dev.kadr.Kadr.desktop
   /usr/share/icons/hicolor/scalable/apps/dev.kadr.Kadr.svg
@@ -93,5 +99,5 @@ for file in "${paths[@]}"; do test -s "$file"; done
 resolved=$(ldd /usr/bin/kadr)
 if grep -F 'not found' <<< "$resolved"; then exit 1; fi
 dnf -y remove kadr
-for file in /usr/bin/kadr "${paths[@]}"; do test ! -e "$file"; done
+for file in /usr/bin/kadr /usr/lib/kadr/libmpv.so.2 "${paths[@]}"; do test ! -e "$file"; done
 FEDORA

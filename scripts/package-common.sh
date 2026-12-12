@@ -72,3 +72,18 @@ notice_requirements() {
     echo "Notice texts collected; not a complete SBOM, compatibility audit or distribution approval."
   fi
 }
+
+# Media libraries are built once for all formats, then copied with their notices.
+bundle_media() {
+  local libraries=$1 notices=$2
+  local bundle=${KADR_MEDIA_BUNDLE:-"$ROOT/target/media-runtime"}
+  local library=libmpv.so.2
+  if [[ $(uname -s) == Darwin ]]; then library=libmpv.2.dylib; fi
+  if [[ ! -s "$bundle/lib/$library" || ! -s "$bundle/notices/SOURCES.tsv" ]]; then
+    echo "Missing native media bundle. Run bash scripts/build-media-runtime.sh first." >&2
+    exit 1
+  fi
+  mkdir -p "$libraries" "$notices/third-party/media"
+  cp -R "$bundle/lib/." "$libraries/"
+  cp -R "$bundle/notices/." "$notices/third-party/media/"
+}
