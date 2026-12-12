@@ -55,7 +55,6 @@ pub enum SettingsPlayer {
     Kadr,
     Mpv,
     Vlc,
-    Browser,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

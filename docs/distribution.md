@@ -353,9 +353,8 @@ APPIMAGE_EXTRACT_AND_RUN=1 python3 scripts/smoke-x11.py \
 cargo test --locked -p kadr-media --test players
 ```
 
-Substitute the generated version if it changes. Native packages launch mpv or
-VLC directly with private IPC under `/tmp`. For browser playback, the system
-browser receives the local HTTP URL through the platform launcher.
+Substitute the generated version if it changes. Native packages include the
+built-in player and launch mpv or VLC directly with private IPC under `/tmp`.
 
 ## macOS DMG and optional external signing
 

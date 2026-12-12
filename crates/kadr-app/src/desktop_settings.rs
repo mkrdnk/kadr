@@ -982,7 +982,6 @@ pub(super) fn values(settings: &UserSettings) -> SettingsValues {
             Explicit(PlayerPreference::Kadr) => SettingsPlayer::Kadr,
             Explicit(PlayerPreference::Mpv) => SettingsPlayer::Mpv,
             Explicit(PlayerPreference::Vlc) => SettingsPlayer::Vlc,
-            Explicit(PlayerPreference::Browser) => SettingsPlayer::Browser,
         },
         quality: settings
             .preferred_resolution
@@ -1016,7 +1015,6 @@ fn patch(language: Language, change: &SettingsChange) -> Result<SettingsPatch, &
             SettingsPlayer::Kadr => PlayerChoice::Explicit(PlayerPreference::Kadr),
             SettingsPlayer::Mpv => PlayerChoice::Explicit(PlayerPreference::Mpv),
             SettingsPlayer::Vlc => PlayerChoice::Explicit(PlayerPreference::Vlc),
-            SettingsPlayer::Browser => PlayerChoice::Explicit(PlayerPreference::Browser),
         }),
         SettingsChange::Quality(value) => SettingsPatch::PreferredResolution(
             value

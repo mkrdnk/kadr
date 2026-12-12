@@ -554,18 +554,42 @@ impl SettingsWindow {
         let player = self.model.values.player;
         column()
             .gap_2()
-            .child(body(palette, self.language().text("Авто запускает mpv, а при его отсутствии — VLC.", "Auto opens mpv, or VLC if mpv is unavailable.")))
-            .child(self.choices([
-                ("player-auto", self.language().text("Авто", "Auto"), player == SettingsPlayer::Auto, SettingsChange::Player(SettingsPlayer::Auto)),
-                ("player-kadr", "Kadr", player == SettingsPlayer::Kadr, SettingsChange::Player(SettingsPlayer::Kadr)),
-                ("player-mpv", "mpv", player == SettingsPlayer::Mpv, SettingsChange::Player(SettingsPlayer::Mpv)),
-                ("player-vlc", "vlc", player == SettingsPlayer::Vlc, SettingsChange::Player(SettingsPlayer::Vlc)),
-                ("player-browser", self.language().text("Браузер", "Browser"), player == SettingsPlayer::Browser, SettingsChange::Player(SettingsPlayer::Browser)),
-            ], cx))
-            .when(player == SettingsPlayer::Browser, |row| {
-                row.child(div().text_color(rgb(palette.warning)).child(self.language().text("Ограничения браузера", "Browser limitations")))
-                    .child(body(palette, self.language().text("Возможность просмотра зависит от контейнера и кодеков. Браузер не сообщает Kadr позицию просмотра; настройки дорожек и субтитров Kadr не применяются. Для просмотра рекомендуются mpv или VLC.", "Playback depends on the container and codecs. The browser doesn’t report playback progress or apply Kadr’s audio and subtitle settings. Use mpv or VLC for these features.")))
-            })
+            .child(body(
+                palette,
+                self.language().text(
+                    "Авто запускает mpv, а при его отсутствии — VLC.",
+                    "Auto opens mpv, or VLC if mpv is unavailable.",
+                ),
+            ))
+            .child(self.choices(
+                [
+                    (
+                        "player-auto",
+                        self.language().text("Авто", "Auto"),
+                        player == SettingsPlayer::Auto,
+                        SettingsChange::Player(SettingsPlayer::Auto),
+                    ),
+                    (
+                        "player-kadr",
+                        "Kadr",
+                        player == SettingsPlayer::Kadr,
+                        SettingsChange::Player(SettingsPlayer::Kadr),
+                    ),
+                    (
+                        "player-mpv",
+                        "mpv",
+                        player == SettingsPlayer::Mpv,
+                        SettingsChange::Player(SettingsPlayer::Mpv),
+                    ),
+                    (
+                        "player-vlc",
+                        "vlc",
+                        player == SettingsPlayer::Vlc,
+                        SettingsChange::Player(SettingsPlayer::Vlc),
+                    ),
+                ],
+                cx,
+            ))
     }
 
     fn quality(&self, cx: &mut Context<Self>) -> Div {

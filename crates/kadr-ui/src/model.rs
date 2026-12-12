@@ -68,11 +68,10 @@ pub enum PlayerChoice {
     Mpv,
     Kadr,
     Vlc,
-    Browser,
 }
 
 impl PlayerChoice {
-    pub const ALL: [Self; 5] = [Self::Auto, Self::Kadr, Self::Mpv, Self::Vlc, Self::Browser];
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Kadr, Self::Mpv, Self::Vlc];
 
     pub fn label(self, language: Language) -> &'static str {
         match self {
@@ -80,7 +79,6 @@ impl PlayerChoice {
             Self::Kadr => "Kadr",
             Self::Mpv => "mpv",
             Self::Vlc => "vlc",
-            Self::Browser => language.text("Браузер", "Browser"),
         }
     }
 }
@@ -1093,7 +1091,7 @@ mod tests {
     }
 
     #[test]
-    fn browser_history_does_not_require_or_invent_resume_position() {
+    fn history_does_not_require_or_invent_resume_position() {
         let mut row = LibraryRow {
             id: "local:item".into(),
             media_id: "local:item".into(),

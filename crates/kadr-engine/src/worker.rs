@@ -188,7 +188,6 @@ struct Active {
     embedded: Option<embedded::ActivePlayer>,
     awaiting_player: bool,
     awaiting_resume: bool,
-    browser: bool,
     stop: CancellationToken,
     target: PlaybackTarget,
     source_id: SourceId,
@@ -202,7 +201,7 @@ struct Active {
 
 impl Active {
     fn has_player(&self) -> bool {
-        self.player.is_some() || self.embedded.is_some() || self.browser || self.awaiting_player
+        self.player.is_some() || self.embedded.is_some() || self.awaiting_player
     }
 }
 
@@ -1978,7 +1977,6 @@ impl Worker {
             embedded: None,
             awaiting_player: false,
             awaiting_resume: false,
-            browser: false,
             stop: cancel,
             target,
             source_id,
@@ -2034,92 +2032,73 @@ impl Worker {
         } else {
             restore
         };
-        if preference == PlayerPreference::Browser {
-            if active.stream.bytes.is_none() {
-                return Err(io::Error::other(
-                    language.text("Браузеру нужен безопасный локальный поток. Этот HTTP-источник не предоставляет стабильные Range/validators; выберите mpv/VLC.", "The browser requires a safe local stream. This HTTP source lacks stable Range support or validators. Choose mpv or VLC."),
-                ));
-            }
-            open::that_detached(&active.stream.url).map_err(|_| {
+        let resume = if restore {
+            self.storage
+                .load_progress(&active.target)
+                .map_err(|error| storage_error(language, error))?
+                .filter(|progress| !progress.completed && progress.position_seconds >= 1.0)
+                .and_then(|progress| Duration::try_from_secs_f64(progress.position_seconds).ok())
+        } else {
+            None
+        };
+        let track_preferences = super::playback::player_preferences(language, &active.preferences)?;
+        if preference == PlayerPreference::Kadr {
+            let player = embedded::ActivePlayer::launch(
+                active,
+                resume,
+                track_preferences,
+                self.headless,
+                self.app_state.embedded,
+            )
+            .await
+            .map_err(|_| {
                 io::Error::other(language.text(
-                    "Не удалось открыть системный браузер.",
-                    "Couldn’t open the system browser.",
+                    "Не удалось запустить встроенный плеер Kadr.",
+                    "Could not start the built-in Kadr player.",
                 ))
             })?;
-            active.browser = true;
+            self.events
+                .unbounded_send(Event::EmbeddedOpened(player.presentation(active)))
+                .ok();
+            active.embedded = Some(player);
+            active.origin = ProgressOrigin::Kadr;
         } else {
-            let resume = if restore {
-                self.storage
-                    .load_progress(&active.target)
-                    .map_err(|error| storage_error(language, error))?
-                    .filter(|progress| !progress.completed && progress.position_seconds >= 1.0)
-                    .and_then(|progress| {
-                        Duration::try_from_secs_f64(progress.position_seconds).ok()
-                    })
-            } else {
-                None
+            let kind = match preference {
+                PlayerPreference::Mpv => PlayerKind::Mpv,
+                PlayerPreference::Vlc => PlayerKind::Vlc,
+                PlayerPreference::Kadr => unreachable!("embedded player handled above"),
             };
-            let track_preferences =
-                super::playback::player_preferences(language, &active.preferences)?;
-            if preference == PlayerPreference::Kadr {
-                let player = embedded::ActivePlayer::launch(
-                    active,
-                    resume,
-                    track_preferences,
-                    self.headless,
-                    self.app_state.embedded,
-                )
-                .await
-                .map_err(|_| {
-                    io::Error::other(language.text(
-                        "Не удалось запустить встроенный плеер Kadr.",
-                        "Could not start the built-in Kadr player.",
-                    ))
-                })?;
-                self.events
-                    .unbounded_send(Event::EmbeddedOpened(player.presentation(active)))
-                    .ok();
-                active.embedded = Some(player);
-                active.origin = ProgressOrigin::Kadr;
-            } else {
-                let kind = match preference {
-                    PlayerPreference::Mpv => PlayerKind::Mpv,
-                    PlayerPreference::Vlc => PlayerKind::Vlc,
-                    _ => unreachable!("other player choices handled above"),
-                };
-                let mut options = PlayerOptions::for_player(kind);
-                options.headless = self.headless;
-                options.sequential_http = active.stream.sequential_http;
-                let request = PlayRequest {
-                    media: OsString::from(&active.stream.url),
-                    resume,
-                };
-                let player = PlayerSession::launch_with_preferences(
-                    kind, request, options, track_preferences, &active.stop,
-                )
-                .await
-                .map_err(|error| {
-                    let message = if error.kind() == io::ErrorKind::NotFound {
-                        language.text(
-                            "Плеер не найден. Установите выбранный mpv/VLC или выберите другой.",
-                            "Player unavailable. Install the selected mpv or VLC player, or choose another.",
-                        )
-                    } else {
-                        language.text(
-                            "Не удалось запустить плеер или IPC. Проверьте установку и повторите.",
-                            "Couldn’t start the player or its IPC connection. Check the installation and try again.",
-                        )
-                    };
-                    io::Error::other(message)
-                })?;
-                active.player = Some(player);
-                active.browser = false;
-                active.origin = if kind == PlayerKind::Mpv {
-                    ProgressOrigin::Mpv
+            let mut options = PlayerOptions::for_player(kind);
+            options.headless = self.headless;
+            options.sequential_http = active.stream.sequential_http;
+            let request = PlayRequest {
+                media: OsString::from(&active.stream.url),
+                resume,
+            };
+            let player = PlayerSession::launch_with_preferences(
+                kind, request, options, track_preferences, &active.stop,
+            )
+            .await
+            .map_err(|error| {
+                let message = if error.kind() == io::ErrorKind::NotFound {
+                    language.text(
+                        "Плеер не найден. Установите выбранный mpv/VLC или выберите другой.",
+                        "Player unavailable. Install the selected mpv or VLC player, or choose another.",
+                    )
                 } else {
-                    ProgressOrigin::Vlc
+                    language.text(
+                        "Не удалось запустить плеер или IPC. Проверьте установку и повторите.",
+                        "Couldn’t start the player or its IPC connection. Check the installation and try again.",
+                    )
                 };
-            }
+                io::Error::other(message)
+            })?;
+            active.player = Some(player);
+            active.origin = if kind == PlayerKind::Mpv {
+                ProgressOrigin::Mpv
+            } else {
+                ProgressOrigin::Vlc
+            };
         }
         self.send(Event::AutoPlayerUnavailable(false));
         let active = self.active.as_mut().expect("launch keeps the session");
@@ -2132,12 +2111,11 @@ impl Worker {
             record_open(&mut self.storage, &active.target, &active.source_id, now()).is_err();
         let warning = active.stream.proxy_warning;
         self.status(
-            if history_failed || warning || !matches!(preference, PlayerPreference::Mpv | PlayerPreference::Kadr) { Level::Warning } else { Level::Info },
+            if history_failed || warning || preference == PlayerPreference::Vlc { Level::Warning } else { Level::Info },
             if history_failed { language.text("Источник открыт, но историю не удалось сохранить.", "The source opened, but watch history couldn’t be saved.") }
-            else if preference == PlayerPreference::Browser { language.text("Поток открыт в браузере. Контейнер/кодек могут не поддерживаться; автоматический прогресс браузера недоступен. Для завершения нажмите «Стоп».", "The stream opened in your browser. The browser may not support the container or codec, and watch progress won’t be saved automatically. Select Stop to end the session.") }
             else if preference == PlayerPreference::Kadr { language.text("Видео открыто в Kadr.", "Video opened in Kadr.") }
             else if preference == PlayerPreference::Vlc { language.text("VLC открыт. Эта версия RC не предоставляет надёжную телеметрию; новый прогресс не записывается.", "VLC opened. This version of its remote control interface doesn’t reliably report watch progress.") }
-            else if warning { language.text("mpv открыт напрямую: для этого источника локальный Range-прокси недоступен. Сохранение использует отдельный HTTP-запрос; браузер недоступен.", "mpv opened the source directly because the local Range proxy is unavailable. Saving uses a separate HTTP request. Browser playback is unavailable.") }
+            else if warning { language.text("mpv открыт напрямую: для этого источника локальный Range-прокси недоступен. Сохранение использует отдельный HTTP-запрос.", "mpv opened the source directly because the local Range proxy is unavailable. Saving uses a separate HTTP request.") }
             else { language.text("mpv открыт. Реальная позиция сохраняется в приватной локальной БД.", "mpv opened. Watch progress is stored in the private local database.") },
         );
         Ok(())
@@ -2151,7 +2129,6 @@ impl Worker {
             if let Some(mut player) = active.player.take() {
                 let _ = player.stop().await;
             }
-            active.browser = false;
         }
         if let Err(error) = self.launch_player(choice, true, false).await {
             let cancelled = self
@@ -2609,7 +2586,7 @@ impl Worker {
         let Some(active) = &self.active else {
             return;
         };
-        let viewing = active.player.is_some() || active.browser;
+        let viewing = active.player.is_some();
         let (stage, torrent, done) = if let Some(torrent) = &active.stream.torrent {
             let stats = torrent.stats();
             let stage = match stats.state {
@@ -2639,15 +2616,7 @@ impl Worker {
                 initialized.then_some(stats.selected_file_bytes),
             )
         } else {
-            (
-                if active.browser {
-                    language.text("Воспроизведение в браузере", "Playing in browser")
-                } else {
-                    language.text("Воспроизведение", "Playing")
-                },
-                None,
-                None,
-            )
+            (language.text("Воспроизведение", "Playing"), None, None)
         };
         self.send(Event::Transfer(Some(TransferStatus {
             media_id: active.target.media_id.as_str().to_owned(),

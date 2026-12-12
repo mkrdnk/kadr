@@ -129,7 +129,7 @@ fn defaults_and_settings_persist_across_reopen() {
     drop(store);
     let mut store = Storage::open(&path).unwrap();
     assert_eq!(store.load_settings().unwrap(), settings);
-    settings.default_player = PlayerPreference::Browser;
+    settings.default_player = PlayerPreference::Kadr;
     settings.network.download = RateLimit::Paused;
     store.save_settings(&settings).unwrap();
     drop(store);
@@ -368,14 +368,10 @@ fn failed_version_two_upgrade_rolls_back_columns_tables_and_preserves_old_rows()
 #[test]
 fn failed_version_one_upgrade_preserves_settings_and_schema_version() {
     let (_dir, path) = database();
-    let mut store = Storage::open(&path).unwrap();
-    let settings = Settings {
-        default_player: PlayerPreference::Browser,
-        ..Settings::default()
-    };
-    store.save_settings(&settings).unwrap();
-    drop(store);
+    drop(Storage::open(&path).unwrap());
     let raw = Connection::open(&path).unwrap();
+    raw.execute("UPDATE settings SET player = 'browser'", [])
+        .unwrap();
     downgrade_to_v2(&raw);
     raw.execute_batch(
         "DROP TABLE playback_progress; DROP TABLE library;
@@ -571,13 +567,10 @@ fn invalid_progress_is_rejected_without_mutating_existing_progress() {
 }
 
 #[test]
-fn browser_open_is_history_only_and_telemetry_is_rejected() {
+fn recording_an_open_does_not_invent_playback_progress() {
     let (_dir, path) = database();
     let mut store = Storage::open(&path).unwrap();
     store.record_opened(&media(), &source(), 1000).unwrap();
-    let mut observation = progress(None);
-    observation.origin = ProgressOrigin::Browser;
-    assert!(store.save_progress(&observation).is_err());
     assert!(store.load_progress(&target(None)).unwrap().is_none());
     assert_eq!(store.history(10).unwrap().len(), 1);
 }

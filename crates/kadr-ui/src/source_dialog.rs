@@ -225,9 +225,6 @@ impl KadrView {
                         self.language().text("Источник проверяется. Дождитесь готовности или выберите другой.", "The source is being checked. Wait for it to be ready or choose another.")
                     },
                 ))
-            })
-            .when(self.browser_playback_started(), |content| {
-                content.child(browser_warning(self.language(), palette))
             });
         let footer = self
             .source_footer()
@@ -280,12 +277,6 @@ impl KadrView {
                 None => media.title.clone(),
             },
         )
-    }
-
-    fn browser_playback_started(&self) -> bool {
-        self.model.default_player == PlayerChoice::Browser
-            && self.model.playback_active
-            && self.model.source.is_some()
     }
 
     fn source_loading(&self) -> bool {
@@ -643,9 +634,6 @@ impl KadrView {
                     .when(!self.model.files.is_empty(), |content| {
                         content.child(self.torrent_files(cx))
                     })
-            })
-            .when(self.browser_playback_started(), |content| {
-                content.child(browser_warning(self.language(), palette))
             });
         let content = content.when(self.model.can_add_imported_torrent(), |content| {
             content.when_some(self.source_dialog.title.clone(), |content, input| {
@@ -888,26 +876,6 @@ mod tests {
         );
         view.model.media.as_mut().unwrap().kind = MediaKind::Movie;
         assert_eq!(view.source_target_label().as_deref(), Some("Title"));
-    }
-
-    #[test]
-    fn browser_warning_requires_an_actual_browser_source_launch() {
-        let mut view = KadrView::default();
-        view.model.default_player = PlayerChoice::Browser;
-        assert!(!view.browser_playback_started());
-        view.model.source = Some(SourcePreview {
-            kind: SourceKind::Http,
-            title: "Source".into(),
-        });
-        view.model.playback_available = true;
-        assert!(!view.browser_playback_started());
-        view.model.playback_active = true;
-        assert!(view.browser_playback_started());
-        view.model.default_player = PlayerChoice::Mpv;
-        assert!(!view.browser_playback_started());
-        view.model.default_player = PlayerChoice::Browser;
-        view.model.source = None;
-        assert!(!view.browser_playback_started());
     }
 
     #[test]

@@ -9,7 +9,6 @@ pub enum PlayerPreference {
     Kadr,
     Mpv,
     Vlc,
-    Browser,
 }
 
 impl PlayerPreference {
@@ -18,7 +17,6 @@ impl PlayerPreference {
             kadr_storage::PlayerPreference::Kadr => Self::Kadr,
             kadr_storage::PlayerPreference::Mpv => Self::Mpv,
             kadr_storage::PlayerPreference::Vlc => Self::Vlc,
-            kadr_storage::PlayerPreference::Browser => Self::Browser,
         }
     }
 
@@ -27,7 +25,6 @@ impl PlayerPreference {
             Self::Kadr => kadr_storage::PlayerPreference::Kadr,
             Self::Mpv => kadr_storage::PlayerPreference::Mpv,
             Self::Vlc => kadr_storage::PlayerPreference::Vlc,
-            Self::Browser => kadr_storage::PlayerPreference::Browser,
         }
     }
 }
@@ -432,7 +429,6 @@ mod tests {
             PlayerPreference::Kadr,
             PlayerPreference::Mpv,
             PlayerPreference::Vlc,
-            PlayerPreference::Browser,
         ];
         let rates = [
             RateLimit::Paused,
@@ -466,9 +462,6 @@ mod tests {
                                     PlayerPreference::Kadr => kadr_storage::PlayerPreference::Kadr,
                                     PlayerPreference::Mpv => kadr_storage::PlayerPreference::Mpv,
                                     PlayerPreference::Vlc => kadr_storage::PlayerPreference::Vlc,
-                                    PlayerPreference::Browser => {
-                                        kadr_storage::PlayerPreference::Browser
-                                    }
                                 }
                             );
                             assert_eq!(Settings::from_storage(stored.clone()), settings);

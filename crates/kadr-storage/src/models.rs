@@ -274,14 +274,12 @@ pub struct LibraryEntry {
     pub last_source_id: Option<SourceId>,
 }
 
-/// The adapter must explicitly identify measured telemetry. Browser playback
-/// has no position contract and is rejected by save_progress.
+/// The player that reported the measured playback position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProgressOrigin {
     Kadr,
     Mpv,
     Vlc,
-    Browser,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -299,9 +297,6 @@ impl PlaybackProgress {
     pub fn validate(&self) -> Result<()> {
         self.target.validate()?;
         validate_timestamp(self.updated_at)?;
-        if self.origin == ProgressOrigin::Browser {
-            return Err(Error::InvalidInput("browser playback telemetry"));
-        }
         if !self.position_seconds.is_finite() || self.position_seconds < 0.0 {
             return Err(Error::InvalidInput("playback position"));
         }

@@ -84,15 +84,15 @@ fn every_episode_remains_resumable_with_its_immutable_selection_after_restart() 
     store.save_source(&id, &second).unwrap();
     store.link_source(&later.target, &id).unwrap();
     store.save_progress_for_source(&later, &second).unwrap();
-    // Neither a same-torrent file reselection nor a newer browser launch may
+    // Neither a same-torrent file reselection nor a newer launch may
     // reinterpret an episode's measured position.
     store.save_source(&id, &source(11)).unwrap();
     store.link_source(&later.target, &id).unwrap();
-    let browser = StoredSource::Link("https://browser.example/new-video?token=secret".into());
-    let browser_id = browser.source_id().unwrap();
-    store.save_source(&browser_id, &browser).unwrap();
+    let other_source = StoredSource::Link("https://other.example/new-video?token=secret".into());
+    let other_id = other_source.source_id().unwrap();
+    store.save_source(&other_id, &other_source).unwrap();
     store
-        .record_opened(&target(None).media_id, &browser_id, 300)
+        .record_opened(&target(None).media_id, &other_id, 300)
         .unwrap();
     drop(store);
 
@@ -104,7 +104,7 @@ fn every_episode_remains_resumable_with_its_immutable_selection_after_restart() 
         "progress and links must not duplicate targets"
     );
     assert_eq!(rows[0].target, target(None));
-    assert_eq!(rows[0].source, Some(browser));
+    assert_eq!(rows[0].source, Some(other_source));
     assert!(rows[0].progress.is_none());
     assert_eq!(rows[1].target, later.target);
     assert_eq!(rows[1].progress, Some(later.clone()));
@@ -260,7 +260,7 @@ fn exact_lookup_never_falls_back_and_limits_are_bounded_and_stable() {
 }
 
 #[test]
-fn browser_history_is_exact_per_episode_and_prelaunch_links_are_not_history() {
+fn history_is_exact_per_episode_and_prelaunch_links_are_not_history() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("db");
     let mut store = Storage::open(&path).unwrap();

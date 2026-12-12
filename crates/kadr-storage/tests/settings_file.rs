@@ -208,7 +208,7 @@ fn a_preexisting_valid_document_takes_precedence_over_the_legacy_profile() {
     let mut store = Storage::open_default(&paths).unwrap();
     store
         .save_settings(&Settings {
-            default_player: PlayerPreference::Browser,
+            default_player: PlayerPreference::Kadr,
             ..Settings::default()
         })
         .unwrap();
@@ -586,11 +586,10 @@ fn concurrent_app_patches_keep_both_fields() {
 fn a_failed_file_creation_keeps_legacy_values_available_for_retry() {
     let (_root, paths, file) = profile();
     let mut store = Storage::open_default(&paths).unwrap();
-    store
-        .save_settings(&Settings {
-            default_player: PlayerPreference::Browser,
-            ..Settings::default()
-        })
+    store.save_settings(&Settings::default()).unwrap();
+    Connection::open(paths.database_path())
+        .unwrap()
+        .execute("UPDATE settings SET player = 'browser'", [])
         .unwrap();
     fs::remove_dir(paths.config_dir()).unwrap();
     fs::write(paths.config_dir(), "obstacle").unwrap();
@@ -599,6 +598,27 @@ fn a_failed_file_creation_keeps_legacy_values_available_for_retry() {
     let settings = file.load_or_migrate(&mut store).unwrap();
     assert_eq!(
         settings.default_player,
-        PlayerChoice::Explicit(PlayerPreference::Browser)
+        PlayerChoice::Explicit(PlayerPreference::Kadr)
     );
+    assert!(
+        fs::read_to_string(file.path())
+            .unwrap()
+            .contains(r#"player = "kadr""#)
+    );
+}
+
+#[test]
+fn legacy_browser_setting_loads_the_built_in_player() {
+    let (_root, paths, file) = profile();
+    let mut store = Storage::open_default(&paths).unwrap();
+    let existing = "[playback]\nplayer = 'browser'\nresolution = 720\n";
+    fs::write(file.path(), existing).unwrap();
+
+    let settings = file.load_or_migrate(&mut store).unwrap();
+    assert_eq!(
+        settings.default_player,
+        PlayerChoice::Explicit(PlayerPreference::Kadr)
+    );
+    assert_eq!(settings.preferred_resolution, Some(720));
+    assert_eq!(fs::read_to_string(file.path()).unwrap(), existing);
 }

@@ -4,7 +4,7 @@ use gpui::{Context, Div, FontWeight, Stateful, div, prelude::*, px, relative, rg
 
 use super::{
     Command, DownloadAction, DownloadId, EpisodeRow, KadrView, Language, MediaCard, MediaKind,
-    Palette, PlayerChoice, SourceRow, UiEvent, icon, section_heading, tonal_panel,
+    Palette, SourceRow, UiEvent, icon, section_heading, tonal_panel,
 };
 
 /// A provider-labelled, already formatted rating. Missing ratings are omitted.
@@ -497,7 +497,6 @@ impl KadrView {
             language,
             defaults.and_then(|settings| settings.audio.as_deref()),
         );
-        let subtitles_supported = self.model.default_player != PlayerChoice::Browser;
         tonal_panel(palette)
             .relative()
             .gap_4()
@@ -555,67 +554,65 @@ impl KadrView {
                         )),
                     ),
             )
-            .when(subtitles_supported, |options| {
-                options.child(
-                    option_group(palette, self.language().text("Субтитры", "Subtitles")).child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .children(
-                                [
-                                    (
-                                        "detail-subtitles-inherit",
-                                        if defaults.is_some_and(|settings| settings.subtitles_off) {
-                                            self.language()
-                                                .text("Из настроек · выключены", "Settings · Off")
-                                        } else {
-                                            self.language().text(
-                                                "Из настроек · в плеере",
-                                                "Settings · Player default",
-                                            )
-                                        },
-                                        None,
-                                    ),
-                                    (
-                                        "detail-subtitles-player",
-                                        self.language().text("В плеере", "Player default"),
-                                        Some(false),
-                                    ),
-                                    (
-                                        "detail-subtitles-off",
-                                        self.language().text("Выключены", "Off"),
-                                        Some(true),
-                                    ),
-                                ]
-                                .into_iter()
-                                .map(|(id, label, value)| {
-                                    self.choice(
-                                        id,
-                                        label,
-                                        Command::SetDetailSubtitlesOff(value),
-                                        self.detail.subtitles_off == value,
-                                        enabled,
-                                        cx,
-                                    )
-                                    .h(px(30.))
-                                    .px_3()
-                                    .text_size(px(11.))
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(palette.muted))
-                                    .child(self.language().text(
-                                        "Выбор доступных дорожек — в плеере.",
-                                        "Choose from available tracks in the player.",
-                                    )),
-                            ),
-                    ),
-                )
-            })
+            .child(
+                option_group(palette, self.language().text("Субтитры", "Subtitles")).child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .children(
+                            [
+                                (
+                                    "detail-subtitles-inherit",
+                                    if defaults.is_some_and(|settings| settings.subtitles_off) {
+                                        self.language()
+                                            .text("Из настроек · выключены", "Settings · Off")
+                                    } else {
+                                        self.language().text(
+                                            "Из настроек · в плеере",
+                                            "Settings · Player default",
+                                        )
+                                    },
+                                    None,
+                                ),
+                                (
+                                    "detail-subtitles-player",
+                                    self.language().text("В плеере", "Player default"),
+                                    Some(false),
+                                ),
+                                (
+                                    "detail-subtitles-off",
+                                    self.language().text("Выключены", "Off"),
+                                    Some(true),
+                                ),
+                            ]
+                            .into_iter()
+                            .map(|(id, label, value)| {
+                                self.choice(
+                                    id,
+                                    label,
+                                    Command::SetDetailSubtitlesOff(value),
+                                    self.detail.subtitles_off == value,
+                                    enabled,
+                                    cx,
+                                )
+                                .h(px(30.))
+                                .px_3()
+                                .text_size(px(11.))
+                            }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(palette.muted))
+                                .child(self.language().text(
+                                    "Выбор доступных дорожек — в плеере.",
+                                    "Choose from available tracks in the player.",
+                                )),
+                        ),
+                ),
+            )
     }
 
     pub(super) fn current_detail_season(&self, media: &MediaCard) -> Option<u16> {

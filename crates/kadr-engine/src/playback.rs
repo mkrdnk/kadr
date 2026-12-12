@@ -63,8 +63,7 @@ pub(crate) fn validate_preferences(
     Ok(())
 }
 
-/// Direct-player capabilities only. Browser playback deliberately has no
-/// corresponding options. Legacy free-text stored labels are not CLI input.
+/// Validate track preferences before passing them to a player.
 pub(crate) fn player_preferences(
     language: Language,
     preferences: &crate::PlaybackPreferences,
@@ -186,7 +185,7 @@ impl Stream {
                 Self::serve(Arc::new(remote), None, None, cancel, &mime).await
             }
             // Direct HTTP remains supported even when the origin has no stable
-            // validators/Range. Browser and Save cannot invent a safe proxy.
+            // validators/Range. Saving can still use a separate HTTP request.
             Err(_) => Ok(Self {
                 url,
                 bytes: None,

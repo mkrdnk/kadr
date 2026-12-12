@@ -61,28 +61,22 @@ fn torrent_lifecycle_player_switch_and_rebuffer_do_not_restart_source() {
 }
 
 #[test]
-fn browser_never_claims_telemetry_and_invalid_events_are_atomic() {
+fn invalid_events_leave_session_state_unchanged() {
     let mut session = PlaybackSession::new(key(None, None), SourceKind::Http);
     assert_eq!(session.stage(), SourceStage::Buffering);
     assert_eq!(
         session.apply(SessionEvent::MetadataReceived),
         Err(SessionError::InvalidTransition)
     );
-    session.apply(SessionEvent::StreamReady).unwrap();
     assert_eq!(
         session.apply(SessionEvent::PlayerOpened(ActivePlayer {
-            kind: PlayerKind::Browser,
+            kind: PlayerKind::Mpv,
             telemetry: Telemetry::Available
         })),
-        Err(SessionError::TelemetryUnavailable)
+        Err(SessionError::InvalidTransition)
     );
+    assert_eq!(session.stage(), SourceStage::Buffering);
     assert_eq!(session.player(), None);
-    session
-        .apply(SessionEvent::PlayerOpened(ActivePlayer {
-            kind: PlayerKind::Browser,
-            telemetry: Telemetry::Unavailable,
-        }))
-        .unwrap();
     assert_eq!(
         session.record_progress(progress(1, Some(60))),
         Err(SessionError::TelemetryUnavailable)

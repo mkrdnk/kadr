@@ -34,9 +34,9 @@ the application to configure a GPUI HTTP client.
 - **Torrent files**, within Sources: video-file names, byte sizes, recognized
   season/episode and ambiguity indication; file selection and editable numeric
   season/episode correction. The controller decides which files are videos.
-- **Library and History**: all/favorites/resume/history filters, favorite controls, measured
-  position/duration and open/resume actions. Unknown position stays unknown:
-  neither browser launches nor downloaded byte counts imply playback progress.
+- **Library and History**: all/favorites/resume/history filters, favorite controls,
+  measured position and duration, and open/resume actions. Playback progress comes
+  from player telemetry.
 - **Downloads and preparation overlay**: stage/player summary, downloaded/total bytes and percentage,
   buffered bytes, download/upload rates, peers, save summary; Save, Open in and
   Stop controls. Every unknown statistic is explicitly unknown, not zero.

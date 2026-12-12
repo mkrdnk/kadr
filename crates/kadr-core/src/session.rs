@@ -30,7 +30,6 @@ pub enum SourceStage {
 pub enum PlayerKind {
     Mpv,
     Vlc,
-    Browser,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,9 +135,6 @@ impl PlaybackSession {
             (S::Buffering, E::StreamReady) => self.stage = S::Ready,
             (S::Ready, E::BufferNeeded) => self.stage = S::Buffering,
             (S::Ready, E::PlayerOpened(player)) => {
-                if player.kind == PlayerKind::Browser && player.telemetry == Telemetry::Available {
-                    return Err(SessionError::TelemetryUnavailable);
-                }
                 self.player = Some(player);
             }
             (_, E::PlayerExited) if self.player.is_some() => self.player = None,

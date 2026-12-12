@@ -377,7 +377,7 @@ fn magnet_and_torrent_selections_are_isolated_per_episode_and_progress_snapshot(
 }
 
 #[test]
-fn browser_history_does_not_pair_old_progress_with_a_different_source() {
+fn history_does_not_pair_old_progress_with_a_different_source() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Storage::open(&dir.path().join("db")).unwrap();
     let original = link();
@@ -387,9 +387,9 @@ fn browser_history_does_not_pair_old_progress_with_a_different_source() {
     store
         .save_progress(&progress(target(None), &original, 100))
         .unwrap();
-    let browser = StoredSource::Link("https://browser.example/new-video".into());
-    let id = browser.source_id().unwrap();
-    store.save_source(&id, &browser).unwrap();
+    let other_source = StoredSource::Link("https://other.example/new-video".into());
+    let id = other_source.source_id().unwrap();
+    store.save_source(&id, &other_source).unwrap();
     store
         .record_opened(&target(None).media_id, &id, 101)
         .unwrap();

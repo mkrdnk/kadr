@@ -1,4 +1,4 @@
-//! Command/event acceptance tests. Ordinary tests never launch a player or browser.
+//! Command/event acceptance tests. Ordinary tests never launch a player.
 //! Run real-media tests explicitly with `cargo test -p kadr-engine
 //! tests::real_ -- --ignored --test-threads=1`.
 //!
@@ -417,7 +417,7 @@ fn settings_round_trip_rejects_invalid_updates_and_unusable_cache_without_reset(
     );
 
     let mut changed = initial.clone();
-    changed.default_player = PlayerPreference::Browser;
+    changed.default_player = PlayerPreference::Kadr;
     changed.catalog_enabled = false;
     changed.network.download = RateLimit::Paused;
     changed.network.upload = RateLimit::BytesPerSecond(32 * 1024);
@@ -929,45 +929,6 @@ fn cache_quota_rejects_selected_file_before_network_or_player_launch() {
 }
 
 #[test]
-fn browser_rejects_unstable_http_without_opening_system_browser_or_inventing_progress() {
-    let directory = tempfile::tempdir().unwrap();
-    let paths = paths(directory.path());
-    let origin = HttpOrigin::new(vec![0; 1024], HttpBehavior::NoValidator);
-    let source = ManualSource::parse_link(&origin.url()).unwrap();
-    let target = target(&source, None);
-    let mut app = App::start(&paths);
-    let mut settings = app.ready();
-    settings.default_player = PlayerPreference::Browser;
-    app.command(Command::UpdateSettings(settings));
-    app.wait("browser preference persisted", |event| {
-        matches!(event, Event::PreferencesSaved(_))
-    });
-    app.command(Command::SelectSource(source));
-    app.selected();
-    app.command(Command::Play { resume: true });
-    app.wait(
-        "browser refused before launching for unstable HTTP",
-        |event| matches!(event, Event::Status(Level::Error, message) if message.contains("Range")),
-    );
-    app.finish();
-    assert!(
-        origin.heads.load(Ordering::Relaxed) > 0,
-        "must probe actual HTTP metadata"
-    );
-    let storage = Storage::open(&paths.database_path()).unwrap();
-    assert!(
-        storage.load_progress(&target).unwrap().is_none(),
-        "browser has no position contract"
-    );
-    assert!(
-        storage.history(10).unwrap().is_empty(),
-        "failed browser launch is not history"
-    );
-    let file = kadr_storage::SettingsFile::new(&paths);
-    assert!(fs::read_to_string(file.path()).unwrap().contains("browser"));
-}
-
-#[test]
 fn stop_interrupts_pending_http_probe_before_player_launch() {
     let directory = tempfile::tempdir().unwrap();
     let paths = paths(directory.path());
@@ -1047,7 +1008,7 @@ fn missing_saved_file_reports_a_playback_failure_after_preparation() {
 fn library_open_restores_descriptor_and_episode_without_mutating_37_second_progress() {
     let directory = tempfile::tempdir().unwrap();
     let paths = paths(directory.path());
-    let origin = HttpOrigin::new(vec![0; 1024], HttpBehavior::NoValidator);
+    let origin = HttpOrigin::new(vec![0; 1024], HttpBehavior::StallHead);
     let descriptor = StoredSource::Link(origin.url());
     let source = descriptor.manual_source().unwrap();
     let target = target(
@@ -1094,12 +1055,14 @@ fn library_open_restores_descriptor_and_episode_without_mutating_37_second_progr
     });
     app.command(Command::OpenLibrary(library_id(&target)));
     app.selected();
-    // Invalid browser fallback exercises the reopened descriptor without a player.
-    app.command(Command::OpenIn(PlayerPreference::Browser));
-    app.wait(
-        "reopened private HTTP descriptor probed then browser refused",
-        |event| matches!(event, Event::Status(Level::Error, message) if message.contains("Range")),
-    );
+    app.command(Command::Play { resume: true });
+    app.until(WAIT, "reopened source receives a fresh HTTP probe", || {
+        origin.heads.load(Ordering::Relaxed) > 0
+    });
+    app.command(Command::Stop);
+    app.wait("pending playback cancelled", |event| {
+        matches!(event, Event::PlaybackActive(false))
+    });
     app.finish();
     let storage = Storage::open(&paths.database_path()).unwrap();
     assert_eq!(storage.load_progress(&target).unwrap(), Some(first));
@@ -2136,11 +2099,11 @@ fn real_viewing_defers_settings_and_only_clears_the_old_cache_on_request() {
     });
     app.command(Command::PatchSettings {
         request: 3,
-        patch: SettingsPatch::DefaultPlayer(PlayerChoice::Explicit(PlayerPreference::Browser)),
+        patch: SettingsPatch::DefaultPlayer(PlayerChoice::Explicit(PlayerPreference::Kadr)),
     });
     app.wait("next player persisted during mpv playback", |event| matches!(event, Event::SettingsResult(result)
         if result.request == 3 && result.result.is_ok()
-            && result.state.settings.default_player == PlayerChoice::Explicit(PlayerPreference::Browser)
+            && result.state.settings.default_player == PlayerChoice::Explicit(PlayerPreference::Kadr)
             && result.state.effective.default_player == PlayerChoice::Auto));
     app.command(Command::Stop);
     app.wait("deferred settings are effective after stopping", |event| matches!(event, Event::SettingsState(state)

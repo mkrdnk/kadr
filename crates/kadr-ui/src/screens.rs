@@ -329,9 +329,17 @@ impl KadrView {
                 !matches!(self.model.states[section.index()], SectionState::Empty(_)),
                 |content| content.child(self.state_card(section, cx)),
             )
-            .when(section == Section::History, |content| content.child(div().text_size(px(10.)).text_color(rgb(palette.muted)).child(
-                self.language().text("Точная позиция доступна при телеметрии mpv. Открытие в браузере не подтверждает просмотр.", "Accurate watch progress requires mpv playback reporting. Opening a video in a browser doesn’t confirm playback."),
-            )))
+            .when(section == Section::History, |content| {
+                content.child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(rgb(palette.muted))
+                        .child(self.language().text(
+                            "Kadr сохраняет позицию просмотра во встроенном плеере и mpv.",
+                            "Kadr saves watch progress in the built-in player and mpv.",
+                        )),
+                )
+            })
     }
 
     fn library_row(&self, section: Section, index: usize, cx: &mut Context<Self>) -> Div {

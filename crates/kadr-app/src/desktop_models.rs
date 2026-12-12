@@ -97,7 +97,6 @@ pub(super) fn open_in(player: PlayerChoice) -> kadr_engine::Command {
         PlayerChoice::Kadr => PlayerPreference::Kadr,
         PlayerChoice::Mpv => PlayerPreference::Mpv,
         PlayerChoice::Vlc => PlayerPreference::Vlc,
-        PlayerChoice::Browser => PlayerPreference::Browser,
     };
     kadr_engine::Command::OpenIn(preference)
 }

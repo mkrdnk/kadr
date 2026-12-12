@@ -38,7 +38,7 @@ fn worker_example() -> kadr_storage::Result<()> {
     let target = PlaybackTarget { media_id: media.clone(), episode: None };
     storage.set_favorite(&media, true)?;
     storage.link_source(&target, &source)?;
-    // Only after the player/browser launch actually succeeds:
+    // After the player launches successfully.
     storage.record_opened_target(&target, &source, 1_700_000_000)?;
     let _resume = storage.load_progress(&target)?;
 
@@ -127,7 +127,7 @@ Unrelated manual edits take effect on restart, when the valid file is read in fu
 | TOML key | New profile | Accepted values |
 |---|---|---|
 | `appearance.theme` | `"system"` | `"system"`, `"light"`, `"dark"` |
-| `playback.player` | `"auto"` | `"auto"`, `"mpv"`, `"vlc"`, `"browser"` |
+| `playback.player` | `"auto"` | `"auto"`, `"kadr"`, `"mpv"`, `"vlc"` |
 | `playback.resolution` | `"auto"` | `"auto"` or a positive pixel height up to 16,384 |
 | `playback.language` | `"auto"` | `"auto"` or a language tag accepted by the application |
 | `playback.subtitles` | `"player-default"` | `"player-default"` or `"off"` |
@@ -151,7 +151,8 @@ permissions. Opening storage performs no network operations.
 For a legacy profile with no TOML, migration copies the existing player as an
 explicit choice and the cache limit as a fixed size. It also brings over the
 cache path, catalog and network preferences, consent, proxy and valid playback
-preferences. A new profile gets Auto for player and cache. Appearance defaults
+preferences. Legacy `browser` values in TOML and SQLite select the built-in
+Kadr player. A new profile gets Auto for player and cache. Appearance defaults
 to System on migration and recovery, and in files without `appearance.theme`.
 SQLite marks TOML authoritative after a valid file exists. A malformed file
 or a file missing after migration leaves the local library available with safe
@@ -257,7 +258,7 @@ OS error strings. Fine-grained retry/recovery UX is left to the application.
 - `set_favorite` changes only the favorite flag; `library_entry` looks up one
   item and `favorites` returns favorites in stable ID order.
 - `record_opened_target(&PlaybackTarget, &SourceId, opened_at)` records an actual
-  successful player/browser launch for that exact item/episode, with a snapshot
+  successful player launch for that exact item/episode, with a snapshot
   of its linked source/file selection. Call it **after** launch success, never
   during source selection or after a failed launch. Same-ID selection requires
   `save_source` + `link_source` before launch. No progress row is created.
@@ -276,10 +277,8 @@ OS error strings. Fine-grained retry/recovery UX is left to the application.
   finite, positive and at least the position. Unknown duration stays `None`.
   Timestamps must be nonnegative Unix seconds. Completion is explicit adapter/
   application input, never inferred from a launch or percentage threshold.
-- `ProgressOrigin::Mpv` / `Vlc` assert genuine observations; the application is
-  responsible for adapter trust. `Browser` is explicitly rejected, including
-  a guessed zero position. Opening a browser may record history but must not
-  overwrite an earlier managed-player resume position.
+- `ProgressOrigin` identifies the player that measured the position. A successful
+  launch records history. Only player telemetry updates the resume position.
 - Newest timestamp wins independently per target (equal timestamps allow an
   update); stale writes are harmless no-ops. Progress does not implicitly update
   history. Persisted progress is validated again when loaded.
@@ -345,8 +344,8 @@ optional `media`, optional latest
 measured `progress` (including the exact episode target), and optional `source`.
 Progress-only items, favorites and saved-copy items are included. Missing
 metadata/descriptors remain `None`, not guessed titles/URLs. If progress exists,
-its matching source/selection is returned: a newer browser launch must never
-pair an old position with a different source. Without progress, the latest
+its matching source and selection are returned, even after a newer launch.
+Without progress, the latest
 actual-open target or a retained source link is available for reopening from start.
 Use `item.target` for playback, not an assumed item-level target: a retained
 favorite or saved-copy episode can have no progress after clearing history.
@@ -373,15 +372,15 @@ one selectable target using the same membership and resume rules. A missing
 episode returns `None`, never another episode or the item-level source.
 Both calls read consistent transactional snapshots. For progress-bearing rows,
 the source and file selection come from that target's immutable progress
-snapshot, even if a newer browser open or file selection changed the media's
+snapshot, even if a newer launch or file selection changed the media's
 last source/current link.
 
 **History filters must use `item.opened_at.is_some()`**, not playback position,
 progress presence, or `item.entry.last_opened_at`. `opened_at` is the actual-open
 timestamp for `item.target`; the entry timestamp is a media-wide summary and
-may belong to another episode. Browser opens have real history but no measured
-progress. A merely linked source (including a failed launch), a saved copy, or
-progress without a recorded launch has no invented history timestamp. Without
+may belong to another episode. A merely linked source (including a failed
+launch), a saved copy, or progress without a recorded launch has no invented
+history timestamp. Without
 progress, an opened target resumes using its actual-open source/file snapshot,
 not a later prelaunch selection. `library()` also reports only its chosen
 target's exact `opened_at`, even when another episode has newer media history.
@@ -437,7 +436,7 @@ and explicit reset. Database tests cover settings compatibility, invalid
 writes, corrupt reads, successful genuine v1/v2 upgrades, full-chain/v1/v2
 migration rollback,
 future-version byte preservation, favorites/history independence, movie/episode/
-series isolation, finite/range validation, browser rejection, stale event
+series isolation, finite/range validation, stale event
 ordering, clearing playback data, private debug/errors and Unix permissions.
 Additional resume tests cover reconstructing core input after restart, source/
 ID validation, magnet and `.torrent` file-selection isolation, progress/source

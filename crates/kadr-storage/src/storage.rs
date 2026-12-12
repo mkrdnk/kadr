@@ -115,10 +115,9 @@ impl Storage {
         ) = settings;
         Ok(Settings {
             default_player: match player.as_str() {
-                "kadr" => PlayerPreference::Kadr,
+                "kadr" | "browser" => PlayerPreference::Kadr,
                 "mpv" => PlayerPreference::Mpv,
                 "vlc" => PlayerPreference::Vlc,
-                "browser" => PlayerPreference::Browser,
                 _ => return Err(Error::CorruptData("player preference")),
             },
             network: NetworkLimits {
@@ -194,7 +193,7 @@ impl Storage {
         )
     }
 
-    /// Call only after a successful player/browser launch. Records exact target
+    /// Call only after a successful player launch. Records exact target
     /// history and its selected file without inventing measured playback.
     /// Newest timestamp wins independently per target and for media history.
     pub fn record_opened_target(
@@ -313,7 +312,7 @@ impl Storage {
         Ok(entries)
     }
 
-    /// Only genuine adapter telemetry belongs here. Browser is rejected.
+    /// Only genuine adapter telemetry belongs here.
     /// Last timestamp wins, independently for each (media, season, episode).
     /// This does not implicitly record a history event or infer completion.
     /// Uses current target selection; asynchronous player sessions should use
@@ -382,7 +381,6 @@ impl Storage {
                     ProgressOrigin::Kadr => "kadr",
                     ProgressOrigin::Mpv => "mpv",
                     ProgressOrigin::Vlc => "vlc",
-                    ProgressOrigin::Browser => unreachable!("validated above"),
                 },
                 selection.is_some(),
                 selection.flatten().map(|id| id as i64),
@@ -547,7 +545,6 @@ fn write_settings(connection: &Connection, settings: &Settings) -> Result<()> {
                 PlayerPreference::Kadr => "kadr",
                 PlayerPreference::Mpv => "mpv",
                 PlayerPreference::Vlc => "vlc",
-                PlayerPreference::Browser => "browser",
             },
             settings.network.torrents_enabled,
             download_kind,

@@ -281,9 +281,7 @@ impl Setting {
                 SettingsField::Language => {
                     "язык интерфейса русский английский language Russian English"
                 }
-                SettingsField::Player => {
-                    language.text("mpv vlc браузер player", "mpv vlc browser player")
-                }
+                SettingsField::Player => language.text("kadr mpv vlc плеер", "kadr mpv vlc player"),
                 SettingsField::Quality => language.text(
                     "разрешение 720p 1080p 2160p 4k",
                     "resolution 720p 1080p 2160p 4k",

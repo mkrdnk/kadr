@@ -978,7 +978,6 @@ impl KadrView {
                 SettingsPlayer::Mpv => PlayerChoice::Mpv,
                 SettingsPlayer::Kadr => PlayerChoice::Kadr,
                 SettingsPlayer::Vlc => PlayerChoice::Vlc,
-                SettingsPlayer::Browser => PlayerChoice::Browser,
             },
             cx,
         );
@@ -1908,22 +1907,6 @@ fn body(palette: Palette, text: impl Into<String>) -> Div {
         .text_size(px(12.))
         .text_color(rgb(palette.muted))
         .child(text.into())
-}
-
-fn browser_warning(language: Language, palette: Palette) -> Div {
-    tonal_panel(palette)
-        .bg(rgb(palette.warning_panel))
-        .child(
-            div()
-                .text_sm()
-                .text_color(rgb(palette.warning))
-                .child(language.text("Браузер: ограниченная совместимость", "Browser compatibility is limited")),
-        )
-        .child(body(
-            palette,
-            language.text("Контейнер или кодек может не поддерживаться. Открытие потока не \
-             гарантирует воспроизведение; автоматическая позиция просмотра недоступна.", "The browser may not support this container or codec. The stream may fail to play, and watch progress won’t be saved automatically."),
-        ))
 }
 
 #[cfg(test)]

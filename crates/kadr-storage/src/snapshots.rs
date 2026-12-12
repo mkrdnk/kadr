@@ -564,7 +564,7 @@ impl Storage {
         let source = if let Some(progress) = &progress {
             self.source_for_progress(progress)?
         } else if let Some(history) = &history {
-            // A prelaunch selection must not reinterpret a previous browser open.
+            // A prelaunch selection must not reinterpret a previous open.
             self.source_with_selection(&history.source_id, history.file_id)?
         } else {
             self.source_for_target(target)?

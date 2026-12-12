@@ -152,8 +152,7 @@ episode assignment, without requiring a catalogue ID. The caller supplies a
 source kind consistent with that key. Use a fresh session/key when changing the
 selected file or episode; progress must never migrate silently between them.
 
-mpv/VLC adapters declare telemetry capability rather than the model assuming it
-from a player name. Browser telemetry cannot be enabled. `record_progress`
+mpv/VLC adapters declare whether they can report telemetry. `record_progress`
 requires a running telemetry-capable player, accepts unknown duration and
 backward seeks, and rejects positions beyond known duration. `last_progress`
 is the last observed snapshot, not live progress after player exit/switch.

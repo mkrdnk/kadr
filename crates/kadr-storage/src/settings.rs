@@ -7,7 +7,6 @@ pub enum PlayerPreference {
     Kadr,
     Mpv,
     Vlc,
-    Browser,
 }
 
 /// Explicit semantics: zero is not silently interpreted as unlimited.
