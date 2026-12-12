@@ -46,7 +46,7 @@ cp -R "$LICENSES" "$APP/Contents/Resources/licenses"
 MEDIA="$APP/Contents/Frameworks/kadr"
 bundle_media "$MEDIA" "$APP/Contents/Resources/licenses"
 for library in "$MEDIA"/*.dylib; do
-  lipo -verify_arch arm64 "$library"
+  lipo "$library" -verify_arch arm64
   if [[ -n ${CODESIGN_IDENTITY:-} ]]; then
     codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$library"
   else

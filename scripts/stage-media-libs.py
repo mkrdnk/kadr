@@ -25,7 +25,7 @@ def macos(prefix, destination):
             raise SystemExit(f"Unresolved macOS media dependency: {source}")
         result = destination / source.name
         shutil.copyfile(source, result)
-        subprocess.run(["lipo", "-verify_arch", "arm64", result], check=True)
+        subprocess.run(["lipo", result, "-verify_arch", "arm64"], check=True)
         versions = re.findall(r"^\s*minos\s+(\d+(?:\.\d+)*)", output("xcrun", "vtool", "-show-build", result), re.M)
         if not versions or any(tuple(map(int, version.split("."))) > (13, 0, 0) for version in versions):
             raise SystemExit(f"{result.name} requires macOS newer than 13.0 or has no deployment target")
@@ -42,6 +42,8 @@ def macos(prefix, destination):
                 raise SystemExit(f"{result.name} uses a library outside the media build: {dependency}")
             pending.append(staged_source)
             subprocess.run(["install_name_tool", "-change", dependency, f"@loader_path/{name}", result], check=True)
+        # CI loads the relocated libraries before they are signed for the DMG.
+        subprocess.run(["codesign", "--force", "--sign", "-", result], check=True)
 
 
 def linux(prefix, destination, notices):
