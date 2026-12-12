@@ -97,20 +97,7 @@ impl PlayerOptions {
             return Err(cancelled());
         }
         for kind in [PlayerKind::Mpv, PlayerKind::Vlc] {
-            let options = Self::for_player(kind);
-            let found = if options.executable.is_absolute() {
-                player_file_exists(&options.executable)?
-            } else {
-                let mut found = false;
-                for dir in std::env::split_paths(path) {
-                    if player_file_exists(&dir.join(&options.executable))? {
-                        found = true;
-                        break;
-                    }
-                }
-                found
-            };
-            if found {
+            if Self::find_executable(kind, path)? {
                 return Ok(kind);
             }
         }
@@ -118,6 +105,24 @@ impl PlayerOptions {
             io::ErrorKind::NotFound,
             "no native player found",
         ))
+    }
+
+    pub fn is_available(kind: PlayerKind) -> bool {
+        let path = std::env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
+        Self::find_executable(kind, &path).unwrap_or(false)
+    }
+
+    fn find_executable(kind: PlayerKind, path: &OsStr) -> io::Result<bool> {
+        let executable = Self::for_player(kind).executable;
+        if executable.is_absolute() {
+            return player_file_exists(&executable);
+        }
+        for directory in std::env::split_paths(path) {
+            if player_file_exists(&directory.join(&executable))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -138,12 +143,20 @@ fn macos_executable(kind: PlayerKind) -> Option<PathBuf> {
     candidates
         .into_iter()
         .map(PathBuf::from)
-        .find(|path| path.is_file())
+        .find(|path| player_file_exists(path).unwrap_or(false))
 }
 
 fn player_file_exists(path: &Path) -> io::Result<bool> {
     match std::fs::metadata(path) {
-        Ok(metadata) => Ok(metadata.is_file()),
+        Ok(metadata) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                Ok(metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(not(unix))]
+            Ok(metadata.is_file())
+        }
         Err(error)
             if matches!(
                 error.kind(),
@@ -683,10 +696,16 @@ mod tests {
         let discover = || PlayerOptions::discover_with_path(path, &cancel);
 
         assert_eq!(discover().unwrap_err().kind(), io::ErrorKind::NotFound);
-        std::fs::write(directory.path().join("vlc"), b"fixture").unwrap();
+        let install = |name| {
+            use std::os::unix::fs::PermissionsExt;
+            let file = directory.path().join(name);
+            std::fs::write(&file, b"fixture").unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        install("vlc");
         assert_eq!(discover().unwrap(), PlayerKind::Vlc);
         // Even a broken installation is reported by launch as an mpv error.
-        std::fs::write(directory.path().join("mpv"), b"fixture").unwrap();
+        install("mpv");
         assert_eq!(discover().unwrap(), PlayerKind::Mpv);
     }
 
