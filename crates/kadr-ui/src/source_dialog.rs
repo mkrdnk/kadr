@@ -9,6 +9,7 @@ pub(super) struct SourceDialogState {
     selected: Option<usize>,
     manual_selection: bool,
     expanded: Option<usize>,
+    pub(super) player: playback_picker::PlayerPicker,
 }
 
 impl SourceDialogState {
@@ -96,15 +97,15 @@ impl KadrView {
                     )
                 }));
                 self.source_dialog.importing = true;
+                self.source_dialog.player = playback_picker::PlayerPicker::default();
                 self.show_overlay(Section::Sources, cx);
             }
             SourceDialogCommand::Select(index) => {
                 if self.visible_sources().iter().any(|row| row.index == *index)
-                    && self.model.accepts(&UiEvent::WatchSource(*index))
+                    && self.model.accepts(&UiEvent::ChooseSource(*index))
                 {
                     self.source_dialog.selected = Some(*index);
                     self.source_dialog.manual_selection = true;
-                    self.run_command(&Command::Emit(UiEvent::WatchSource(*index)), cx);
                 }
             }
             SourceDialogCommand::ToggleDetails(index) => {
@@ -138,7 +139,6 @@ impl KadrView {
         if self.source_dialog.importing {
             return self.import_dialog(width, height, cx);
         }
-        let busy = self.source_loading();
         let has_rows = !self.model.sources.is_empty();
         let subtitle = self.source_target_label();
         let header = self.source_header(
@@ -226,34 +226,11 @@ impl KadrView {
                     },
                 ))
             });
-        let footer = self
-            .source_footer()
-            .child(self.button(
-                "cancel-source-dialog",
-                if busy {
-                    self.language().text("Отменить поиск", "Cancel search")
-                } else {
-                    self.language().text("Отмена", "Cancel")
-                },
-                Command::CloseOverlay,
-                false,
-                true,
-                cx,
-            ))
-            .when(self.model.can_play(), |footer| {
-                footer.child(self.button(
-                    "watch-selected-source",
-                    if self.player_retry_available() {
-                        self.language().text("Повторить запуск", "Retry playback")
-                    } else {
-                        self.language().text("Смотреть", "Watch")
-                    },
-                    Command::Emit(UiEvent::Play),
-                    true,
-                    true,
-                    cx,
-                ))
-            });
+        let footer = self.playback_picker_footer(
+            &self.source_dialog.player,
+            self.picker_playback_source(),
+            cx,
+        );
         modal::surface(
             palette,
             width,
@@ -263,6 +240,29 @@ impl KadrView {
             content,
             footer,
         )
+    }
+
+    pub(super) fn picker_playback_source(&self) -> Option<PlaybackSource> {
+        if let Some(index) = self.source_dialog.selected
+            && (self.model.files.is_empty() || self.source_dialog.manual_selection)
+            && self.model.accepts(&UiEvent::ChooseSource(index))
+        {
+            Some(PlaybackSource::Release(index))
+        } else if self.model.can_play() {
+            Some(PlaybackSource::Prepared)
+        } else {
+            None
+        }
+    }
+
+    pub fn set_source_launch_player(&mut self, player: PlayerChoice, cx: &mut Context<Self>) {
+        self.source_dialog.player = playback_picker::PlayerPicker::new(Some(player));
+        cx.notify();
+    }
+
+    pub fn reset_source_launch_player(&mut self, cx: &mut Context<Self>) {
+        self.source_dialog.player = playback_picker::PlayerPicker::default();
+        cx.notify();
     }
 
     fn source_target_label(&self) -> Option<String> {
@@ -536,7 +536,7 @@ impl KadrView {
         let palette = self.palette;
         let selected = self.source_dialog.selected == Some(row.index);
         let expanded = self.source_dialog.expanded == Some(row.index);
-        let enabled = self.model.accepts(&UiEvent::WatchSource(row.index));
+        let enabled = self.model.accepts(&UiEvent::ChooseSource(row.index));
         div()
             .rounded(px(5.))
             .when(selected, |row| row.bg(rgb(palette.selected)))
@@ -562,7 +562,7 @@ impl KadrView {
                         .when(enabled, |row| {
                             row.hover(move |style| style.bg(rgb(if selected { palette.selected_hover } else { palette.hover })))
                         })
-                        .child(icon(if selected { "check" } else { "play" }, 15., if selected { palette.accent } else { palette.muted }))
+                        .child(icon(if selected { "check" } else { "film" }, 15., if selected { palette.accent } else { palette.muted }))
                         .children(source_metrics(self.language(), row, palette))
                         .when(row.recommended, |row| row.child(metric(self.language(), self.language().text("Рекомендуемый", "Recommended"), palette.accent))),
                     )
@@ -1011,7 +1011,9 @@ mod tests {
             let _subscription = cx.subscribe(&view, {
                 let selected = selected.clone();
                 move |_, event, _| {
-                    if let UiEvent::WatchSource(index) = event {
+                    if let UiEvent::ConfirmPlayback {
+                        source: PlaybackSource::Release(index), ..
+                    } = event {
                         selected.borrow_mut().push(*index);
                     }
                 }
@@ -1027,9 +1029,11 @@ mod tests {
                     cx,
                 );
                 view.set_catalog_episode(Some((2, 4)), cx);
+                view.set_default_player(PlayerChoice::Auto, cx);
                 view.show_source_overlay(cx);
                 view.set_sources(vec![row(41, false, false), row(9, true, false)], cx);
                 view.run_source_dialog_command(&SourceDialogCommand::Select(41), cx);
+                view.run_picker_command(playback_picker::PickerCommand::Confirm, cx);
                 view.set_playback_active(true, cx);
                 view.set_preparing(true, cx);
                 view.set_section_state(
@@ -1037,7 +1041,7 @@ mod tests {
                     SectionState::Loading("Получение источников и метаданных…".into()),
                     cx,
                 );
-                assert!(!view.model.accepts(&UiEvent::WatchSource(9)));
+                assert!(!view.model.accepts(&UiEvent::ChooseSource(9)));
 
                 let timeout =
                     "За 45 секунд не удалось получить список файлов от пиров. Выберите другую раздачу.";
@@ -1054,6 +1058,8 @@ mod tests {
                 );
                 assert!(!view.model.accepts(&UiEvent::Play));
                 view.run_source_dialog_command(&SourceDialogCommand::Select(9), cx);
+                view.run_picker_command(playback_picker::PickerCommand::Confirm, cx);
+                view.run_source_dialog_command(&SourceDialogCommand::Select(41), cx);
             });
             assert_eq!(selected.borrow().as_slice(), [41, 9]);
             cx.spawn(async |cx| cx.update(|cx| cx.quit()).unwrap())

@@ -3,8 +3,9 @@
 use gpui::{Context, Div, FontWeight, Stateful, div, prelude::*, px, relative, rgb};
 
 use super::{
-    Command, DownloadAction, DownloadId, EpisodeRow, KadrView, Language, MediaCard, MediaKind,
-    Palette, SourceRow, UiEvent, icon, section_heading, tonal_panel,
+    Command, DownloadAction, DownloadId, DownloadState, EpisodeRow, KadrView, Language, MediaCard,
+    MediaKind, Palette, PlayerChoice, SourceRow, UiEvent, icon, navigation::with_tooltip,
+    screens::measured_fraction, section_heading, tonal_panel,
 };
 
 /// A provider-labelled, already formatted rating. Missing ratings are omitted.
@@ -70,7 +71,9 @@ pub struct EpisodeProgress {
 pub(super) struct DetailState {
     pub selected_season: Option<u16>,
     pub season_menu: bool,
+    pub actions_open: bool,
     pub options_open: bool,
+    pub player_override: Option<PlayerChoice>,
     pub progress: Option<PlaybackProgress>,
     pub episode_progress: Vec<EpisodeProgress>,
     pub preferred_resolution: Option<Option<String>>,
@@ -288,6 +291,10 @@ impl KadrView {
                     )
                 },
             )
+            .child(self.detail_watch_actions(media, cx))
+            .when(self.detail.options_open, |copy| {
+                copy.child(self.detail_playback_options(narrow, cx))
+            })
             .when_some(
                 Some(media.attribution.as_str(self.language()).trim())
                     .filter(|attribution| !attribution.is_empty()),
@@ -321,13 +328,6 @@ impl KadrView {
                     .child(self.cinema_poster(media, if narrow { 120. } else { 190. }))
                     .child(copy),
             )
-            .child(
-                self.detail_watch_actions(media, cx)
-                    .when(media.kind == MediaKind::Series, |actions| actions.mt_4()),
-            )
-            .when(self.detail.options_open, |page| {
-                page.child(self.detail_playback_options(narrow, cx))
-            })
             .when(media.kind == MediaKind::Series, |page| {
                 page.child(self.detail_episodes(media, narrow, cx))
             });
@@ -369,112 +369,317 @@ impl KadrView {
         }
     }
 
-    fn detail_watch_actions(&self, media: &MediaCard, cx: &mut Context<Self>) -> Div {
-        let selected = self.model.selected_episode;
-        let needs_episode = media.kind == MediaKind::Series && selected.is_none();
-        let ready = self.ready_detail_download(media).is_some();
+    fn detail_watch_actions(&self, media: &MediaCard, cx: &mut Context<Self>) -> Stateful<Div> {
+        let palette = self.palette;
+        let language = self.language();
+        let episode = self
+            .model
+            .selected_episode
+            .filter(|_| media.kind == MediaKind::Series);
+        let needs_episode = media.kind == MediaKind::Series && episode.is_none();
+        let progress = self.detail_current_progress(media);
+        let resumable = progress.is_some_and(PlaybackProgress::is_resumable);
         let watch_event = self.detail_watch_event(media, true);
-        let resumable = self
-            .detail_current_progress(media)
-            .is_some_and(PlaybackProgress::is_resumable);
-        let label = if self.model.movie_watch_pending && !ready {
-            self.language()
+        let watch_enabled = !needs_episode && self.model.accepts(&watch_event);
+        let label = if self.model.movie_watch_pending && self.ready_detail_download(media).is_none()
+        {
+            language
                 .text("Подбираем источник…", "Finding a source…")
                 .into()
         } else if needs_episode {
-            self.language()
-                .text("Выберите эпизод", "Select an episode")
-                .into()
+            language.text("Выберите эпизод", "Select an episode").into()
         } else {
-            let verb = if resumable {
-                self.language().text("Продолжить", "Continue")
+            let verb = if progress.is_some_and(|progress| progress.completed) {
+                language.text("Смотреть снова", "Watch again")
+            } else if resumable {
+                language.text("Продолжить", "Continue")
             } else {
-                self.language().text("Смотреть", "Watch")
+                language.text("Смотреть", "Watch")
             };
-            match selected.filter(|_| media.kind == MediaKind::Series) {
+            match episode {
                 Some((season, number)) => format!("{verb} · S{season:02}E{number:02}"),
                 None => verb.into(),
             }
         };
-        div().flex().flex_col().gap_2().mt_1().child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .child(
-                    self.button(
-                        "detail-watch",
-                        label,
-                        Command::WatchDetail,
-                        true,
-                        !needs_episode && self.model.accepts(&watch_event),
-                        cx,
-                    )
-                    .h(px(42.)),
-                )
-                .when(resumable, |actions| {
-                    actions.child(self.button(
-                        "detail-start-over",
-                        self.language().text("С начала", "Start over"),
-                        Command::WatchDetailFromStart,
-                        false,
-                        !needs_episode && self.model.accepts(&watch_event),
-                        cx,
-                    ))
-                })
-                .when(
-                    super::download_source_dialog::is_downloadable_title(media),
-                    |actions| {
-                        actions.child(self.button(
-                            "detail-download",
-                            self.language().text("Скачать", "Download"),
-                            Command::DownloadDialog(
-                                super::download_source_dialog::DownloadDialogCommand::Open,
-                            ),
-                            false,
-                            self.can_open_download_dialog(media),
+        let favorite = self.model.media_favorite;
+        let more = self.detail.actions_open;
+        div()
+            .id("detail-actions")
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .mt_1()
+            .when(more, |actions| {
+                actions.on_mouse_down_out(cx.listener(|view, _, _, cx| {
+                    view.detail.actions_open = false;
+                    cx.notify();
+                }))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        self.button(
+                            "detail-watch",
+                            label,
+                            Command::WatchDetail,
+                            true,
+                            watch_enabled,
                             cx,
-                        ))
-                    },
-                )
-                .when(media.kind == MediaKind::Movie && ready, |actions| {
-                    actions.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .px_2()
-                            .text_color(rgb(self.palette.accent))
-                            .child(icon("check", 14., self.palette.accent))
-                            .child(self.language().text("Скачано", "Downloaded")),
+                        )
+                        .h(px(46.))
+                        .min_w(px(122.))
+                        .gap_2()
+                        .flex_row_reverse()
+                        .when(watch_enabled, |button| {
+                            button.active(move |style| style.bg(rgb(palette.primary)))
+                        })
+                        .child(icon(
+                            "play-solid",
+                            21.,
+                            palette.primary_text,
+                        )),
                     )
-                })
-                .when(
-                    !media.id.starts_with("source:") || self.model.media_favorite,
-                    |actions| {
-                        actions.child(self.button(
-                            "detail-favorite",
-                            if self.model.media_favorite {
-                                self.language()
-                                    .text("Убрать из библиотеки", "Remove from library")
+                    .when(!media.id.starts_with("source:") || favorite, |row| {
+                        row.child(with_tooltip(
+                            self.detail_icon_action(
+                                "detail-favorite",
+                                Command::Emit(UiEvent::ToggleFavorite),
+                                favorite,
+                                self.model.accepts(&UiEvent::ToggleFavorite),
+                                cx,
+                            )
+                            .child(icon(
+                                if favorite {
+                                    "bookmark-solid"
+                                } else {
+                                    "bookmark"
+                                },
+                                21.,
+                                if favorite {
+                                    palette.accent
+                                } else {
+                                    palette.text
+                                },
+                            )),
+                            if favorite {
+                                language.text("Убрать из библиотеки", "Remove from library")
                             } else {
-                                self.language().text("В библиотеку", "Add to library")
+                                language.text("В библиотеку", "Add to library")
                             },
-                            Command::Emit(UiEvent::ToggleFavorite),
-                            false,
-                            self.model.accepts(&UiEvent::ToggleFavorite),
-                            cx,
                         ))
-                    },
+                    })
+                    .when(
+                        super::download_source_dialog::is_downloadable_title(media),
+                        |row| {
+                            row.child(self.detail_download_button(
+                                media,
+                                episode,
+                                needs_episode,
+                                cx,
+                            ))
+                        },
+                    )
+                    .child(with_tooltip(
+                        self.detail_icon_action(
+                            "detail-more",
+                            Command::ToggleDetailActions,
+                            more,
+                            true,
+                            cx,
+                        )
+                        .child(icon(
+                            "ellipsis",
+                            21.,
+                            if more { palette.accent } else { palette.text },
+                        )),
+                        language.text("Дополнительные действия", "More actions"),
+                    )),
+            )
+            .when(more, |actions| {
+                let can_choose_release =
+                    !self.model.sources.is_empty() || self.source_search_notice().is_none();
+                actions.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w(px(210.))
+                        .max_w_full()
+                        .p_1()
+                        .rounded(px(7.))
+                        .bg(rgb(palette.dialog))
+                        .shadow_md()
+                        .when(resumable, |menu| {
+                            menu.child(self.detail_menu_item(
+                                "detail-start-over",
+                                language.text("С начала", "Start over"),
+                                "retry",
+                                Command::WatchDetailFromStart,
+                                watch_enabled,
+                                cx,
+                            ))
+                        })
+                        .when(can_choose_release, |menu| {
+                            let event = UiEvent::ChoosePlaybackRelease;
+                            let enabled = self.model.accepts(&event) && !self.model.playback_active;
+                            menu.child(self.detail_menu_item(
+                                "detail-release",
+                                language.text("Выбрать раздачу", "Choose a release"),
+                                "film",
+                                Command::Emit(event),
+                                enabled,
+                                cx,
+                            ))
+                        })
+                        .child(self.detail_menu_item(
+                            "detail-options",
+                            language.text("Параметры воспроизведения", "Playback options"),
+                            "sliders",
+                            Command::TogglePlaybackOptions,
+                            true,
+                            cx,
+                        )),
                 )
-                .child(self.choice(
-                    "detail-options",
-                    self.language().text("Параметры плеера", "Playback options"),
-                    Command::TogglePlaybackOptions,
-                    self.detail.options_open,
-                    true,
-                    cx,
-                )),
+            })
+    }
+
+    fn detail_icon_action(
+        &self,
+        id: &'static str,
+        command: Command,
+        selected: bool,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let palette = self.palette;
+        self.action(id, command, enabled, cx)
+            .relative()
+            .size(px(46.))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .bg(rgb(if selected {
+                palette.selected
+            } else {
+                palette.elevated
+            }))
+            .when(enabled, |button| {
+                button
+                    .hover(move |style| {
+                        style.bg(rgb(if selected {
+                            palette.selected_hover
+                        } else {
+                            palette.hover
+                        }))
+                    })
+                    .active(move |style| style.bg(rgb(palette.selected)))
+            })
+    }
+
+    fn detail_menu_item(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        glyph: &'static str,
+        command: Command,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let palette = self.palette;
+        self.action(id, command, enabled, cx)
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_h(px(34.))
+            .px_2()
+            .when(enabled, |item| {
+                item.hover(move |style| style.bg(rgb(palette.hover)))
+                    .active(move |style| style.bg(rgb(palette.selected)))
+            })
+            .child(icon(glyph, 16., palette.muted))
+            .child(label)
+    }
+
+    fn detail_download_button(
+        &self,
+        media: &MediaCard,
+        episode: Option<(u16, u16)>,
+        needs_episode: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let language = self.language();
+        let palette = self.palette;
+        let item = self
+            .download_title(&media.id)
+            .filter(|_| !needs_episode)
+            .and_then(|title| {
+                let matching = || title.items.iter().filter(|item| item.episode == episode);
+                matching()
+                    .find(|item| !item.state.is_copy())
+                    .or_else(|| matching().find(|item| item.state == DownloadState::Ready))
+                    .or_else(|| matching().next())
+            });
+        let (glyph, color, progress) = match item {
+            Some(item) if item.state == DownloadState::Downloading => (
+                "download",
+                palette.accent,
+                measured_fraction(Some(item.verified_bytes), item.total_bytes),
+            ),
+            Some(item) => {
+                let (glyph, color) = match item.state {
+                    DownloadState::Ready => ("check", palette.accent),
+                    DownloadState::Queued => ("clock", palette.muted),
+                    DownloadState::Paused => ("pause", palette.muted),
+                    DownloadState::WaitingForDestination | DownloadState::Missing => {
+                        ("info", palette.warning)
+                    }
+                    DownloadState::Failed(_) => ("retry", palette.error),
+                    DownloadState::Downloading => unreachable!(),
+                };
+                (glyph, color, None)
+            }
+            None => ("download", palette.text, None),
+        };
+        let tooltip = if let Some(item) = item {
+            let status = if item.state == DownloadState::Ready {
+                language.text("Доступно локально", "Available offline")
+            } else {
+                item.state.status(language)
+            };
+            progress.map_or_else(
+                || status.to_owned(),
+                |progress| format!("{status} · {:.0}%", progress * 100.),
+            )
+        } else {
+            language.text("Скачать", "Download").into()
+        };
+        with_tooltip(
+            self.detail_icon_action(
+                "detail-download",
+                Command::DownloadDialog(super::download_source_dialog::DownloadDialogCommand::Open),
+                item.is_some(),
+                self.can_open_download_dialog(media),
+                cx,
+            )
+            .child(icon(glyph, 21., color))
+            .when_some(progress, |button, progress| {
+                button.child(
+                    div()
+                        .absolute()
+                        .bottom(px(5.))
+                        .left(px(8.))
+                        .right(px(8.))
+                        .h(px(2.))
+                        .rounded(px(1.))
+                        .bg(rgb(palette.border))
+                        .child(div().h_full().w(relative(progress)).bg(rgb(palette.accent))),
+                )
+            }),
+            tooltip,
         )
     }
 
@@ -500,7 +705,50 @@ impl KadrView {
         tonal_panel(palette)
             .relative()
             .gap_4()
-            .mt_6()
+            .max_w(px(690.))
+            .child(
+                option_group(
+                    palette,
+                    self.language()
+                        .text("Плеер для следующего запуска", "Player for the next launch"),
+                )
+                .child(
+                    div().flex().flex_wrap().gap_2().children(
+                        std::iter::once(None)
+                            .chain(PlayerChoice::PLAYERS.map(Some))
+                            .enumerate()
+                            .map(|(index, player)| {
+                                let label = player.map_or_else(
+                                    || self.language().text("Из настроек", "Use default"),
+                                    |player| player.playback_label(self.language()),
+                                );
+                                let available =
+                                    player.is_none_or(|player| self.player_is_available(player));
+                                let button = self
+                                    .choice(
+                                        ("detail-player", index),
+                                        label,
+                                        Command::SetDetailPlayer(player),
+                                        player == self.detail.player_override,
+                                        enabled && available,
+                                        cx,
+                                    )
+                                    .h(px(30.))
+                                    .px_3()
+                                    .text_size(px(11.));
+                                if available {
+                                    button
+                                } else {
+                                    with_tooltip(
+                                        button,
+                                        self.language()
+                                            .text("Плеер недоступен", "Player unavailable"),
+                                    )
+                                }
+                            }),
+                    ),
+                ),
+            )
             .child(
                 div()
                     .flex()

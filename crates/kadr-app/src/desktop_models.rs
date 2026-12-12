@@ -91,14 +91,20 @@ pub(super) fn playback_overrides(
     }
 }
 
-pub(super) fn open_in(player: PlayerChoice) -> kadr_engine::Command {
-    let preference = match player {
-        PlayerChoice::Auto => return kadr_engine::Command::OpenInAuto,
+pub(super) fn player_preference(player: PlayerChoice) -> Option<PlayerPreference> {
+    Some(match player {
+        PlayerChoice::Auto => return None,
         PlayerChoice::Kadr => PlayerPreference::Kadr,
         PlayerChoice::Mpv => PlayerPreference::Mpv,
         PlayerChoice::Vlc => PlayerPreference::Vlc,
-    };
-    kadr_engine::Command::OpenIn(preference)
+    })
+}
+
+pub(super) fn open_in(player: PlayerChoice) -> kadr_engine::Command {
+    player_preference(player).map_or(
+        kadr_engine::Command::OpenInAuto,
+        kadr_engine::Command::OpenIn,
+    )
 }
 
 pub(super) fn source_kind(kind: Option<SourceKind>) -> UiSourceKind {

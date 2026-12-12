@@ -72,6 +72,33 @@ pub enum PlayerChoice {
 
 impl PlayerChoice {
     pub const ALL: [Self; 4] = [Self::Auto, Self::Kadr, Self::Mpv, Self::Vlc];
+    pub const PLAYERS: [Self; 3] = [Self::Kadr, Self::Mpv, Self::Vlc];
+
+    pub(super) fn available(self, external: [bool; 2]) -> bool {
+        match self {
+            Self::Auto | Self::Kadr => true,
+            Self::Mpv => external[0],
+            Self::Vlc => external[1],
+        }
+    }
+
+    pub(super) fn unavailable_label(self, language: Language) -> String {
+        crate::localized_format!(
+            language,
+            "{} недоступен. Проверьте установку.",
+            "{} is unavailable. Check that it’s installed.",
+            self.playback_label(language)
+        )
+    }
+
+    pub fn playback_label(self, language: Language) -> &'static str {
+        match self {
+            Self::Auto => language.text("Спрашивать каждый раз", "Ask every time"),
+            Self::Kadr => language.text("Встроенный плеер", "Built-in player"),
+            Self::Mpv => "mpv",
+            Self::Vlc => "VLC",
+        }
+    }
 
     pub fn label(self, language: Language) -> &'static str {
         match self {
@@ -299,13 +326,19 @@ pub enum UiEvent {
         preferences: PlaybackOptions,
     },
     FindSources,
+    ChoosePlaybackRelease,
+    ConfirmPlayback {
+        source: PlaybackSource,
+        player: PlayerChoice,
+        remember: bool,
+    },
+    CancelPlaybackChoice,
     DiscoverSources,
     SelectEpisode {
         season: u16,
         number: u16,
     },
     ChooseSource(usize),
-    WatchSource(usize),
     ToggleFavorite,
     SetFavorite {
         id: String,
@@ -328,6 +361,13 @@ pub enum UiEvent {
     },
     Save,
     OpenIn(PlayerChoice),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaybackSource {
+    Pending,
+    Prepared,
+    Release(usize),
 }
 
 /// Transient choices for one title. Outer `None` inherits the configured value.
@@ -821,7 +861,7 @@ impl ShellModel {
                 *section == Section::Sources
                     || matches!(self.states[section.index()], SectionState::Loading(_))
             }
-            UiEvent::ChooseSource(index) | UiEvent::WatchSource(index) => {
+            UiEvent::ChooseSource(index) => {
                 self.sources.iter().any(|row| row.index == *index)
                     && self.accepts(&UiEvent::PasteSource)
             }
@@ -844,7 +884,7 @@ impl ShellModel {
                     && self.accepts(&UiEvent::PasteSource)
             }
             UiEvent::WatchDetail { .. } => self.accepts(&UiEvent::FindSources),
-            UiEvent::FindSources | UiEvent::DiscoverSources => {
+            UiEvent::FindSources | UiEvent::ChoosePlaybackRelease | UiEvent::DiscoverSources => {
                 self.media.as_ref().is_some_and(|media| {
                     media.kind == MediaKind::Movie || self.selected_episode.is_some()
                 }) && self.accepts(&UiEvent::PasteSource)

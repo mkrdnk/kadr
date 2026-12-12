@@ -18,6 +18,13 @@ impl KadrView {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let height = (height - clearance).max(0.);
+        if let Some(picker) = &self.playback_picker {
+            return Some(self.modal_layer(
+                clearance,
+                self.playback_picker_dialog(picker, width, height, cx),
+                cx,
+            ));
+        }
         if let Some(dialog) = &self.download_dialog {
             return Some(self.modal_layer(
                 clearance,

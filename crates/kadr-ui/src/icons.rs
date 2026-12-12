@@ -49,6 +49,12 @@ impl AssetSource for IconAssets {
                 "M5 6h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Zm3-4 4 4 4-4"
             ),
             "kadr/bookmark.svg" => glyph!("M6 3h12v18l-6-4-6 4Z"),
+            "kadr/bookmark-solid.svg" => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 3h10a1 1 0 0 1 1 1v15.3a.8.8 0 0 1-1.25.65L12 16.7l-4.75 3.25A.8.8 0 0 1 6 19.3V4a1 1 0 0 1 1-1Z"/></svg>"#
+            }
+            "kadr/ellipsis.svg" => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>"#
+            }
             "kadr/clock.svg" => glyph!("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Zm-9-5v5l3 2"),
             "kadr/download.svg" => glyph!("M12 3v12m-4-4 4 4 4-4M5 20h14"),
             "kadr/player-settings.svg" => glyph!(

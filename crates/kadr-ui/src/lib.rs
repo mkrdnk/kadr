@@ -18,6 +18,7 @@ mod modal;
 mod model;
 mod navigation;
 mod palette;
+mod playback_picker;
 mod player;
 mod screens;
 mod search;
@@ -86,6 +87,8 @@ pub struct KadrView {
     modal_focus: modal::ModalFocus,
     source_dialog: source_dialog::SourceDialogState,
     playback_error: Option<String>,
+    playback_picker: Option<playback_picker::PlayerPicker>,
+    external_players: [bool; 2],
     sidebar_collapsed: bool,
     available_release: Option<String>,
     catalogs: catalog_page::CatalogState,
@@ -131,7 +134,10 @@ enum Command {
     SourceDialog(source_dialog::SourceDialogCommand),
     SelectDetailSeason(u16),
     ToggleDetailSeasons,
+    ToggleDetailActions,
     TogglePlaybackOptions,
+    SetDetailPlayer(Option<PlayerChoice>),
+    PlaybackPicker(playback_picker::PickerCommand),
     SetDetailResolution(Option<Option<String>>),
     SetDetailLanguage(Option<Option<String>>),
     SetDetailSubtitlesOff(Option<bool>),
@@ -290,6 +296,7 @@ impl KadrView {
             || self.modal_from.is_some()
             || self.download_removal.is_some()
             || self.download_dialog.is_some()
+            || self.playback_picker.is_some()
     }
 
     pub fn set_sidebar_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
@@ -375,6 +382,7 @@ impl KadrView {
     }
 
     fn record_navigation(&mut self) {
+        self.detail.actions_open = false;
         self.detail_preview = None;
         self.navigation_revision = self.navigation_revision.wrapping_add(1);
     }
@@ -697,6 +705,7 @@ impl KadrView {
             self.model.selected_episode = None;
             self.detail = detail::DetailState::default();
             self.source_dialog.reset();
+            self.source_dialog.player = Default::default();
         }
         self.model.media = media;
         self.model.media_favorite = false;
@@ -866,6 +875,9 @@ impl KadrView {
     }
 
     pub fn set_torrent_files(&mut self, rows: Vec<TorrentFileRow>, cx: &mut Context<Self>) {
+        if !rows.is_empty() {
+            self.source_dialog.reset();
+        }
         self.model.files = rows;
         self.model.selected_file = None;
         cx.notify();
@@ -1073,7 +1085,7 @@ impl KadrView {
                 cx.emit(UiEvent::SetSidebarCollapsed(!self.sidebar_collapsed))
             }
             Command::CloseOverlay => {
-                if self.dismiss_quick_search(cx) {
+                if self.dismiss_playback_picker(cx) || self.dismiss_quick_search(cx) {
                     return;
                 }
                 if self.dismiss_download_dialog(cx) {
@@ -1082,6 +1094,7 @@ impl KadrView {
                 if self.download_removal.take().is_some() {
                     cx.notify();
                 } else {
+                    self.source_dialog.player = Default::default();
                     self.record_navigation();
                     self.dismiss_overlay(cx);
                 }
@@ -1125,8 +1138,13 @@ impl KadrView {
                 cx.notify();
             }
             Command::SourceDialog(command) => self.run_source_dialog_command(command, cx),
-            Command::DownloadDialog(command) => self.run_download_dialog_command(command, cx),
+            Command::DownloadDialog(command) => {
+                self.detail.actions_open = false;
+                self.run_download_dialog_command(command, cx);
+            }
             Command::WatchDetail | Command::WatchDetailFromStart => {
+                self.detail.actions_open = false;
+                cx.notify();
                 if let Some(media) = &self.model.media {
                     let event =
                         self.detail_watch_event(media, matches!(command, Command::WatchDetail));
@@ -1136,7 +1154,17 @@ impl KadrView {
                     self.run_command(&Command::Emit(event), cx);
                 }
             }
+            Command::ToggleDetailActions => {
+                self.detail.actions_open = !self.detail.actions_open;
+                cx.notify();
+            }
+            Command::PlaybackPicker(command) => self.run_picker_command(*command, cx),
+            Command::SetDetailPlayer(player) => {
+                self.detail.player_override = *player;
+                cx.notify();
+            }
             Command::TogglePlaybackOptions => {
+                self.detail.actions_open = false;
                 self.detail.options_open = !self.detail.options_open;
                 cx.notify();
             }
@@ -1189,8 +1217,13 @@ impl KadrView {
             }
             Command::Emit(event) if self.accepts(event) => {
                 match event {
-                    UiEvent::WatchMovie | UiEvent::WatchDetail { .. } | UiEvent::FindSources => {
-                        self.model.movie_watch_pending = !matches!(event, UiEvent::FindSources);
+                    UiEvent::WatchMovie
+                    | UiEvent::WatchDetail { .. }
+                    | UiEvent::ChoosePlaybackRelease
+                    | UiEvent::FindSources => {
+                        self.detail.actions_open = false;
+                        self.model.movie_watch_pending =
+                            matches!(event, UiEvent::WatchMovie | UiEvent::WatchDetail { .. });
                         if self.model.sources.is_empty() {
                             self.source_quality = SourceQuality::All;
                             self.source_order_seeds = false;
@@ -1673,7 +1706,9 @@ impl Render for KadrView {
                     this.modal_focus
                         .cycle(event.keystroke.modifiers.shift, window, cx);
                 } else if key == "escape" && modal_active {
-                    this.run_command(&Command::CloseOverlay, cx);
+                    if !this.dismiss_player_dropdown(cx) {
+                        this.run_command(&Command::CloseOverlay, cx);
+                    }
                 } else if this.download_removal.is_some() || this.download_dialog.is_some() {
                     return;
                 } else if !this.model.preparing
@@ -1682,6 +1717,8 @@ impl Render for KadrView {
                     && !event.is_held
                 {
                     this.run_command(&Command::OpenSource, cx);
+                } else if key == "escape" && this.detail.actions_open {
+                    this.run_command(&Command::ToggleDetailActions, cx);
                 } else if key == "escape" && this.model.preparing {
                     this.run_command(&Command::Emit(UiEvent::Stop), cx);
                 } else if this.search.quick_open {

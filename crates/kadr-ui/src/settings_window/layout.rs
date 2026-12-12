@@ -550,46 +550,33 @@ impl SettingsWindow {
     }
 
     fn player(&self, cx: &mut Context<Self>) -> Div {
-        let palette = self.palette;
-        let player = self.model.values.player;
-        column()
-            .gap_2()
-            .child(body(
-                palette,
-                self.language().text(
-                    "Авто запускает mpv, а при его отсутствии — VLC.",
-                    "Auto opens mpv, or VLC if mpv is unavailable.",
-                ),
-            ))
-            .child(self.choices(
-                [
-                    (
-                        "player-auto",
-                        self.language().text("Авто", "Auto"),
-                        player == SettingsPlayer::Auto,
-                        SettingsChange::Player(SettingsPlayer::Auto),
-                    ),
-                    (
-                        "player-kadr",
-                        "Kadr",
-                        player == SettingsPlayer::Kadr,
-                        SettingsChange::Player(SettingsPlayer::Kadr),
-                    ),
-                    (
-                        "player-mpv",
-                        "mpv",
-                        player == SettingsPlayer::Mpv,
-                        SettingsChange::Player(SettingsPlayer::Mpv),
-                    ),
-                    (
-                        "player-vlc",
-                        "vlc",
-                        player == SettingsPlayer::Vlc,
-                        SettingsChange::Player(SettingsPlayer::Vlc),
-                    ),
-                ],
-                cx,
-            ))
+        use crate::PlayerChoice;
+        let language = self.language();
+        button_bar().children(
+            [
+                ("player-auto", PlayerChoice::Auto, SettingsPlayer::Auto),
+                ("player-kadr", PlayerChoice::Kadr, SettingsPlayer::Kadr),
+                ("player-mpv", PlayerChoice::Mpv, SettingsPlayer::Mpv),
+                ("player-vlc", PlayerChoice::Vlc, SettingsPlayer::Vlc),
+            ]
+            .into_iter()
+            .map(|(id, choice, value)| {
+                let available = choice.available(self.model.external_players);
+                let button = self.button(
+                    id,
+                    choice.playback_label(language),
+                    ButtonKind::Choice(self.model.values.player == value),
+                    available && self.field_available(SettingsField::Player),
+                    Command::Change(SettingsChange::Player(value)),
+                    cx,
+                );
+                if available {
+                    button
+                } else {
+                    crate::navigation::with_tooltip(button, choice.unavailable_label(language))
+                }
+            }),
+        )
     }
 
     fn quality(&self, cx: &mut Context<Self>) -> Div {

@@ -127,6 +127,7 @@ pub struct SettingsModel {
     pub config_error: Option<String>,
     pub catalog_available: bool,
     pub playback_active: bool,
+    pub external_players: [bool; 2],
     pub version: String,
 }
 
@@ -143,6 +144,7 @@ impl Default for SettingsModel {
             config_error: None,
             catalog_available: false,
             playback_active: false,
+            external_players: [false; 2],
             version: env!("CARGO_PKG_VERSION").into(),
         }
     }

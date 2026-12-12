@@ -136,7 +136,7 @@ impl DownloadState {
         matches!(self, Self::Ready | Self::Missing)
     }
 
-    fn status(&self, language: Language) -> &'static str {
+    pub(super) fn status(&self, language: Language) -> &'static str {
         match self {
             Self::Queued => language.text("В очереди", "Queued"),
             Self::Downloading => language.text("Загружается", "Downloading"),

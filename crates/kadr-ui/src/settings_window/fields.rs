@@ -238,7 +238,7 @@ impl Setting {
             Self::Field(field) => match field {
                 SettingsField::Theme => language.text("Тема", "Theme"),
                 SettingsField::Language => language.text("Язык интерфейса", "Interface language"),
-                SettingsField::Player => language.text("Плеер", "Player"),
+                SettingsField::Player => language.text("Плеер по умолчанию", "Default player"),
                 SettingsField::Quality => language.text("Качество видео", "Video quality"),
                 SettingsField::Audio => language.text("Язык аудио", "Audio language"),
                 SettingsField::Subtitles => language.text("Субтитры", "Subtitles"),

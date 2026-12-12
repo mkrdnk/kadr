@@ -6,12 +6,12 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 use futures_util::StreamExt;
 use gpui::{AnyWindowHandle, App, Context, Entity, PathPromptOptions, WeakEntity};
 use kadr_engine::{
-    AppStatePatch, AsyncState, Command, Engine, Event, Level, PlaybackOverrides, SettingsState,
-    source::ManualSource,
+    AppStatePatch, AsyncState, Command, Engine, Event, Level, PlaybackInput, PlaybackOverrides,
+    PlayerPreference, SettingsState, source::ManualSource,
 };
 use kadr_ui::{
-    DownloadAction, DownloadSourceState, KadrView, Section, SectionState, SourceDiscovery,
-    SourcePreview, UiEvent, UiStatus,
+    DownloadAction, DownloadSourceState, KadrView, PlaybackSource, PlayerChoice, Section,
+    SectionState, SourceDiscovery, SourcePreview, UiEvent, UiStatus,
 };
 
 use crate::{desktop_downloads::DesktopDownloads, posters::PosterPolicy};
@@ -46,11 +46,20 @@ pub struct Desktop {
     sources: SourcePresentation,
     movie_choice: MovieChoice,
     watch_resume: bool,
+    pending_playback: Option<PlaybackRequest>,
+    session_player: Option<PlayerChoice>,
     catalog_requests: [Option<kadr_ui::CatalogRequest>; 2],
     genre_requested: [bool; 2],
     resuming_library: bool,
     source_input_invalid: bool,
     next_episode: NextEpisodeTransition,
+}
+
+#[derive(Clone)]
+struct PlaybackRequest {
+    input: PlaybackInput,
+    resume: bool,
+    overrides: PlaybackOverrides,
 }
 
 #[derive(Default, PartialEq, Eq, Debug)]
@@ -230,11 +239,19 @@ impl Desktop {
             );
             return;
         };
-        if matches!(command, Command::PlayDownload { .. }) {
+        if let Command::PlayDownload { id, resume } = command {
             if !self.playback_busy(view)
                 || view.browsing_during_playback() && !view.has_active_export()
             {
-                self.start_player(command, view, cx);
+                self.request_playback(
+                    PlaybackRequest {
+                        input: PlaybackInput::Download(id),
+                        resume,
+                        overrides: models::playback_overrides(view.playback_options()),
+                    },
+                    view,
+                    cx,
+                );
             }
         } else if self.dispatch(command, view, cx) && matches!(action, DownloadAction::Refresh) {
             self.downloads.retry_artwork(cx);
@@ -306,15 +323,26 @@ impl Desktop {
             return;
         }
         self.watch_resume = resume;
+        view.reset_source_launch_player(cx);
         if self.movie_choice == MovieChoice::Explicit {
             view.set_movie_watch_pending(false, cx);
             if self.playback_available() {
-                self.launch(Command::PlayWithOverrides { resume, overrides }, view, cx);
+                self.request_playback(
+                    PlaybackRequest {
+                        input: PlaybackInput::Prepared,
+                        resume,
+                        overrides,
+                    },
+                    view,
+                    cx,
+                );
             } else {
+                self.refresh_playback_players(view, cx);
                 view.show_source_overlay(cx);
             }
             return;
         }
+        self.refresh_playback_players(view, cx);
         view.show_source_overlay(cx);
         if self.sources.complete {
             self.recommend_for_title(view);
@@ -335,6 +363,123 @@ impl Desktop {
         }
     }
 
+    fn refresh_playback_players(&self, view: &mut KadrView, cx: &mut Context<KadrView>) {
+        view.set_external_players(
+            kadr_engine::player_available(PlayerPreference::Mpv),
+            kadr_engine::player_available(PlayerPreference::Vlc),
+            cx,
+        );
+    }
+
+    fn request_playback(
+        &mut self,
+        request: PlaybackRequest,
+        view: &mut KadrView,
+        cx: &mut Context<KadrView>,
+    ) {
+        self.refresh_playback_players(view, cx);
+        let selected = view.preferred_launch_player();
+        if let Some(selected) = selected
+            && let Some(player) = models::player_preference(selected)
+            && view.player_is_available(selected)
+        {
+            self.launch_playback(request, selected, player, false, view, cx);
+        } else {
+            self.pending_playback = Some(request);
+            view.show_playback_picker(selected, cx);
+        }
+    }
+
+    fn confirm_playback(
+        &mut self,
+        source: PlaybackSource,
+        selected: PlayerChoice,
+        remember: bool,
+        view: &mut KadrView,
+        cx: &mut Context<KadrView>,
+    ) {
+        let Some(player) = models::player_preference(selected) else {
+            return;
+        };
+        self.refresh_playback_players(view, cx);
+        if !view.player_is_available(selected) {
+            return;
+        }
+        let request = match source {
+            PlaybackSource::Pending => self.pending_playback.clone(),
+            PlaybackSource::Prepared if self.playback_available() => Some(PlaybackRequest {
+                input: PlaybackInput::Prepared,
+                resume: self.watch_resume,
+                overrides: models::playback_overrides(view.playback_options()),
+            }),
+            PlaybackSource::Release(index) => Some(PlaybackRequest {
+                input: PlaybackInput::Release(index),
+                resume: self.watch_resume,
+                overrides: models::playback_overrides(view.playback_options()),
+            }),
+            _ => None,
+        };
+        if let Some(request) = request {
+            self.launch_playback(request, selected, player, remember, view, cx);
+        }
+    }
+
+    fn launch_playback(
+        &mut self,
+        request: PlaybackRequest,
+        selected: PlayerChoice,
+        player: PlayerPreference,
+        remember: bool,
+        view: &mut KadrView,
+        cx: &mut Context<KadrView>,
+    ) {
+        if self.active && !view.browsing_during_playback()
+            || view.is_preparing()
+            || view.is_session_stopping()
+            || view.has_active_export()
+        {
+            return;
+        }
+        let PlaybackRequest {
+            input,
+            resume,
+            overrides,
+        } = request;
+        if !self.start_player(
+            Command::LaunchPlayback {
+                input,
+                resume,
+                overrides,
+                player,
+            },
+            view,
+            cx,
+        ) {
+            return;
+        }
+        self.pending_playback = None;
+        self.session_player = Some(selected);
+        view.finish_playback_picker(cx);
+        view.set_source_launch_player(selected, cx);
+        view.consume_launch_player_override(cx);
+        if let PlaybackInput::Release(_) = input {
+            self.movie_choice = MovieChoice::Launching;
+            view.set_source_preview(None, cx);
+            view.set_torrent_files(Vec::new(), cx);
+            self.show_source_preparation(
+                SectionState::Loading(kadr_ui::UiText::localized(
+                    "Получение источников и метаданных…",
+                    "Getting sources and metadata…",
+                )),
+                view,
+                cx,
+            );
+        }
+        if remember {
+            settings::remember_player(self, player, cx);
+        }
+    }
+
     fn start_player(
         &mut self,
         command: Command,
@@ -343,10 +488,19 @@ impl Desktop {
     ) -> bool {
         self.source_requests.begin();
         let release = match &command {
-            Command::WatchSourceWithOverrides { index, .. } => Some(*index),
+            Command::LaunchPlayback {
+                input: PlaybackInput::Release(index),
+                ..
+            } => Some(*index),
             _ => None,
         };
-        let playing_download = matches!(&command, Command::PlayDownload { .. });
+        let playing_download = matches!(
+            command,
+            Command::LaunchPlayback {
+                input: PlaybackInput::Download(_),
+                ..
+            }
+        );
         // Stop must work during metadata resolution and process launch, not just
         // after PlaybackActive(true) eventually arrives from the worker.
         self.active = true;
@@ -514,6 +668,8 @@ pub fn attach(
         sources: SourcePresentation::default(),
         movie_choice: MovieChoice::None,
         watch_resume: true,
+        pending_playback: None,
+        session_player: None,
         catalog_requests: std::array::from_fn(|_| None),
         genre_requested: [false; 2],
         resuming_library: false,
@@ -780,13 +936,17 @@ pub fn attach(
                         }
                     }
                 }
-                UiEvent::FindSources => {
+                UiEvent::FindSources | UiEvent::ChoosePlaybackRelease => {
                     if !state.active {
                         state.watch_resume = true;
+                        state.refresh_playback_players(view, cx);
+                        view.reset_source_launch_player(cx);
                         view.show_source_overlay(cx);
                         if state.network_discovery_enabled()
                             && !state.sources.discovering()
-                            && state.movie_choice != MovieChoice::Explicit
+                            && (state.movie_choice != MovieChoice::Explicit
+                                || matches!(event, UiEvent::ChoosePlaybackRelease)
+                                    && !state.sources.complete)
                             && !state.movie_choice.is_watching_release()
                         {
                             state.discover(false, view, cx);
@@ -823,31 +983,15 @@ pub fn attach(
                         cx,
                     );
                 }
-                UiEvent::WatchSource(index) => {
-                    let resume = state.watch_resume;
-                    if (!state.active || view.browsing_during_playback())
-                        && state.start_player(
-                            Command::WatchSourceWithOverrides {
-                                index: *index,
-                                overrides: models::playback_overrides(view.playback_options()),
-                                resume,
-                            },
-                            view,
-                            cx,
-                        )
-                    {
-                        state.movie_choice = MovieChoice::Launching;
-                        view.set_source_preview(None, cx);
-                        view.set_torrent_files(Vec::new(), cx);
-                        state.show_source_preparation(
-                            SectionState::Loading(kadr_ui::UiText::localized(
-                                "Получение источников и метаданных…",
-                                "Getting sources and metadata…",
-                            )),
-                            view,
-                            cx,
-                        );
-                    }
+                UiEvent::ConfirmPlayback {
+                    source,
+                    player,
+                    remember,
+                } => {
+                    state.confirm_playback(*source, *player, *remember, view, cx);
+                }
+                UiEvent::CancelPlaybackChoice => {
+                    state.pending_playback = None;
                 }
                 UiEvent::SelectEpisode { season, number }
                 | UiEvent::AssignEpisode { season, number } => {
@@ -919,14 +1063,17 @@ pub fn attach(
                 }
                 UiEvent::Play | UiEvent::PlayFromStart => {
                     let resume = matches!(event, UiEvent::Play) && state.watch_resume;
-                    state.launch(
-                        Command::PlayWithOverrides {
-                            resume,
-                            overrides: models::playback_overrides(view.playback_options()),
-                        },
-                        view,
-                        cx,
-                    );
+                    if state.playback_available() {
+                        state.request_playback(
+                            PlaybackRequest {
+                                input: PlaybackInput::Prepared,
+                                resume,
+                                overrides: models::playback_overrides(view.playback_options()),
+                            },
+                            view,
+                            cx,
+                        );
+                    }
                 }
                 UiEvent::Player { id, action } => {
                     let command = match action {
@@ -966,6 +1113,8 @@ pub fn attach(
                     if state.active {
                         state.source_requests.begin();
                         if state.dispatch(command, view, cx) {
+                            state.session_player =
+                                Some(*player).filter(|player| *player != PlayerChoice::Auto);
                             view.set_status(
                                 UiStatus::info(kadr_ui::UiText::localized(
                                     "Смена плеера…",
@@ -1260,6 +1409,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
         | Event::PreferencesRejected { .. }
         | Event::SourcePreferences(_) => {}
         Event::SettingsState(snapshot) => {
+            state.refresh_playback_players(view, cx);
             state.publish_settings(&snapshot, view, cx);
             state.preferences.snapshot = Some(snapshot);
         }
@@ -1637,15 +1787,6 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                     cx,
                 );
             }
-            if playable
-                && state.watch_resume
-                && std::mem::take(&mut state.resuming_library)
-                && !state.start_player(Command::Play { resume: true }, view, cx)
-            {
-                view.set_preparing(false, cx);
-                view.set_transfer(None, cx);
-                view.show_source_overlay(cx);
-            }
             view.set_playback_available(state.playback_available(), cx);
             view.set_section_state(
                 Section::Sources,
@@ -1661,6 +1802,19 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 ),
                 cx,
             );
+            if playable && std::mem::take(&mut state.resuming_library) {
+                view.set_preparing(false, cx);
+                view.set_transfer(None, cx);
+                state.request_playback(
+                    PlaybackRequest {
+                        input: PlaybackInput::Prepared,
+                        resume: state.watch_resume,
+                        overrides: models::playback_overrides(view.playback_options()),
+                    },
+                    view,
+                    cx,
+                );
+            }
         }
         Event::TorrentFiles(files) => {
             if state.sources.discovering() && files.is_empty() {
@@ -1729,6 +1883,10 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 state.next_episode = NextEpisodeTransition::Idle;
                 state.set_playback_active(false, view, cx);
                 view.show_next_episode_sources(cx);
+                state.refresh_playback_players(view, cx);
+                if let Some(player) = state.session_player {
+                    view.set_source_launch_player(player, cx);
+                }
                 if source_available == Some(false) && state.network_discovery_enabled() {
                     state.discover(false, view, cx);
                 }

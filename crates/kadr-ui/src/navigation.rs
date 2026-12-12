@@ -338,7 +338,7 @@ fn shortcut(key: &str) -> String {
     )
 }
 
-fn with_tooltip(button: Stateful<Div>, label: impl Into<SharedString>) -> Stateful<Div> {
+pub(super) fn with_tooltip(button: Stateful<Div>, label: impl Into<SharedString>) -> Stateful<Div> {
     let label = label.into();
     button.tooltip(move |_, cx| cx.new(|_| NavigationTooltip(label.clone())).into())
 }

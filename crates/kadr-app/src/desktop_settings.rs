@@ -158,6 +158,10 @@ impl SettingsController {
             config_error: snapshot.file_error.clone(),
             catalog_available: snapshot.catalog_available,
             playback_active,
+            external_players: [
+                kadr_engine::player_available(PlayerPreference::Mpv),
+                kadr_engine::player_available(PlayerPreference::Vlc),
+            ],
             version: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -964,6 +968,18 @@ fn submit_cache_folder(desktop: &mut Desktop, patch: SettingsPatch, cx: &mut App
         desktop,
         CACHE_FOLDER_ACTION,
         |request| Command::PatchSettings { request, patch },
+        cx,
+    );
+}
+
+pub(super) fn remember_player(desktop: &mut Desktop, player: PlayerPreference, cx: &mut App) {
+    submit(
+        desktop,
+        Target::Field(SettingsField::Player),
+        |request| Command::PatchSettings {
+            request,
+            patch: SettingsPatch::DefaultPlayer(PlayerChoice::Explicit(player)),
+        },
         cx,
     );
 }
