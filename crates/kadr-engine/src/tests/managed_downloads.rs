@@ -451,8 +451,10 @@ fn real_managed_copy_plays_and_resumes_offline_after_cold_restart() {
     });
     assert!(measured(&storage, &target, 8.25).position_seconds < 14.0);
     app.stopped();
-    app.command(Command::PlayDownload {
-        id: ready.id,
+    app.command(Command::LaunchPlayback {
+        input: crate::PlaybackInput::Download(ready.id),
+        player: PlayerPreference::Mpv,
+        overrides: PlaybackOverrides::default(),
         resume: true,
     });
     app.wait("exact download ID launched the managed file", |event| {

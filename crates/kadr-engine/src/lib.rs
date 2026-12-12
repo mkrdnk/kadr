@@ -328,6 +328,24 @@ pub enum Level {
     Error,
 }
 
+/// The three ways a desktop playback request can identify video.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaybackInput {
+    Prepared,
+    Release(usize),
+    Download(DownloadId),
+}
+
+/// Check the same native executables used by the playback backend.
+pub fn player_available(player: PlayerPreference) -> bool {
+    use kadr_media::players::{PlayerKind, PlayerOptions};
+    match player {
+        PlayerPreference::Kadr => true,
+        PlayerPreference::Mpv => PlayerOptions::is_available(PlayerKind::Mpv),
+        PlayerPreference::Vlc => PlayerOptions::is_available(PlayerKind::Vlc),
+    }
+}
+
 pub enum Command {
     /// Fetch bounded provider shelves in response to explicit user action.
     Browse,
@@ -421,6 +439,12 @@ pub enum Command {
     PlayWithOverrides {
         resume: bool,
         overrides: PlaybackOverrides,
+    },
+    LaunchPlayback {
+        input: PlaybackInput,
+        resume: bool,
+        overrides: PlaybackOverrides,
+        player: PlayerPreference,
     },
     Stop,
     OpenIn(PlayerPreference),
@@ -638,6 +662,10 @@ impl Engine {
                 | Command::OpenCollection(_)
                 | Command::OpenNextEpisode(_)
                 | Command::PlayDownload { .. }
+                | Command::LaunchPlayback {
+                    input: PlaybackInput::Download(_),
+                    ..
+                }
                 | Command::PrepareLibraryPlayback(_)
                 | Command::PlayNextEpisode(_)
                 | Command::ImportSource(_)
@@ -785,6 +813,7 @@ impl Engine {
             | Command::RetryEmbedded(_)
             | Command::PlayWithPreferences { .. }
             | Command::PlayWithOverrides { .. }
+            | Command::LaunchPlayback { .. }
             | Command::WatchRelease(_)
             | Command::WatchRecommended { .. }
             | Command::WatchRecommendedWithOverrides { .. }
@@ -794,7 +823,12 @@ impl Engine {
             | Command::PrepareLibraryPlayback(_) => {
                 if matches!(
                     &command,
-                    Command::PrepareLibraryPlayback(_) | Command::PlayDownload { .. }
+                    Command::PrepareLibraryPlayback(_)
+                        | Command::PlayDownload { .. }
+                        | Command::LaunchPlayback {
+                            input: PlaybackInput::Download(_),
+                            ..
+                        }
                 ) {
                     self.catalog_stop.cancel();
                     self.source_stop.cancel();

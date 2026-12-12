@@ -841,7 +841,7 @@ fn cancellation_invalidates_partial_stamp_and_late_winner_without_starts() {
 }
 
 #[test]
-#[ignore = "requires ffmpeg and mpv; generated winner torrent -> default player -> measured IPC progress"]
+#[ignore = "requires ffmpeg and mpv; generated winner torrent -> explicit player -> measured IPC progress"]
 fn real_watch_release_plays_video_from_the_final_winner() {
     if isolated_case("real_watch_release_plays_video_from_the_final_winner") {
         return;
@@ -856,22 +856,38 @@ fn real_watch_release_plays_video_from_the_final_winner() {
     let slow = OfferOrigin::new(2020, Some(27), winner, true);
     let paths = paths(root.path());
     let (mut app, db, target) = start(&paths, &fast, &slow, options(vec![seed.address()]));
-    let mut settings = Settings::from_storage(db.load_settings().unwrap());
-    settings.cache_limit_bytes = bytes.len() as u64 + 1024 * 1024;
-    save_settings(&mut app, &settings);
+    for (request, patch) in [
+        (
+            51,
+            SettingsPatch::DefaultPlayer(PlayerChoice::Explicit(PlayerPreference::Vlc)),
+        ),
+        (
+            52,
+            SettingsPatch::CacheLimit(CacheLimit::Fixed(bytes.len() as u64 + 1024 * 1024)),
+        ),
+    ] {
+        app.command(Command::PatchSettings { request, patch });
+        app.wait("playback fixture settings applied", |event| {
+            matches!(event, Event::SettingsResult(result) if result.request == request && result.result.is_ok())
+        });
+    }
     begin(&mut app, &slow, &target);
     slow.release();
     let (_, rows) = snapshot(&mut app, &target, 0);
     let recommended: Vec<_> = rows.iter().filter(|r| r.recommended).collect();
     assert_eq!(recommended.len(), 1);
     assert_eq!(recommended[0].origin, "Slow fixture");
-    // No ChooseSource, Play, or OpenIn: this single command must prepare and
-    // launch the configured default mpv through the normal torrent pipeline.
-    app.command(Command::WatchRelease(recommended[0].index));
-    app.wait("default mpv started by WatchRelease", |event| {
+    app.command(Command::LaunchPlayback {
+        input: crate::PlaybackInput::Release(recommended[0].index),
+        resume: true,
+        overrides: PlaybackOverrides::default(),
+        player: PlayerPreference::Mpv,
+    });
+    app.wait("explicit mpv started for the selected release", |event| {
         matches!(event, Event::PlaybackActive(true))
     });
     let progress = measured(&db, &target, 1.0);
+    assert_eq!(progress.origin, ProgressOrigin::Mpv);
     assert_eq!(
         progress.source_id.as_str(),
         format!("remote-torrent:v1:{}:file:0", prepared.info_hash)

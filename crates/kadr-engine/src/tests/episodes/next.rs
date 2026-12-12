@@ -141,6 +141,13 @@ fn real_next_episode_keeps_one_swarm_and_waits_for_explicit_post_eof_click() {
     });
     assert!(storage.load_progress(&current).unwrap().unwrap().completed);
     assert!(storage.load_progress(&next).unwrap().is_none());
+    app.command(Command::PatchSettings {
+        request: 42,
+        patch: SettingsPatch::DefaultPlayer(PlayerChoice::Explicit(PlayerPreference::Kadr)),
+    });
+    app.wait("the global default changes before the handoff", |event| {
+        matches!(event, Event::SettingsResult(result) if result.request == 42 && result.result.is_ok())
+    });
     let id = library_id(&next);
     app.command(Command::PlayNextEpisode(id.clone()));
     app.command(Command::PlayNextEpisode(id.clone()));
@@ -156,7 +163,7 @@ fn real_next_episode_keeps_one_swarm_and_waits_for_explicit_post_eof_click() {
         assert!(!matches!(event, Event::PlaybackActive(false)));
         matches!(event, Event::NextEpisodeTransition { id: rejected_id, accepted: false } if *rejected_id == id)
     });
-    measured(&storage, &next, 1.0);
+    assert_eq!(measured(&storage, &next, 1.0).origin, ProgressOrigin::Mpv);
     app.stopped();
     app.wait("no remaining background reservation", |event| {
         matches!(
@@ -505,7 +512,12 @@ fn real_embedded_torrent_subtitles_and_live_next_episode() {
     app.ready();
     app.command(Command::OpenLibrary(library_id(&current)));
     app.selected();
-    app.command(Command::OpenIn(PlayerPreference::Kadr));
+    app.command(Command::LaunchPlayback {
+        input: crate::PlaybackInput::Prepared,
+        player: PlayerPreference::Kadr,
+        overrides: PlaybackOverrides::default(),
+        resume: false,
+    });
     let Event::EmbeddedOpened(opened) = app.wait("embedded player opened", |event| {
         matches!(event, Event::EmbeddedOpened(_))
     }) else {

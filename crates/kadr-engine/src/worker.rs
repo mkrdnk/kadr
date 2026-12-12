@@ -605,6 +605,7 @@ impl Worker {
                     Command::Play { .. }
                         | Command::PlayWithPreferences { .. }
                         | Command::PlayWithOverrides { .. }
+                        | Command::LaunchPlayback { .. }
                         | Command::WatchRelease(_)
                         | Command::WatchRecommended { .. }
                         | Command::WatchRecommendedWithOverrides { .. }
@@ -889,7 +890,7 @@ impl Worker {
                     .playback_request()
                     .cloned()
                     .unwrap_or_else(|| PlaybackOverrides::default().resolve(&self.settings));
-                self.watch_offer(index, valid, true, true, preferences, cancel)
+                self.watch_offer(valid.then_some(index), true, true, self.settings.default_player, preferences, cancel)
                     .await;
             }
             Command::RecommendPlayback(preferences) => {
@@ -907,7 +908,7 @@ impl Worker {
             } => {
                 let preferences = PlaybackOverrides::from(preferences).resolve(&self.settings);
                 let valid = self.validate_watch_recommendation(index, &preferences);
-                self.watch_offer(index, valid, true, resume, preferences, cancel)
+                self.watch_offer(valid.then_some(index), true, resume, self.settings.default_player, preferences, cancel)
                     .await;
             }
             Command::WatchRecommendedWithOverrides {
@@ -917,7 +918,7 @@ impl Worker {
             } => {
                 let preferences = overrides.resolve(&self.settings);
                 let valid = self.validate_watch_recommendation(index, &preferences);
-                self.watch_offer(index, valid, true, resume, preferences, cancel)
+                self.watch_offer(valid.then_some(index), true, resume, self.settings.default_player, preferences, cancel)
                     .await;
             }
             Command::WatchSource {
@@ -927,7 +928,7 @@ impl Worker {
             } => {
                 let preferences = PlaybackOverrides::from(preferences).resolve(&self.settings);
                 let valid = self.can_choose_offer(index);
-                self.watch_offer(index, valid, false, resume, preferences, cancel)
+                self.watch_offer(valid.then_some(index), false, resume, self.settings.default_player, preferences, cancel)
                     .await;
             }
             Command::WatchSourceWithOverrides {
@@ -937,7 +938,7 @@ impl Worker {
             } => {
                 let preferences = overrides.resolve(&self.settings);
                 let valid = self.can_choose_offer(index);
-                self.watch_offer(index, valid, false, resume, preferences, cancel)
+                self.watch_offer(valid.then_some(index), false, resume, self.settings.default_player, preferences, cancel)
                     .await;
             }
             Command::SignInRuTracker { username, password } => {
@@ -1010,6 +1011,22 @@ impl Worker {
                 )
                 .await;
             }
+            Command::LaunchPlayback { input, resume, overrides, player } => {
+                let preferences = overrides.resolve(&self.settings);
+                let player = PlayerChoice::Explicit(player.into_storage());
+                match input {
+                    super::PlaybackInput::Prepared => {
+                        self.play_with_preferences(resume, player, preferences, cancel).await;
+                    }
+                    super::PlaybackInput::Release(index) => {
+                        let index = self.can_choose_offer(index).then_some(index);
+                        self.watch_offer(index, false, resume, player, preferences, cancel).await;
+                    }
+                    super::PlaybackInput::Download(id) => {
+                        self.play_download(id, resume, player, preferences, cancel).await;
+                    }
+                }
+            }
             Command::OpenIn(_) | Command::OpenInAuto => {
                 let choice = match request.command {
                     Command::OpenIn(player) => PlayerChoice::Explicit(player.into_storage()),
@@ -1037,7 +1054,10 @@ impl Worker {
             | Command::RemoveDownloads(_)
             | Command::ClearDownloads(_) => self.download_action(request.command).await,
             Command::PreviewClearDownloads => self.preview_clear_downloads(),
-            Command::PlayDownload { id, resume } => self.play_download(id, resume, cancel).await,
+            Command::PlayDownload { id, resume } => {
+                let preferences = PlaybackOverrides::default().resolve(&self.settings);
+                self.play_download(id, resume, self.settings.default_player, preferences, cancel).await;
+            }
             Command::SetFavorite { media_id, favorite } => self.favorite(media_id, favorite),
             Command::RemoveCollection(id) => self.remove_collection(&id),
             Command::SetResumeHidden { media_id, hidden } => {
@@ -1166,10 +1186,10 @@ impl Worker {
 
     async fn watch_offer(
         &mut self,
-        index: usize,
-        valid: bool,
+        index: Option<usize>,
         automatic: bool,
         resume: bool,
+        player: PlayerChoice,
         preferences: PlaybackPreferences,
         cancel: CancellationToken,
     ) {
@@ -1178,17 +1198,9 @@ impl Worker {
             self.send(Event::PlaybackActive(true));
             return;
         }
-        if !valid
-            || super::playback::validate_preferences(self.settings.language, &preferences).is_err()
+        if let Some(index) =
+            index.filter(|_| super::playback::validate_preferences(language, &preferences).is_ok())
         {
-            self.source_error(
-                Level::Warning,
-                language.text(
-                    "Не удалось подтвердить источник для просмотра. Обновите список.",
-                    "Couldn’t confirm the playback source. Refresh the list.",
-                ),
-            );
-        } else {
             // Never play a previous selection if preparing this release fails.
             self.selection = None;
             self.choose_offer(index, cancel.clone()).await;
@@ -1199,15 +1211,18 @@ impl Worker {
                 })
             {
                 // Play owns process startup, progress reporting, and Stop from here.
-                self.play_with_preferences(
-                    resume,
-                    self.settings.default_player,
-                    preferences,
-                    cancel,
-                )
-                .await;
+                self.play_with_preferences(resume, player, preferences, cancel)
+                    .await;
                 return;
             }
+        } else {
+            self.source_error(
+                Level::Warning,
+                language.text(
+                    "Не удалось подтвердить источник для просмотра. Обновите список.",
+                    "Couldn’t confirm the playback source. Refresh the list.",
+                ),
+            );
         }
         self.send(Event::PlaybackActive(false));
         if !cancel.is_cancelled() {

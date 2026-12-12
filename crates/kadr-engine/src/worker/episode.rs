@@ -38,7 +38,7 @@ pub(super) fn remaining(snapshot: &PlayerSnapshot) -> Option<f64> {
 pub(super) struct Next {
     target: PlaybackTarget,
     preferences: PlaybackPreferences,
-    player: Option<PlayerChoice>,
+    player: PlayerChoice,
     attempted: bool,
     job: Option<Job>,
     candidate: Option<Candidate>,
@@ -175,8 +175,11 @@ impl Worker {
             let next = Next {
                 target,
                 preferences: active.preferences.clone(),
-                player: (active.origin == ProgressOrigin::Kadr)
-                    .then_some(PlayerChoice::Explicit(PlayerPreference::Kadr)),
+                player: PlayerChoice::Explicit(if active.origin == ProgressOrigin::Kadr {
+                    PlayerPreference::Kadr
+                } else {
+                    PlayerPreference::Mpv
+                }),
                 attempted: false,
                 job: None,
                 candidate: None,
@@ -329,7 +332,8 @@ impl Worker {
         let language = self.settings.language;
         if self.next_episode.as_ref().is_none_or(|next| {
             library_target_id(&next.target) != id
-                || (next.player.is_some() && next.state() != NextEpisodeState::Ready)
+                || (next.player == PlayerChoice::Explicit(PlayerPreference::Kadr)
+                    && next.state() != NextEpisodeState::Ready)
         }) {
             self.send(Event::NextEpisodeTransition {
                 id,
@@ -409,7 +413,7 @@ impl Worker {
                 if self
                     .start_playback(
                         true,
-                        next.player.unwrap_or(self.settings.default_player),
+                        next.player,
                         next.preferences.clone(),
                         cancel.clone(),
                         result,
@@ -423,10 +427,22 @@ impl Worker {
                 stream.stop().await;
             }
         }
+        let player = next.player;
+        let preferences = next.preferences.clone();
         next.discard().await;
         if !cancel.is_cancelled() {
             self.open_library(&id, cancel.clone(), LibraryOpen::PlaybackNext)
                 .await;
+            if !cancel.is_cancelled()
+                && self.selection.as_ref().is_some_and(|selection| {
+                    selection.is_playable(self.settings.network.torrents_enabled)
+                })
+                && self
+                    .start_playback(true, player, preferences, cancel.clone(), None)
+                    .await
+            {
+                return;
+            }
             self.send(Event::LibraryPreparationFinished(crate::DiscoveryStamp(
                 cancel,
             )));

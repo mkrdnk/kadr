@@ -1003,6 +1003,8 @@ impl Worker {
         &mut self,
         id: DownloadId,
         resume: bool,
+        player: PlayerChoice,
+        preferences: PlaybackPreferences,
         cancel: CancellationToken,
     ) {
         let language = self.settings.language;
@@ -1039,7 +1041,7 @@ impl Worker {
             self.save_catalog_snapshot(&record, &media.episodes);
         }
         self.select_managed_copy(media, managed_selection(self.settings.language, copy));
-        self.play(resume, self.settings.default_player, cancel)
+        self.play_with_preferences(resume, player, preferences, cancel)
             .await;
     }
 
