@@ -21,6 +21,19 @@ macro_rules! glyph {
     };
 }
 
+// Mirror the chevron and move the upright digits to its inside edge.
+macro_rules! seek_glyph {
+    ($chevron_transform:literal, $digits_transform:literal) => {
+        concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path transform=""#,
+            $chevron_transform,
+            r#"" d="M7.8 6.7 2.5 12l5.3 5.3"/><path stroke-width="1.25" transform=""#,
+            $digits_transform,
+            r#"" d="m11 9.6 2-1.8v8.4m3.5-6a2.5 2.5 0 0 1 5 0v3.6a2.5 2.5 0 0 1-5 0z"/></svg>"#
+        )
+    };
+}
+
 impl AssetSource for IconAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let data = match path {
@@ -69,8 +82,8 @@ impl AssetSource for IconAssets {
                 "M10 13a4 4 0 0 0 6 .3l3-3a4 4 0 0 0-5.7-5.7L11.6 6m2.4 5a4 4 0 0 0-6-.3l-3 3a4 4 0 0 0 5.7 5.7l1.7-1.4"
             ),
             "kadr/pause.svg" => glyph!("M9 5v14m6-14v14"),
-            "kadr/rewind.svg" => glyph!("M3 9a9 9 0 1 1 1 10M3 4v5h5m2 1v6m4-6h3v6h-3z"),
-            "kadr/forward.svg" => glyph!("M21 9a9 9 0 1 0-1 10m1-15v5h-5m-6 1v6m4-6h3v6h-3z"),
+            "kadr/rewind.svg" => seek_glyph!("translate(0 0)", "translate(0 0)"),
+            "kadr/forward.svg" => seek_glyph!("translate(24 0) scale(-1 1)", "translate(-8.5 0)"),
             "kadr/next.svg" => glyph!("m5 5 10 7-10 7zM19 5v14"),
             "kadr/volume.svg" => {
                 glyph!("M3 9h4l5-4v14l-5-4H3zm12 0a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12")
