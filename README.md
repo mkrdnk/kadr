@@ -1,92 +1,27 @@
-# Kadr 0.1.0-beta01
+# kadr
 
-Kadr — приложение для просмотра видео на Linux и macOS. Можно открыть свой
-источник, найти фильм или сериал в каталоге Trakt и сохранить видео
-для просмотра без сети. Используйте Kadr для просмотра, скачивания, сохранения
-копий и передачи контента только в пределах разрешения правообладателя или
-применимого законодательства. Соблюдайте условия лицензии.
+A native desktop application for discovering, streaming and watching movies and TV shows.
 
-## Возможности
+Browse the Trakt catalog, watch videos with the built-in player, manage your personal library and download media for offline viewing. Built with Rust and GPUI for Linux and macOS.
 
-- Поиск фильмов и сериалов, подборки Trakt, карточки с рейтингами и списками серий.
-- Ручное открытие ссылок HTTP(S), magnet и файлов `.torrent`. BitTorrent
-  включается отдельно в настройках сети.
-- Встроенный плеер Kadr с паузой, перемоткой, переключением озвучки и субтитров.
-  Плеер можно свернуть до плашки и продолжить пользоваться приложением.
-  Kadr и mpv сохраняют позицию просмотра и могут подготовить следующую серию.
-- Локальная библиотека, избранное, история, загрузки и настройка размера кэша.
+![kadr screenshot](docs/imgs/screenshot.png)
 
-## Установка
+## Installation
 
-Выберите файл для своей системы на [странице релизов](https://github.com/mkrdnk/kadr/releases).
-Чтобы смотреть внутри приложения, выберите **Kadr** в настройках или в меню
-«Открыть в…». В режиме «Авто» приложение ищет mpv, затем VLC. Если оба
-отсутствуют, появится кнопка «Открыть в Kadr». Для Linux x86_64 нужна графическая сессия X11 или Wayland
-и рабочий драйвер Vulkan. Для Mac нужен Apple Silicon и macOS 13.0 или новее.
+Download the latest build from [GitHub Releases](https://github.com/mkrdnk/kadr/releases/latest).
 
-### Linux x86_64
+**Linux (x86_64)**
 
-**DEB** для Debian и Ubuntu
+- Debian / Ubuntu — `.deb`
+- Fedora — `.rpm`
+- Other distributions — `.AppImage` or `.tar.gz`
 
-```sh
-sudo apt install ./kadr-0.1.0-beta01-linux-x86_64-unsigned.deb
-```
+**macOS (Apple Silicon, 13+)**
 
-**RPM** для Fedora
+Open the `.dmg` file and move kadr to Applications.
 
-```sh
-sudo dnf install ./kadr-0.1.0-beta01-linux-x86_64-unsigned.rpm
-```
+See the [distribution guide](docs/distribution.md) for additional requirements and installation details.
 
-После установки откройте Kadr из меню приложений или выполните `kadr`.
-Для удаления используйте `sudo apt remove kadr` или `sudo dnf remove kadr`.
+## License
 
-**AppImage**
-
-```sh
-chmod +x kadr-0.1.0-beta01-linux-x86_64-unsigned.AppImage
-./kadr-0.1.0-beta01-linux-x86_64-unsigned.AppImage
-```
-
-Если FUSE недоступен, запустите файл с
-`APPIMAGE_EXTRACT_AND_RUN=1` перед командой запуска.
-
-**Архив с бинарником**
-
-```sh
-tar -xzf kadr-0.1.0-beta01-linux-x86_64-unsigned.tar.gz
-cd kadr-0.1.0-beta01-linux-x86_64
-./bin/kadr
-```
-
-Архив использует библиотеки системы. Их список приведён в файле
-`.requirements.txt` рядом с архивом. Инструкция по ручной установке ярлыка
-и тексты лицензий входят в архив.
-
-### macOS на Apple Silicon
-
-Откройте `kadr-0.1.0-beta01-macos-arm64-unsigned.dmg` и перетащите `kadr.app`
-в «Программы». Для этой бета-сборки Gatekeeper может запросить разрешение
-на открытие. После попытки запуска нажмите «Всё равно открыть» в разделе
-«Системные настройки → Конфиденциальность и безопасность», если macOS
-покажет эту кнопку.
-[Инструкция Apple по открытию приложения](https://support.apple.com/ru-ru/102445).
-
-## Первый запуск и обновления
-
-При первом запуске откроется окно «Политика использования». Прочитайте условия
-и нажмите «Согласен», чтобы открыть Kadr. Кнопка «Не согласен и выйти» или
-закрытие окна завершает приложение. Согласие сохраняется в профиле. Если запись
-завершится ошибкой, можно повторить попытку или выйти. При изменении редакции
-политики Kadr снова попросит согласие.
-
-После открытия основного окна Kadr один раз проверяет релизы на GitHub.
-Бета-сборка показывает новые бета- и стабильные версии, стабильная сборка
-показывает только стабильные. Если есть обновление,
-появится уведомление «Доступна версия …». Кнопка «Открыть релиз» ведёт на
-GitHub, где можно скачать и установить нужный файл вручную.
-
-Изменения перечислены в [CHANGELOG.md](CHANGELOG.md). Команды сборки,
-требования и проверки пакетов описаны в [документации дистрибуции](docs/distribution.md).
-
-Код и фирменные материалы распространяются по лицензии [GPL-3.0-only](LICENSE).
+[GPL-3.0](LICENSE)
