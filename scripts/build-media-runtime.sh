@@ -105,7 +105,8 @@ fetch ffmpeg https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz
   --disable-programs --disable-doc --disable-autodetect --disable-encoders --disable-muxers "$TLS" \
   && make -j "$JOBS" && make install)
 
-meson_build mpv -Dlibmpv=true -Dcplayer=false -Dgl=disabled "${AUDIO[@]}"
+# Lua is a combo option and would auto-detect a host library despite --auto-features.
+meson_build mpv -Dlibmpv=true -Dcplayer=false -Dgl=disabled -Dlua=disabled "${AUDIO[@]}"
 
 python3 scripts/stage-media-libs.py "$PREFIX/lib" "$BUNDLE/lib" "$BUNDLE/notices"
 OUTPUT=${KADR_MEDIA_BUNDLE:-"$ROOT/target/media-runtime"}
