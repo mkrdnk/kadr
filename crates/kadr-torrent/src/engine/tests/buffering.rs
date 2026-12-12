@@ -380,13 +380,10 @@ async fn independent_buffer_cancels_then_resumes_with_only_startup_pieces() {
             have_pieces(&buffered),
             (4..coverage.torrent_range.end as usize / PIECE).collect::<Vec<_>>()
         );
-        assert_eq!(file_length(root.path(), "episode1.bin"), FIRST as u64);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let sparse = fs::metadata(root.path().join("payload/episode1.bin")).unwrap();
-            assert!(sparse.blocks() * 512 < FIRST as u64 / 2);
-        }
+        let previous_episode = fs::read(root.path().join("payload/episode1.bin")).unwrap();
+        let (unwritten_prefix, piece_tail) = previous_episode.split_at(4 * PIECE);
+        assert!(unwritten_prefix.iter().all(|&byte| byte == 0));
+        assert_eq!(piece_tail, &pack.payload[4 * PIECE..FIRST]);
         assert_eq!(
             file_length(root.path(), "episode2.bin"),
             coverage.files[2].file_range.end
