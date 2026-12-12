@@ -28,16 +28,22 @@ cmp "${CARGO_TARGET_DIR:-target}/release/kadr-app" "$STAGE/$NAME/bin/kadr"
 
 PACKAGE_VERSION="${VERSION/-/\~}-1"
 STABLE_VERSION="${VERSION%%-*}-1"
-export PACKAGE_VERSION STABLE_VERSION
+DEB_VERSION_ORDER=eq
+RPM_VERSION_ORDER=0
+if [[ "$PACKAGE_VERSION" != "$STABLE_VERSION" ]]; then
+  DEB_VERSION_ORDER=lt
+  RPM_VERSION_ORDER=-1
+fi
+export PACKAGE_VERSION STABLE_VERSION DEB_VERSION_ORDER RPM_VERSION_ORDER
 
-docker run --rm -i -e PACKAGE_VERSION -e STABLE_VERSION \
+docker run --rm -i -e PACKAGE_VERSION -e STABLE_VERSION -e DEB_VERSION_ORDER \
   -v "$DIST/$NAME-unsigned.deb:/candidate.deb:ro" ubuntu:22.04 bash -se <<'UBUNTU'
 set -o pipefail
 test "$(dpkg-deb --field /candidate.deb Package)" = kadr
 test "$(dpkg-deb --field /candidate.deb Architecture)" = amd64
 version=$(dpkg-deb --field /candidate.deb Version)
 test "$version" = "$PACKAGE_VERSION"
-dpkg --compare-versions "$version" lt "$STABLE_VERSION"
+dpkg --compare-versions "$version" "$DEB_VERSION_ORDER" "$STABLE_VERSION"
 deps=$(dpkg-deb --field /candidate.deb Depends)
 echo "$deps"
 grep -Fq 'libc6 (>= ' <<< "$deps"
@@ -70,13 +76,13 @@ apt-get purge -y kadr
 for file in /usr/bin/kadr /usr/lib/kadr/libmpv.so.2 "${paths[@]}"; do test ! -e "$file"; done
 UBUNTU
 
-docker run --rm -i -e PACKAGE_VERSION -e STABLE_VERSION \
+docker run --rm -i -e PACKAGE_VERSION -e STABLE_VERSION -e RPM_VERSION_ORDER \
   -v "$DIST/$NAME-unsigned.rpm:/candidate.rpm:ro" fedora:44 bash -se <<'FEDORA'
 set -o pipefail
 test "$(rpm -qp --qf '%{NAME} %{ARCH}' /candidate.rpm)" = 'kadr x86_64'
 version=$(rpm -qp --qf '%{VERSION}-%{RELEASE}' /candidate.rpm)
 test "$version" = "$PACKAGE_VERSION"
-test "$(rpm --eval "%{lua:print(rpm.vercmp('$version', '$STABLE_VERSION'))}")" = -1
+test "$(rpm --eval "%{lua:print(rpm.vercmp('$version', '$STABLE_VERSION'))}")" = "$RPM_VERSION_ORDER"
 deps=$(rpm -qp --requires /candidate.rpm)
 echo "$deps"
 grep -Fq 'libc.so.6(GLIBC_' <<< "$deps"

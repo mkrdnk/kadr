@@ -33,8 +33,8 @@ Branch pushes and pull requests run validation without uploading candidates.
    version with a `v` prefix. For example:
 
    ```sh
-   git tag -a v0.1.0-beta01 -m "Kadr 0.1.0-beta01"
-   git push origin refs/tags/v0.1.0-beta01
+   git tag -a v0.1.0 -m "Kadr 0.1.0"
+   git push origin refs/tags/v0.1.0
    ```
 
 2. Wait for **Prepare release draft** to succeed. It validates the tag, runs
@@ -91,10 +91,11 @@ DEB uses `dpkg-shlibdeps` and RPM uses `rpmbuild` to generate ELF dependencies.
 Both also declare GPUI's runtime-loaded graphics and input libraries. The
 archive uses host libraries and lists its ELF dependencies in the sidecar.
 
-The release version is `0.1.0-beta01` in Cargo, the application and AppStream.
-DEB and RPM use `0.1.0~beta01-1` so their version comparators prefer the final
-`0.1.0`. The app bundle uses marketing version `0.1.0` and build number `1`.
-The DMG filename carries the full Cargo version.
+The release version is `0.1.0` in Cargo, the application and AppStream. The
+DEB and RPM package version is `0.1.0-1`. Prerelease packages use a tilde
+before the suffix, so `0.1.0~beta02-1` sorts before the final package. The
+macOS app bundle uses marketing version `0.1.0` and build number `1`. The
+DMG filename carries the full Cargo version.
 [Debian version ordering](https://www.debian.org/doc/debian-policy/ch-controlfields.html#version),
 [RPM spec format](https://rpm.org/docs/latest/manual/spec.html),
 [Apple bundle versions](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleversion).
@@ -342,14 +343,14 @@ In a real desktop session with system/session D-Bus, fonts, graphics, host
 mpv/VLC and canonical `XDG_RUNTIME_DIR=/run/user/$(id -u)`:
 
 ```sh
-(cd target/dist && sha256sum -c kadr-0.1.0-beta01-linux-x86_64-unsigned.AppImage.sha256)
-chmod +x target/dist/kadr-0.1.0-beta01-linux-x86_64-unsigned.AppImage
-target/dist/kadr-0.1.0-beta01-linux-x86_64-unsigned.AppImage
+(cd target/dist && sha256sum -c kadr-0.1.0-linux-x86_64-unsigned.AppImage.sha256)
+chmod +x target/dist/kadr-0.1.0-linux-x86_64-unsigned.AppImage
+target/dist/kadr-0.1.0-linux-x86_64-unsigned.AppImage
 # On machines without usable FUSE:
-APPIMAGE_EXTRACT_AND_RUN=1 target/dist/kadr-0.1.0-beta01-linux-x86_64-unsigned.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 target/dist/kadr-0.1.0-linux-x86_64-unsigned.AppImage
 
 APPIMAGE_EXTRACT_AND_RUN=1 python3 scripts/smoke-x11.py \
-  target/dist/kadr-0.1.0-beta01-linux-x86_64-unsigned.AppImage
+  target/dist/kadr-0.1.0-linux-x86_64-unsigned.AppImage
 cargo test --locked -p kadr-media --test players
 ```
 
@@ -369,7 +370,7 @@ xcrun --find metal
 brew install librsvg
 cargo fetch --locked --target aarch64-apple-darwin
 make macos
-hdiutil attach target/dist/kadr-0.1.0-beta01-macos-arm64-unsigned.dmg -nobrowse -readonly
+hdiutil attach target/dist/kadr-0.1.0-macos-arm64-unsigned.dmg -nobrowse -readonly
 open /Volumes/kadr/kadr.app
 # After quitting the app:
 hdiutil detach /Volumes/kadr
