@@ -1,19 +1,26 @@
-# История изменений
+# Changelog
+
+## 0.2.0 — 2026-12-13
+
+- Control the built-in player from a phone on the local network.
+- Keep the system awake during playback in the built-in player.
+- Fixed Popcorn release search for downloads.
+- Closing the built-in player no longer quits Kadr.
 
 ## 0.1.0 — 2026-12-12
 
-- Встроенный плеер Kadr с настройками аудио и субтитров. Нативные пакеты
-  включают libmpv.
-- Обновлены действия на страницах фильмов и сериалов. Выбор релиза и плеера
-  подтверждается в одном окне.
-- В настройках можно выбрать плеер по умолчанию. При переходе к следующей
-  серии сохраняется плеер текущего сеанса.
+- Added a built-in player with audio and subtitle settings. Native packages
+  include libmpv.
+- Updated the actions on movie and TV show pages. Confirm the release and
+  player together in one dialog.
+- Choose a default player in Settings. The next episode uses the same player
+  as the current session.
 
 ## 0.1.0-beta01 — 2026-12-06
 
-- Первый бета-кандидат Kadr для Linux x86_64 и macOS на Apple Silicon.
-- Каталог Trakt, ручные источники HTTP(S) и BitTorrent, воспроизведение через
-  mpv и VLC, продолжение просмотра, библиотека и загрузки.
-- Политика использования с сохранением согласия в профиле.
-- Проверка обновлений на GitHub и переход к релизу из приложения.
-- DEB, RPM, AppImage и архив для Linux. DMG для macOS.
+- First Kadr beta candidate for Linux x86_64 and macOS on Apple Silicon.
+- Trakt catalog, manually added HTTP(S) and BitTorrent sources, playback via
+  mpv and VLC, playback resumption, library, and downloads.
+- The user profile stores acceptance of the usage policy.
+- Check GitHub for updates and open the release page from the app.
+- DEB, RPM, AppImage, and an archive for Linux. DMG for macOS.

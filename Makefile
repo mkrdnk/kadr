@@ -7,10 +7,17 @@ LINUX_PACKAGES = rpm deb appimage bin
 MEDIA_BUNDLE = $(or $(KADR_MEDIA_BUNDLE),$(CURDIR)/target/media-runtime)
 MEDIA_LIBRARY = $(if $(filter Darwin-arm64,$(HOST)),libmpv.2.dylib,libmpv.so.2)
 
-.PHONY: build release run check test fmt clippy packages linux-release media-runtime $(LINUX_PACKAGES) macos
+.PHONY: build release run check test fmt clippy version set-version packages linux-release media-runtime $(LINUX_PACKAGES) macos
 
 build:
 	$(CARGO) build --locked -p kadr-app
+
+version:
+	@python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])'
+
+set-version: override export VERSION := $(value VERSION)
+set-version:
+	@python3 scripts/set-version.py "$$VERSION"
 
 release: export TMPDIR := $(or $(TMPDIR),$(CURDIR)/target/build-tmp)
 release:

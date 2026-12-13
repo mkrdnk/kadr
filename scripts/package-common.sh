@@ -9,8 +9,9 @@ python3 - "$VERSION" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
 
-release = ET.parse("packaging/dev.kadr.Kadr.metainfo.xml").find("releases/release")
-if release is None or release.get("version") != sys.argv[1]:
+releases = ET.parse("packaging/dev.kadr.Kadr.metainfo.xml").findall("releases/release")
+versions = {release.get("version", "").replace("~", "-", 1) for release in releases}
+if sys.argv[1] not in versions:
     sys.exit("AppStream release version does not match Cargo workspace")
 PY
 BINARY=

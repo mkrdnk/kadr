@@ -29,12 +29,20 @@ Branch pushes and pull requests run validation without uploading candidates.
 
 ## Publishing packages to GitHub Releases
 
+Run `make set-version VERSION=0.3.0` to prepare a stable version, or use a
+prerelease such as `0.3.0-beta01` or `0.3.0-rc.1`. Use `X.Y.Z` with an optional
+prerelease suffix made of letters, digits and dots. The command updates the
+workspace version, `Cargo.lock`, AppStream and the macOS bundle version. It
+adds a dated heading to `CHANGELOG.md` for a new version. Fill in the release
+notes under that heading before tagging the release.
+
 1. On the release commit, create and push a tag matching the Cargo workspace
-   version with a `v` prefix. For example:
+   version with a `v` prefix.
 
    ```sh
-   git tag -a v0.1.0 -m "Kadr 0.1.0"
-   git push origin refs/tags/v0.1.0
+   version=$(make -s version)
+   git tag -a "v$version" -m "Kadr $version"
+   git push origin "refs/tags/v$version"
    ```
 
 2. Wait for **Prepare release draft** to succeed. It validates the tag, runs
@@ -91,11 +99,11 @@ DEB uses `dpkg-shlibdeps` and RPM uses `rpmbuild` to generate ELF dependencies.
 Both also declare GPUI's runtime-loaded graphics and input libraries. The
 archive uses host libraries and lists its ELF dependencies in the sidecar.
 
-The release version is `0.1.0` in Cargo, the application and AppStream. The
-DEB and RPM package version is `0.1.0-1`. Prerelease packages use a tilde
-before the suffix, so `0.1.0~beta02-1` sorts before the final package. The
-macOS app bundle uses marketing version `0.1.0` and build number `1`. The
-DMG filename carries the full Cargo version.
+Run `make version` to print the workspace version used by Cargo and the
+application. AppStream, DEB and RPM use a tilde before a prerelease suffix.
+DEB and RPM append `-1`, so `X.Y.Z~beta01-1` sorts before `X.Y.Z-1`. The macOS app
+bundle uses `X.Y.Z` as its marketing version and `1` as its build number. The
+DMG filename carries the full workspace version.
 [Debian version ordering](https://www.debian.org/doc/debian-policy/ch-controlfields.html#version),
 [RPM spec format](https://rpm.org/docs/latest/manual/spec.html),
 [Apple bundle versions](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleversion).
@@ -340,19 +348,19 @@ In a real desktop session with system/session D-Bus, fonts, graphics, host
 mpv/VLC and canonical `XDG_RUNTIME_DIR=/run/user/$(id -u)`:
 
 ```sh
-(cd target/dist && sha256sum -c kadr-0.1.0-linux-x86_64.AppImage.sha256)
-chmod +x target/dist/kadr-0.1.0-linux-x86_64.AppImage
-target/dist/kadr-0.1.0-linux-x86_64.AppImage
+appimage="kadr-$(make -s version)-linux-x86_64.AppImage"
+(cd target/dist && sha256sum -c "$appimage.sha256")
+chmod +x "target/dist/$appimage"
+"target/dist/$appimage"
 # On machines without usable FUSE:
-APPIMAGE_EXTRACT_AND_RUN=1 target/dist/kadr-0.1.0-linux-x86_64.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 "target/dist/$appimage"
 
-APPIMAGE_EXTRACT_AND_RUN=1 python3 scripts/smoke-x11.py \
-  target/dist/kadr-0.1.0-linux-x86_64.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 python3 scripts/smoke-x11.py "target/dist/$appimage"
 cargo test --locked -p kadr-media --test players
 ```
 
-Substitute the generated version if it changes. Native packages include the
-built-in player and launch mpv or VLC directly with private IPC under `/tmp`.
+Native packages include the built-in player and launch mpv or VLC directly
+with private IPC under `/tmp`.
 
 ## macOS DMG and optional external signing
 
@@ -367,7 +375,7 @@ xcrun --find metal
 brew install librsvg
 cargo fetch --locked --target aarch64-apple-darwin
 make macos
-hdiutil attach target/dist/kadr-0.1.0-macos-arm64.dmg -nobrowse -readonly
+hdiutil attach "target/dist/kadr-$(make -s version)-macos-arm64.dmg" -nobrowse -readonly
 open /Volumes/kadr/kadr.app
 # After quitting the app:
 hdiutil detach /Volumes/kadr
