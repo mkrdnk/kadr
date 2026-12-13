@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#141416">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Kadr Remote">
+  <title>Kadr Remote</title>
+  <script src="/remote.js" defer></script>
+  <link rel="stylesheet" href="/remote.css">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+</head>
+<body>
+  <svg class="symbol-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M4.5 10H15a5 5 0 0 1 0 10h-2M9.5 5 4.5 10l5 5"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-4v-6H9v6H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path class="filled" d="M8 5a.7.7 0 0 1 1.1-.6l11 7a.7.7 0 0 1 0 1.2l-11 7A.7.7 0 0 1 8 19z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path class="filled" d="M7 5h3v14H7zM14 5h3v14h-3z"/></symbol>
+    <symbol id="i-rewind" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 .7 6M4 4v6h6"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-.7 6M20 4v6h-6"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM16 9a4 4 0 0 1 0 6m2.5-8.5a7.8 7.8 0 0 1 0 11"/></symbol>
+    <symbol id="i-muted" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM16 9l5 6m0-6-5 6"/></symbol>
+    <symbol id="i-fullscreen" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></symbol>
+    <symbol id="i-exit-fullscreen" viewBox="0 0 24 24"><path d="M4 9h5V4m11 5h-5V4M9 20v-5H4m11 5v-5h5"/></symbol>
+    <symbol id="i-captions" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 10.5a1.8 1.8 0 1 0 0 3m7-3a1.8 1.8 0 1 0 0 3"/></symbol>
+    <symbol id="i-device" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  </svg>
+
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="/icon.svg" alt="" width="44" height="44">
+        <span>Kadr <span class="brand-role">Remote</span></span>
+      </div>
+      <p class="connection" id="connection" data-tone="waiting" role="status"><span>Connecting</span></p>
+    </header>
+
+    <main>
+      <p class="notice" id="notice" role="alert" hidden></p>
+
+      <section class="pairing" id="pairing" aria-labelledby="pair-title" hidden>
+        <div class="pair-icon" aria-hidden="true"><svg><use href="#i-device"/></svg></div>
+        <h1 id="pair-title">Pair with Kadr</h1>
+        <p>Open the remote in Kadr’s desktop settings, then scan its QR code or enter the six-digit PIN.</p>
+        <form id="pair-form">
+          <label for="pin">Pairing PIN</label>
+          <input id="pin" name="pin" type="text" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="off" placeholder="000000" required>
+          <button type="submit" class="primary" id="pair-submit">Pair remote</button>
+        </form>
+      </section>
+
+      <section class="waiting" id="waiting" aria-labelledby="waiting-title">
+        <h1 id="waiting-title">Connecting to Kadr</h1>
+        <p id="waiting-detail">Looking for a paired desktop on this network.</p>
+        <button type="button" class="quiet-button" id="retry" hidden>Try again</button>
+      </section>
+
+      <div class="remote" id="remote" hidden>
+        <section class="context" aria-labelledby="content-title">
+          <svg class="context-icon" aria-hidden="true"><use href="#i-device"/></svg>
+          <div class="context-copy">
+            <h1 id="content-title"></h1>
+            <p id="content-detail" hidden></p>
+          </div>
+        </section>
+
+        <section class="player" id="player" aria-label="Playback controls" hidden>
+          <div class="timeline">
+            <input id="seek" aria-label="Playback position" type="range" min="0" max="1" value="0" step="1" disabled>
+            <div class="time" aria-hidden="true">
+              <output id="elapsed" for="seek">—</output>
+              <span id="buffering" hidden>Buffering</span>
+              <output id="duration" for="seek">—</output>
+            </div>
+          </div>
+          <div class="transport" id="transport-controls">
+            <button type="button" class="skip" id="seek-back" aria-label="Back 10 seconds" disabled>
+              <svg aria-hidden="true"><use href="#i-rewind"/></svg><span aria-hidden="true">10</span>
+            </button>
+            <button type="button" class="play" id="play" aria-label="Play" disabled>
+              <svg aria-hidden="true"><use href="#i-play"/></svg>
+            </button>
+            <button type="button" class="skip" id="seek-forward" aria-label="Forward 10 seconds" disabled>
+              <svg aria-hidden="true"><use href="#i-forward"/></svg><span aria-hidden="true">10</span>
+            </button>
+          </div>
+          <div class="audio-controls" id="audio-controls">
+            <button type="button" class="tool-button" id="mute" aria-label="Mute" aria-pressed="false" disabled>
+              <svg aria-hidden="true"><use href="#i-volume"/></svg>
+            </button>
+            <input id="volume" aria-label="Volume" type="range" min="0" max="100" value="0" step="1" disabled>
+            <output id="volume-value" for="volume" aria-hidden="true">0%</output>
+            <button type="button" class="tool-button" id="fullscreen" aria-label="Fullscreen" aria-pressed="false" disabled>
+              <svg aria-hidden="true"><use href="#i-fullscreen"/></svg>
+            </button>
+          </div>
+          <div class="track-controls" id="track-controls">
+            <div class="track-choice" id="audio-choice">
+              <label for="audio-track">Audio</label>
+              <span class="select-wrap"><select id="audio-track" disabled></select><svg aria-hidden="true"><use href="#i-down"/></svg></span>
+            </div>
+            <div class="track-choice" id="subtitle-choice">
+              <label for="subtitle-track">Subtitles</label>
+              <span class="select-wrap"><select id="subtitle-track" disabled></select><svg aria-hidden="true"><use href="#i-down"/></svg></span>
+            </div>
+            <button type="button" class="tool-button caption-toggle" id="captions" aria-label="Subtitles" aria-pressed="false" disabled>
+              <svg aria-hidden="true"><use href="#i-captions"/></svg>
+            </button>
+          </div>
+        </section>
+
+        <section class="navigation" id="navigation" aria-label="Desktop navigation">
+          <div class="shortcuts" id="shortcuts">
+            <button type="button" class="shortcut" id="back" disabled><svg aria-hidden="true"><use href="#i-back"/></svg>Back</button>
+            <button type="button" class="shortcut" id="home" disabled><svg aria-hidden="true"><use href="#i-home"/></svg>Home</button>
+            <button type="button" class="shortcut" id="search" aria-controls="editor" aria-expanded="false" disabled><svg aria-hidden="true"><use href="#i-search"/></svg>Search</button>
+          </div>
+
+          <form class="editor" id="editor" aria-labelledby="text-label" hidden>
+            <div class="editor-head">
+              <label id="text-label" for="text-value">Search</label>
+              <button type="button" class="tool-button" id="close-editor" aria-label="Close keyboard"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+            </div>
+            <div class="editor-field">
+              <input id="text-value" type="text" inputmode="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false">
+              <button type="submit" class="primary" id="submit-text" disabled>Go</button>
+            </div>
+            <p id="editor-status" role="status" hidden></p>
+          </form>
+
+          <div class="pad-area" id="pad-area">
+            <div class="pad" id="pad" role="group" aria-label="Directional pad" aria-describedby="pad-help" aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight">
+              <button type="button" data-direction="up" aria-label="Up" disabled><svg aria-hidden="true"><use href="#i-up"/></svg></button>
+              <button type="button" data-direction="left" aria-label="Left" disabled><svg aria-hidden="true"><use href="#i-left"/></svg></button>
+              <button type="button" class="select-button" id="select" aria-label="Select" disabled>OK</button>
+              <button type="button" data-direction="right" aria-label="Right" disabled><svg aria-hidden="true"><use href="#i-right"/></svg></button>
+              <button type="button" data-direction="down" aria-label="Down" disabled><svg aria-hidden="true"><use href="#i-down"/></svg></button>
+            </div>
+            <p class="pad-help" id="pad-help">Swipe to move <span aria-hidden="true">·</span> Hold an arrow to repeat</p>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+</body>
+</html>
