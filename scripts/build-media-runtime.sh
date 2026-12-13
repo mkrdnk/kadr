@@ -81,7 +81,9 @@ case "$platform" in
     fetch harfbuzz https://github.com/harfbuzz/harfbuzz/releases/download/11.2.1/harfbuzz-11.2.1.tar.xz
     meson_build harfbuzz -Dfreetype=enabled -Dcoretext=enabled -Dtests=disabled -Ddocs=disabled -Dutilities=disabled
     fetch libass https://github.com/libass/libass/releases/download/0.17.4/libass-0.17.4.tar.xz
-    (cd "$BUILD/libass" && ./configure --prefix="$PREFIX" --disable-fontconfig --enable-coretext \
+    # Keep libass linked only to the bundled libraries and system frameworks.
+    (cd "$BUILD/libass" && ./configure --prefix="$PREFIX" \
+      --disable-fontconfig --enable-coretext --disable-libunibreak \
       && make -j "$JOBS" && make install)
     ;;
   *) exit 1 ;;
