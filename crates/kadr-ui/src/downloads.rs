@@ -380,7 +380,7 @@ impl KadrView {
             .id(SharedString::from(media.id.clone()))
             .child(
                 self.poster_action(
-                    "download-card",
+                    ("download-card".into(), media.id.clone()),
                     Command::Emit(open.clone()),
                     self.accepts(&open),
                     cx,
@@ -501,7 +501,10 @@ impl KadrView {
                     .gap(px(8.))
                     .child(
                         self.action(
-                            "toggle-season",
+                            (
+                                ElementId::from(("toggle-season", u32::from(season))),
+                                media.id.clone(),
+                            ),
                             Command::ToggleDownloadSeason(key),
                             true,
                             cx,
@@ -521,7 +524,10 @@ impl KadrView {
                     .when(ready + missing > 0, |row| {
                         row.child(
                             self.download_remove_button(
-                                "remove-season",
+                                (
+                                    ElementId::from(("remove-season", u32::from(season))),
+                                    media.id.clone(),
+                                ),
                                 self.language()
                                     .text("Удалить скачанное за сезон", "Delete season downloads"),
                                 target,
@@ -662,6 +668,7 @@ impl KadrView {
         cx: &mut Context<Self>,
     ) -> Div {
         let actions = div().flex().flex_wrap().gap(px(6.));
+        let item_key = item.id.as_i64().cast_unsigned();
         if item.state.is_copy() {
             let target = match item.episode {
                 None => DownloadTarget::Film(media_id.to_owned()),
@@ -674,7 +681,7 @@ impl KadrView {
             return actions
                 .when(item.state == DownloadState::Ready, |row| {
                     row.child(self.download_button(
-                        "play-download",
+                        ("play-download", item_key),
                         self.language().text("Смотреть", "Watch"),
                         DownloadAction::Play(item.id),
                         true,
@@ -682,7 +689,7 @@ impl KadrView {
                     ))
                 })
                 .child(self.download_remove_button(
-                    "remove-copy",
+                    ("remove-copy", item_key),
                     self.language().text("Удалить", "Delete"),
                     target,
                     cx,
@@ -697,10 +704,16 @@ impl KadrView {
                     DownloadAction::Retry(_) => language.text("Повторить", "Retry"),
                     _ => unreachable!("queue action"),
                 };
-                row.child(self.download_button("manage-download", label, action, false, cx))
+                row.child(self.download_button(
+                    ("manage-download", item_key),
+                    label,
+                    action,
+                    false,
+                    cx,
+                ))
             })
             .child(self.download_button(
-                "cancel-download",
+                ("cancel-download", item_key),
                 self.language().text("Отменить", "Cancel"),
                 DownloadAction::Cancel(item.id),
                 false,
@@ -710,7 +723,7 @@ impl KadrView {
 
     fn download_button(
         &self,
-        id: &'static str,
+        id: impl Into<ElementId>,
         label: &'static str,
         action: DownloadAction,
         primary: bool,
@@ -725,7 +738,7 @@ impl KadrView {
 
     fn download_remove_button(
         &self,
-        id: &'static str,
+        id: impl Into<ElementId>,
         label: &'static str,
         target: DownloadTarget,
         cx: &mut Context<Self>,

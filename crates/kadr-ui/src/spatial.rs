@@ -1163,5 +1163,151 @@ mod tests {
                     .detach();
             });
         }
+
+        #[test]
+        #[ignore = "requires a native X11 or Wayland display"]
+        fn downloads_down_reveals_and_activates_a_later_title() {
+            use std::collections::HashSet;
+
+            use gpui::Keystroke;
+
+            use crate::{
+                Command, DownloadAction, DownloadId, DownloadItem, DownloadState, DownloadTitle,
+                DownloadsView, IconAssets, KadrView, MediaCard, RemoteNavigationCommand, Section,
+                UiEvent,
+            };
+
+            Application::new().with_assets(IconAssets).run(|cx| {
+                let window = cx
+                    .open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(rect(30., 30., 800., 480.))),
+                            ..WindowOptions::default()
+                        },
+                        |_, cx| cx.new(|_| KadrView::new()),
+                    )
+                    .unwrap();
+                let view = window
+                    .update(cx, |view, _, cx| {
+                        let titles = (1..=8)
+                            .map(|id| DownloadTitle {
+                                media: MediaCard {
+                                    id: format!("trakt:movie:{id}"),
+                                    title: format!("Download {id}"),
+                                    ..MediaCard::default()
+                                },
+                                items: vec![DownloadItem {
+                                    id: DownloadId::new(id),
+                                    episode: None,
+                                    state: DownloadState::Ready,
+                                    verified_bytes: 4096,
+                                    total_bytes: Some(4096),
+                                    quality: None,
+                                    language: None,
+                                }],
+                            })
+                            .collect();
+                        view.set_downloads(
+                            DownloadsView {
+                                titles,
+                                ..Default::default()
+                            },
+                            cx,
+                        );
+                        view.run_command(&Command::Navigate(Section::Transfers), cx);
+                        cx.entity()
+                    })
+                    .unwrap();
+                let handle: AnyWindowHandle = window.into();
+                let redraw = |cx: &mut App| {
+                    handle
+                        .update(cx, |_, window, cx| {
+                            window.refresh();
+                            window.draw(cx).clear();
+                        })
+                        .unwrap();
+                };
+                redraw(cx);
+
+                let navigation = view.read(cx).spatial.clone();
+                let card = |id| ElementId::from((ElementId::from("download-card"), id));
+                let first = card("trakt:movie:1");
+                let last = card("trakt:movie:8");
+                let watch = ElementId::from(("play-download", 8_u64));
+                let target = |key: &ElementId| {
+                    navigation
+                        .0
+                        .borrow()
+                        .targets
+                        .iter()
+                        .find(|target| &target.key == key)
+                        .unwrap_or_else(|| panic!("missing focus target {key}"))
+                        .clone()
+                };
+                let mut keys = HashSet::new();
+                for target in &navigation.0.borrow().targets {
+                    assert!(
+                        keys.insert(target.key.clone()),
+                        "duplicate focus key {}",
+                        target.key
+                    );
+                }
+                assert!(target(&last).visible().is_empty());
+                handle
+                    .update(cx, |_, window, _| window.focus(&target(&first).focus))
+                    .unwrap();
+
+                let events = Rc::new(RefCell::new(Vec::new()));
+                let _subscription = cx.subscribe(&view, {
+                    let events = events.clone();
+                    move |_, event, _| events.borrow_mut().push(event.clone())
+                });
+                let remote = |cx: &mut App, command| {
+                    assert!(
+                        window
+                            .update(cx, |view, window, cx| {
+                                view.dispatch_remote_navigation(command, window, cx)
+                            })
+                            .unwrap()
+                    );
+                };
+                let focused = |cx: &mut App, key| {
+                    handle
+                        .update(cx, |_, window, _| target(key).focus.is_focused(window))
+                        .unwrap()
+                };
+                let navigate = |cx: &mut App, direction| {
+                    remote(cx, RemoteNavigationCommand::Navigate(direction));
+                    redraw(cx);
+                };
+                for _ in 0..16 {
+                    navigate(cx, Direction::Down);
+                    if focused(cx, &last) {
+                        break;
+                    }
+                }
+                assert!(focused(cx, &last));
+                assert!(!target(&last).visible().is_empty());
+
+                navigate(cx, Direction::Down);
+                if !focused(cx, &watch) {
+                    navigate(cx, Direction::Left);
+                }
+                assert!(focused(cx, &watch));
+                remote(cx, RemoteNavigationCommand::Select);
+                let play = UiEvent::Download(DownloadAction::Play(DownloadId::new(8)));
+                assert_eq!(events.borrow().as_slice(), std::slice::from_ref(&play));
+
+                redraw(cx);
+                handle
+                    .update(cx, |_, window, cx| {
+                        assert!(window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx));
+                    })
+                    .unwrap();
+                assert_eq!(events.borrow().as_slice(), [play.clone(), play]);
+                cx.spawn(async |cx| cx.update(|cx| cx.quit()).unwrap())
+                    .detach();
+            });
+        }
     }
 }
