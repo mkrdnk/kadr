@@ -21,13 +21,13 @@ fn no_replay(language: Language) -> &'static str {
 pub(super) struct Offer {
     source: MediaSource,
     provider_name: String,
-    tracker_magnet: Option<String>,
 }
 
 pub(super) struct TargetQuery {
     pub(super) target: PlaybackTarget,
     pub(super) query: MediaQuery,
     pub(super) providers: Vec<Arc<dyn SourceProvider>>,
+    pub(super) catalog_enabled: bool,
     pub(super) torrents_enabled: bool,
 }
 
@@ -69,11 +69,11 @@ async fn search_target(
         target,
         query,
         providers,
+        catalog_enabled,
         torrents_enabled,
     } = input;
     let mut rows = Vec::new();
     let mut names = HashMap::new();
-    let mut magnets = BTreeMap::new();
     let mut failures = Vec::new();
     let mut unsupported = false;
     let mut torrents_disabled = false;
@@ -94,29 +94,18 @@ async fn search_target(
                     unsupported |= !supported;
                     supported
                 });
-                if answer.id == "rutracker" {
-                    magnets.extend(batch.tracker_magnets);
-                }
                 rows.extend(sources);
             }
-            Err(error) => failures.push((
-                matches!(error, ProviderError::Login(_)),
-                format!("{} · {}", answer.name, error.message(language)),
-            )),
+            Err(error) => failures.push(format!("{} · {}", answer.name, error.message(language))),
         },
     )
     .await;
     let rows = rank_renditions(rows, preferences)
         .into_iter()
         .map(|source| {
-            let tracker_magnet = match source.locator {
-                Locator::RuTracker(topic) => magnets.get(&topic).cloned(),
-                _ => None,
-            };
             let provider_name = names.get(&source.provider).cloned().unwrap_or_default();
             Offer {
                 source,
-                tracker_magnet,
                 provider_name,
             }
         })
@@ -126,7 +115,7 @@ async fn search_target(
     if unsupported {
         issues.push(issue(target.episode, no_replay(language)));
     }
-    if torrents_disabled {
+    if torrents_disabled || (rows.is_empty() && catalog_enabled && !torrents_enabled) {
         issues.push(issue(
             target.episode,
             language.text(
@@ -135,21 +124,30 @@ async fn search_target(
             ),
         ));
     }
-    failures.sort();
-    issues.extend(
-        failures
-            .into_iter()
-            .filter(|(login_required, _)| rows.is_empty() || *login_required)
-            .map(|(_, message)| issue(target.episode, message)),
-    );
     if rows.is_empty() {
-        issues.push(issue(
-            target.episode,
+        failures.sort();
+        issues.extend(
+            failures
+                .into_iter()
+                .map(|message| issue(target.episode, message)),
+        );
+        let message = if !catalog_enabled {
+            language.text(
+                "Для поиска раздач Popcorn включите внешний каталог.",
+                "Enable the catalog to find Popcorn releases.",
+            )
+        } else if torrents_enabled && query.external.imdb_id.is_none() {
+            language.text(
+                "В карточке нет IMDb ID для поиска раздач Popcorn.",
+                "This title has no IMDb ID for finding Popcorn releases.",
+            )
+        } else {
             language.text(
                 "Не найдены доступные источники для загрузки.",
                 "No sources are available to download.",
-            ),
-        ));
+            )
+        };
+        issues.push(issue(target.episode, message));
     }
     (target, rows, issues)
 }
@@ -193,9 +191,9 @@ fn rank_renditions(rows: Vec<MediaSource>, preferences: &RankPreferences) -> Vec
 
 fn replayable_offer(offer: &MediaSource) -> bool {
     match &offer.locator {
-        Locator::TorrentUrl(_) => false,
+        Locator::TorrentUrl(_) | Locator::RuTracker(_) => false,
         Locator::Http(url) => http_filename(url).is_some(),
-        Locator::Magnet(_) | Locator::TorrentFile(_) | Locator::RuTracker(_) => true,
+        Locator::Magnet(_) | Locator::TorrentFile(_) => true,
     }
 }
 
@@ -272,11 +270,6 @@ async fn find_common(
 fn same_release(first: &Offer, second: &Offer) -> bool {
     let left = &first.source;
     let right = &second.source;
-    let magnet_agrees = first
-        .tracker_magnet
-        .as_ref()
-        .zip(second.tracker_magnet.as_ref())
-        .is_none_or(|(left, right)| left == right);
     let same_locator = match (&left.locator, &right.locator) {
         (Locator::Magnet(_), Locator::Magnet(_)) => {
             left.info_hash.is_some() && left.info_hash == right.info_hash
@@ -284,7 +277,6 @@ fn same_release(first: &Offer, second: &Offer) -> bool {
         (left, right) => left == right,
     };
     same_locator
-        && magnet_agrees
         && left.provider == right.provider
         && left.quality == right.quality
         && left.resolution == right.resolution
@@ -372,20 +364,16 @@ pub(super) async fn prepare_choices(
 pub(super) struct ResolveOffer {
     language: Language,
     options: Option<EngineOptions>,
-    tracker: Option<(tracker::Account, tracker::Vault)>,
 }
 
 impl ResolveOffer {
-    pub(super) fn new(worker: &Worker, account: tracker::Account) -> Self {
+    pub(super) fn new(worker: &Worker) -> Self {
         Self {
             language: worker.settings.language,
             options: worker
                 .torrent_options()
                 .ok()
                 .filter(|options| options.network_enabled),
-            tracker: worker
-                .tracker_allowed()
-                .then(|| (account, worker.tracker_vault.clone())),
         }
     }
 
@@ -425,25 +413,6 @@ impl ResolveOffer {
             "Enable BitTorrent in Settings to download releases.",
         ))?;
         let origin = match &source.locator {
-            Locator::RuTracker(topic_id) => {
-                let (account, vault) = self.tracker.as_ref().ok_or(language.text(
-                    "Для загрузки из RuTracker включите каталог и BitTorrent.",
-                    "Enable the catalog and BitTorrent to download from RuTracker.",
-                ))?;
-                let request = offer.tracker_magnet.as_ref().map_or_else(
-                    || tracker::SelectionRequest::new(*topic_id),
-                    |magnet| tracker::SelectionRequest::with_magnet(*topic_id, magnet.clone()),
-                );
-                let (kind, prepared) = account
-                    .prepare_saved_source(&request, options, Some(vault), cancel)
-                    .await
-                    .map_err(|error| tracker_error(error).message(language).to_owned())?;
-                Origin::RuTracker {
-                    topic_id: *topic_id,
-                    kind,
-                    prepared: Arc::new(prepared),
-                }
-            }
             Locator::Magnet(uri) => {
                 let prepared = PreparedTorrent::from_magnet(uri, options, cancel.clone())
                     .await
@@ -495,7 +464,9 @@ impl ResolveOffer {
                     prepared: Some(Arc::new(prepared)),
                 }
             }
-            Locator::TorrentUrl(_) => return Err(no_replay(language).into()),
+            Locator::TorrentUrl(_) | Locator::RuTracker(_) => {
+                return Err(no_replay(language).into());
+            }
             Locator::Http(_) => unreachable!("HTTP handled above"),
         };
         Ok(origin)

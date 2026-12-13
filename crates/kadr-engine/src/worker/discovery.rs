@@ -423,30 +423,21 @@ impl Worker {
         self.episode.clone()
     }
 
-    fn registry(
-        &self,
-        query: &MediaQuery,
-        popcorn_only: bool,
-        download_tracker: Option<&tracker::Account>,
-    ) -> ProviderRegistry {
+    fn popcorn_registry(&self) -> ProviderRegistry {
         let language = self.settings.language;
         let mut registry = ProviderRegistry::default();
-        if popcorn_only {
-            if self.settings.catalog_enabled && self.settings.network.torrents_enabled {
-                registry.register(popcorn::Provider {
-                    index: kadr_catalog::popcorn::Index::Popcorn,
-                    language,
-                    proxy: self.settings.catalog_proxy.clone(),
-                });
-            }
-            return registry;
-        }
-        if self.settings.catalog_enabled && self.source_preferences.commons_enabled {
-            registry.register(commons::Provider {
-                proxy: self.settings.catalog_proxy.clone(),
+        if self.settings.catalog_enabled && self.settings.network.torrents_enabled {
+            registry.register(popcorn::Provider {
+                index: kadr_catalog::popcorn::Index::Popcorn,
                 language,
+                proxy: self.settings.catalog_proxy.clone(),
             });
         }
+        registry
+    }
+
+    fn register_manual_provider(&self, registry: &mut ProviderRegistry, query: &MediaQuery) {
+        let language = self.settings.language;
         let target = PlaybackTarget {
             media_id: MediaId::new(query.media_id.clone()).expect("validated Trakt ID"),
             episode: query.episode.map(|ep| EpisodeKey {
@@ -485,21 +476,32 @@ impl Worker {
         {
             registry.register(provider);
         }
+    }
+
+    fn registry(&self, query: &MediaQuery, popcorn_only: bool) -> ProviderRegistry {
+        if popcorn_only {
+            return self.popcorn_registry();
+        }
+        let language = self.settings.language;
+        let mut registry = ProviderRegistry::default();
+        if self.settings.catalog_enabled && self.source_preferences.commons_enabled {
+            registry.register(commons::Provider {
+                proxy: self.settings.catalog_proxy.clone(),
+                language,
+            });
+        }
+        self.register_manual_provider(&mut registry, query);
         if self.tracker_allowed() {
             registry.register(RuTrackerProvider {
-                account: download_tracker.unwrap_or(&self.tracker).clone(),
+                account: self.tracker.clone(),
                 vault: self.tracker_vault.clone(),
                 preferences: rank_preferences(&self.source_preferences),
-                warm: download_tracker
-                    .is_none()
-                    .then(|| {
-                        self.discovery
-                            .movie_prefetch
-                            .as_ref()
-                            .filter(|p| p.matches(query))
-                            .map(|p| p.result())
-                    })
-                    .flatten(),
+                warm: self
+                    .discovery
+                    .movie_prefetch
+                    .as_ref()
+                    .filter(|p| p.matches(query))
+                    .map(|p| p.result()),
             });
         }
         if self.settings.catalog_enabled && self.settings.network.torrents_enabled {
@@ -561,9 +563,7 @@ impl Worker {
         if force {
             self.discovery.cancel_movie_prefetch();
         }
-        let providers = self
-            .registry(&query, self.popcorn_only, None)
-            .available(&query);
+        let providers = self.registry(&query, self.popcorn_only).available(&query);
         let popcorn_missing_id = (self.popcorn_only || self.source_preferences.popcorn_enabled)
             && self.settings.catalog_enabled
             && self.settings.network.torrents_enabled
@@ -819,7 +819,7 @@ impl Worker {
             && state.ranked.iter().any(|(handle, source)| {
                 *handle == index
                     && self
-                        .registry(&query, self.popcorn_only, None)
+                        .registry(&query, self.popcorn_only)
                         .available(&query)
                         .iter()
                         .any(|provider| {
