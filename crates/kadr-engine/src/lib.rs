@@ -459,6 +459,7 @@ pub enum Command {
         file: usize,
     },
     SaveTo(PathBuf),
+    /// Search Popcorn and sources already attached to the selected targets.
     FindDownloadSources {
         request: u64,
         media_id: String,

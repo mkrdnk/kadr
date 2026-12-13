@@ -73,7 +73,8 @@ fn start(
     db.save_settings(settings).unwrap();
     db.save_source_preferences(preferences).unwrap();
     drop(db);
-    let mut app = App::start(paths);
+    let (backend, events) = Engine::start_with(Some(paths.clone()), false).unwrap();
+    let mut app = App { backend, events };
     assert_eq!(app.ready(), Settings::from_storage(settings.clone()));
     // Uses the ordinary details-result handler, preserving the fixture's IMDb
     // ID in memory without pretending it survives the storage snapshot.
@@ -158,11 +159,91 @@ fn enabled_popcorn_reaches_only_the_configured_proxy_and_reports_failure() {
     settings.catalog_proxy = Some(format!("http://{}", listener.local_addr().unwrap()));
     let mut app = start(&paths, &settings, &preferences(true), movie());
     app.command(Command::FindPopcornSources { refresh: false });
+    reject_popcorn_tunnels(&listener);
+    let Event::SourceDiscovery {
+        rows,
+        succeeded,
+        failures,
+        ..
+    } = app.wait("controlled Popcorn transport failure", |event| {
+        metadata_only(event);
+        matches!(event, Event::SourceDiscovery { pending: 0, .. })
+    })
+    else {
+        unreachable!()
+    };
+    assert!(rows.is_empty());
+    assert_eq!(succeeded, 0);
+    assert_eq!(failures.len(), 1, "only Popcorn is searched by the desktop");
+    app.finish();
+    assert!(
+        matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "one failed lookup must not cause an unbounded retry or fallback"
+    );
+    no_payload(&paths);
+}
+
+#[test]
+fn download_picker_searches_popcorn_with_default_provider_preferences() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = paths(root.path());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut settings = settings(true, true);
+    settings.catalog_proxy = Some(format!("http://{}", listener.local_addr().unwrap()));
+    let mut app = start(&paths, &settings, &SourcePreferences::default(), movie());
+    app.command(Command::FindDownloadSources {
+        request: 1,
+        media_id: FIXTURE_ID.into(),
+        selection: DownloadSelection::Film,
+    });
+    reject_popcorn_tunnels(&listener);
+    let Event::DownloadSourceOptions {
+        state: AsyncState::Ready(options),
+        ..
+    } = app.wait(
+        "download choices after Popcorn transport failure",
+        |event| {
+            metadata_only(event);
+            matches!(
+                event,
+                Event::DownloadSourceOptions {
+                    request: 1,
+                    state: AsyncState::Ready(_),
+                    ..
+                }
+            )
+        },
+    )
+    else {
+        unreachable!()
+    };
+    assert_eq!(options.targets.len(), 1);
+    assert!(options.targets[0].sources.is_empty());
+    assert!(options.issues[0].message.starts_with("Popcorn API · "));
+    assert!(
+        !options
+            .issues
+            .iter()
+            .any(|issue| issue.message.contains("RuTracker"))
+    );
+    app.finish();
+    assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+    no_payload(&paths);
+}
+
+fn reject_popcorn_tunnels(listener: &TcpListener) {
+    let expected = [
+        "fusme.link:443",
+        "jfper.link:443",
+        "uxert.link:443",
+        "yrkde.link:443",
+    ];
     let deadline = Instant::now() + WAIT;
     let mut hosts = Vec::new();
-    for _ in 0..4 {
+    for _ in expected {
         let mut socket = loop {
-            match accept_http(&listener) {
+            match accept_http(listener) {
                 Ok((socket, _)) => break socket,
                 Err(error)
                     if error.kind() == std::io::ErrorKind::WouldBlock
@@ -187,14 +268,17 @@ fn enabled_popcorn_reaches_only_the_configured_proxy_and_reports_failure() {
             .lines()
             .next()
             .unwrap();
-        hosts.push(
-            line.strip_prefix("CONNECT ")
-                .unwrap()
-                .split_whitespace()
-                .next()
-                .unwrap()
-                .to_owned(),
+        let host = line
+            .strip_prefix("CONNECT ")
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap();
+        assert!(
+            expected.contains(&host),
+            "unexpected provider requested {host}"
         );
+        hosts.push(host.to_owned());
         // Refuse the tunnel before TLS. No public API, tracker, DHT, or peer is
         // contacted, and no fixture URL is installed in the production adapter.
         socket
@@ -205,36 +289,7 @@ fn enabled_popcorn_reaches_only_the_configured_proxy_and_reports_failure() {
         drop(socket);
     }
     hosts.sort();
-    assert_eq!(
-        hosts,
-        [
-            "fusme.link:443",
-            "jfper.link:443",
-            "uxert.link:443",
-            "yrkde.link:443"
-        ]
-    );
-    let Event::SourceDiscovery {
-        rows,
-        succeeded,
-        failures,
-        ..
-    } = app.wait("controlled Popcorn transport failure", |event| {
-        metadata_only(event);
-        matches!(event, Event::SourceDiscovery { pending: 0, .. })
-    })
-    else {
-        unreachable!()
-    };
-    assert!(rows.is_empty());
-    assert_eq!(succeeded, 0);
-    assert_eq!(failures.len(), 1, "only Popcorn is searched by the desktop");
-    app.finish();
-    assert!(
-        matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
-        "one failed lookup must not cause an unbounded retry or fallback"
-    );
-    no_payload(&paths);
+    assert_eq!(hosts, expected);
 }
 
 #[test]

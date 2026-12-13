@@ -63,7 +63,6 @@ struct RequestState {
     request: u64,
     media: Media,
     cancel: CancellationToken,
-    tracker: tracker::Account,
     targets: Vec<PlaybackTarget>,
     issues: Vec<DownloadSourceIssue>,
     offers: HashMap<usize, Choice>,
@@ -142,7 +141,6 @@ impl Worker {
             request,
             media,
             cancel: cancel.clone(),
-            tracker: tracker::Account::new(self.settings.catalog_proxy.clone(), language),
             targets: Vec::new(),
             issues: Vec::new(),
             offers: HashMap::new(),
@@ -238,7 +236,6 @@ impl Worker {
                 })
                 .collect::<Vec<_>>())
         });
-        let account = state.tracker.clone();
         let targets = match targets {
             Ok(targets) => targets,
             Err(message) => {
@@ -253,20 +250,21 @@ impl Worker {
         let queries = targets
             .into_iter()
             .map(|(target, query)| {
-                let providers = self
-                    .registry(&query, false, Some(&account))
-                    .available(&query);
+                let mut registry = self.popcorn_registry();
+                self.register_manual_provider(&mut registry, &query);
+                let providers = registry.available(&query);
                 TargetQuery {
                     target,
                     query,
                     providers,
+                    catalog_enabled: self.settings.catalog_enabled,
                     torrents_enabled: self.settings.network.torrents_enabled,
                 }
             })
             .collect();
 
         let preferences = rank_preferences(&self.source_preferences);
-        let resolver = ResolveOffer::new(self, account);
+        let resolver = ResolveOffer::new(self);
         let output = self.catalog_results.clone();
         let revision = self.catalog_revision;
         self.catalog_jobs.spawn(async move {
@@ -307,14 +305,13 @@ impl Worker {
         };
         let targets = state.targets.clone();
         let issues = state.issues.clone();
-        let account = state.tracker.clone();
         self.send(Event::DownloadSourceReview {
             request,
             stamp: DiscoveryStamp(cancel.clone()),
             state: AsyncState::Loading,
         });
 
-        let resolver = ResolveOffer::new(self, account);
+        let resolver = ResolveOffer::new(self);
         let output = self.catalog_results.clone();
         let revision = self.catalog_revision;
         self.catalog_jobs.spawn(async move {
