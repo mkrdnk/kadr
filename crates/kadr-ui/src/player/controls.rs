@@ -3,7 +3,7 @@ use gpui::{Context, Div, MouseButton, Stateful, Window, div, prelude::*, px, rgb
 use super::{
     BUTTON, BUTTON_GAP, KadrView, Menu, Player, PlayerAction, pause_label, time, timecode,
 };
-use crate::{Quit, UiEvent, window_chrome};
+use crate::{UiEvent, window_chrome};
 
 impl KadrView {
     pub(super) fn top_controls(
@@ -107,50 +107,16 @@ impl KadrView {
                     self.player_control(button, true, Self::collapse_player, cx)
                 }),
             )
-            .when(client_chrome && window_controls.minimize, |top| {
-                top.child(self.player_control(
-                    self.player_button(
-                        "player-window-minimize",
-                        "minimize",
-                        language.text("Свернуть окно", "Minimize window"),
-                        true,
-                    ),
-                    false,
-                    |_, window, _| window.minimize_window(),
-                    cx,
-                ))
-            })
-            .when(client_chrome && window_controls.maximize, |top| {
-                top.child(self.player_control(
-                    self.player_button(
-                        "player-window-maximize",
-                        if window.is_maximized() {
-                            "restore"
-                        } else {
-                            "maximize"
-                        },
-                        if window.is_maximized() {
-                            language.text("Восстановить окно", "Restore window")
-                        } else {
-                            language.text("Развернуть окно", "Maximize window")
-                        },
-                        true,
-                    ),
-                    false,
-                    |_, window, _| window.zoom_window(),
-                    cx,
-                ))
-            })
             .when(client_chrome, |top| {
                 top.child(self.player_control(
                     self.player_button(
-                        "player-window-close",
+                        "player-close",
                         "close",
-                        language.text("Закрыть окно", "Close window"),
+                        language.text("Закрыть плеер", "Close player"),
                         true,
                     ),
                     false,
-                    |_, window, cx| window.dispatch_action(Box::new(Quit), cx),
+                    Self::end_player_from_controls,
                     cx,
                 ))
             })

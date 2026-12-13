@@ -65,13 +65,12 @@ impl KadrView {
         let state = &player.state;
         let top = menu == Menu::Episodes;
         let right = if top {
-            let controls = window.window_controls();
-            let chrome = if crate::window_chrome::has_client_decorations(window) {
-                1 + usize::from(controls.minimize) + usize::from(controls.maximize)
+            let buttons_after_episodes = if crate::window_chrome::has_client_decorations(window) {
+                2.
             } else {
-                0
+                1.
             };
-            inset + (1 + chrome) as f32 * (BUTTON + 8.)
+            inset + buttons_after_episodes * (BUTTON + 8.)
         } else {
             inset
                 + match menu.root() {
