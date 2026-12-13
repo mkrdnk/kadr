@@ -1,16 +1,23 @@
+use std::rc::Rc;
+
 use gpui::{
-    Context, Div, ElementId, FontWeight, KeyDownEvent, Render, SharedString, Stateful, Window, div,
-    prelude::*, px, rgb, rgba,
+    Context, Div, ElementId, Focusable, FontWeight, KeyDownEvent, Render, SharedString, Stateful,
+    Window, div, prelude::*, px, rgb, rgba,
 };
 
 use crate::RateLimit;
-use crate::{Language, Palette, set_keyboard_focus, window_chrome};
+use crate::{
+    Language, Palette, set_keyboard_focus,
+    spatial::{Direction, MoveDown, MoveLeft, MoveRight, MoveUp, Select},
+    window_chrome,
+};
 
 use super::{
     Command, Confirmation, DownloadClearPreviewState, EditField, Setting, SettingsAction,
     SettingsCacheLimit, SettingsChange, SettingsField, SettingsIntent, SettingsPlayer,
     SettingsProvider, SettingsSection, SettingsStatus, SettingsWindow, ThemePreference,
     fields::{disk_value, matching, settings},
+    navigation::{CONFIRMATION_SCOPE, SETTINGS_SCOPE},
     settings_window_title,
 };
 
@@ -19,6 +26,10 @@ impl Render for SettingsWindow {
         self.palette = Palette::for_window(window, cx);
         let palette = self.palette;
         self.initialize(window, cx);
+        self.spatial.begin_frame(SETTINGS_SCOPE);
+        if self.confirmation.is_some() {
+            self.spatial.set_scope(CONFIRMATION_SCOPE);
+        }
         if let Some(edit) = self.focus_editor.take() {
             let input = self.controls().editors[&edit].input.clone();
             cx.focus_view(&input, window);
@@ -27,6 +38,7 @@ impl Render for SettingsWindow {
         let body = self.workspace(narrow, cx);
         let content = div()
             .id("settings-window")
+            .key_context("KadrSpatial")
             .relative()
             .size_full()
             .bg(rgb(palette.background))
@@ -38,15 +50,32 @@ impl Render for SettingsWindow {
             .capture_key_down(cx.listener(|view, _: &KeyDownEvent, _, cx| {
                 set_keyboard_focus(&mut view.keyboard_focus, true, cx);
             }))
-            .capture_any_mouse_down(cx.listener(|view, _, _, cx| {
+            .capture_any_mouse_down(cx.listener(|view, _, window, cx| {
+                view.spatial.clear(window);
                 set_keyboard_focus(&mut view.keyboard_focus, false, cx);
+            }))
+            .on_action(cx.listener(|view, _: &MoveUp, window, cx| {
+                view.keyboard_navigate(Direction::Up, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &MoveDown, window, cx| {
+                view.keyboard_navigate(Direction::Down, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &MoveLeft, window, cx| {
+                view.keyboard_navigate(Direction::Left, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &MoveRight, window, cx| {
+                view.keyboard_navigate(Direction::Right, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &Select, window, cx| {
+                view.spatial.select(false, window, cx);
             }))
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 view.on_key_down(event, window, cx)
             }))
             .child(body)
             .when_some(self.confirmation.as_ref(), |root, confirmation| {
-                root.child(self.confirmation_view(confirmation, cx))
+                let dialog = self.confirmation_view(confirmation, cx);
+                root.child(self.spatial.scoped(CONFIRMATION_SCOPE, dialog))
             });
         window_chrome::frame(
             window,
@@ -66,8 +95,8 @@ impl SettingsWindow {
             .size_full()
             .flex()
             .when(narrow, |workspace| workspace.flex_col())
-            .child(navigation)
-            .child(content)
+            .child(self.spatial.scroll(navigation, &self.navigation_scroll))
+            .child(self.spatial.scroll(content, &self.scroll))
     }
 
     fn navigation(&self, narrow: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -78,16 +107,14 @@ impl SettingsWindow {
             .when(!narrow, |rail| rail.flex_col())
             .children(SettingsSection::ALL.into_iter().map(|section| {
                 let selected = self.query.trim().is_empty() && section == self.section;
-                let button = self
-                    .button(
-                        section.id(),
-                        section.title(self.language()),
-                        ButtonKind::Choice(selected),
-                        true,
-                        Command::Section(section),
-                        cx,
-                    )
-                    .track_focus(&controls.navigation[&section]);
+                let button = self.button(
+                    section.id(),
+                    section.title(self.language()),
+                    ButtonKind::Choice(selected),
+                    true,
+                    Command::Section(section),
+                    cx,
+                );
                 if narrow {
                     button
                 } else {
@@ -105,7 +132,17 @@ impl SettingsWindow {
             .when(narrow, |rail| rail.w_full().max_h(px(180.)).border_b_1())
             .when(!narrow, |rail| rail.w(px(184.)).border_r_1())
             .overflow_y_scroll()
-            .child(controls.search.clone())
+            .child(
+                self.spatial.observe_focus(
+                    div()
+                        .id("settings-search-focus")
+                        .child(controls.search.clone()),
+                    "settings-search-focus",
+                    &controls.search.read(cx).focus_handle(cx),
+                    false,
+                    |_, _| {},
+                ),
+            )
             .child(rail)
     }
 
@@ -119,8 +156,7 @@ impl SettingsWindow {
             .min_w_0()
             .px(px(if narrow { 14. } else { 23. }))
             .py(px(15.))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll);
+            .overflow_y_scroll();
         let mut index = 0;
         if let Some(error) = &self.model.config_error {
             content = content.child(
@@ -198,7 +234,7 @@ impl SettingsWindow {
             .py(px(10.))
             .border_t_1()
             .border_color(rgb(palette.border))
-            .when(self.keyboard_focus, |row| {
+            .when(self.keyboard_focus && !self.spatial.is_active(), |row| {
                 row.focus(move |style| style.border_color(rgb(palette.focus)))
             });
         if let Setting::Field(field @ (SettingsField::Theme | SettingsField::Language)) = setting {
@@ -223,6 +259,8 @@ impl SettingsWindow {
         row = row.child(title);
         match setting {
             Setting::Field(field) => row = row.child(self.field(field, cx)),
+            Setting::RemotePairing => row = row.child(self.remote_pairing(cx)),
+            Setting::RemoteDevices => row = row.child(self.remote_devices(cx)),
             Setting::Providers => {
                 row = row.child(body(palette, self.language().text("Trakt предоставляет карточки фильмов и сериалов, рейтинги и изображения. Popcorn ищет раздачи по идентификатору IMDb выбранного фильма или сериала.", "Trakt provides movie and TV metadata, ratings, and images. Popcorn finds releases by the selected title’s IMDb ID.")))
                     .child(body(palette, "kadr uses Trakt but is not endorsed or certified by Trakt."))
@@ -478,6 +516,8 @@ impl SettingsWindow {
                 .child(body(palette, self.language().text("BitTorrent, HTTP-видео и внешние плееры используют свои соединения. Если прокси недоступен, запросы каталога завершаются ошибкой.", "BitTorrent, HTTP video, and external players use their own connections. Catalog requests fail if the proxy is unavailable.")))
                 .child(self.editor(EditField::Proxy, "apply-proxy", cx)),
             SettingsField::CacheLimit => self.cache_limit(cx),
+            SettingsField::RemoteEnabled => self.remote_access(cx),
+            SettingsField::RemoteInterface => self.remote_interfaces(cx),
             SettingsField::CacheFolder => column()
                 .gap_2()
                 .child(body(palette, self.model.cache_folder.as_deref().unwrap_or(self.language().text("Папка кэша недоступна.", "The cache folder is unavailable.")).to_owned()))
@@ -642,7 +682,7 @@ impl SettingsWindow {
     }
 
     fn rate(&self, edit: EditField, rate: RateLimit, cx: &mut Context<Self>) -> Div {
-        let custom = self.custom.contains(&edit) || matches!(rate, RateLimit::Bps(_));
+        let custom = self.editor_visible(edit);
         let change = |rate| {
             if edit == EditField::Download {
                 SettingsChange::Download(rate)
@@ -698,8 +738,7 @@ impl SettingsWindow {
     fn cache_limit(&self, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let edit = EditField::CacheLimit;
-        let custom = self.custom.contains(&edit)
-            || matches!(self.model.values.cache_limit, SettingsCacheLimit::Fixed(_));
+        let custom = self.editor_visible(edit);
         column()
             .gap_2()
             .child(body(
@@ -744,18 +783,26 @@ impl SettingsWindow {
             return body(palette, edit.value(&self.model));
         }
         let input = self.controls().editors[&edit].input.clone();
+        let focus = input.read(cx).focus_handle(cx);
+        let field_id = ElementId::Name(format!("{id}-field").into());
+        let text = self.spatial.observe_focus(
+            div()
+                .id(field_id.clone())
+                .w(px(if edit == EditField::Proxy { 230. } else { 103. }))
+                .max_w_full()
+                .child(input),
+            field_id,
+            &focus,
+            edit.remote_text_id().is_some() && self.field_available(edit.field()),
+            |_, _| {},
+        );
         button_bar()
             .child(
                 div()
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(
-                        div()
-                            .w(px(if edit == EditField::Proxy { 230. } else { 103. }))
-                            .max_w_full()
-                            .child(input),
-                    )
+                    .child(text)
                     .children(unit.map(|unit| body(palette, unit))),
             )
             .child(self.button(
@@ -768,7 +815,7 @@ impl SettingsWindow {
             ))
     }
 
-    fn actions(
+    pub(super) fn actions(
         &self,
         actions: &[(&'static str, &'static str, SettingsAction)],
         cx: &mut Context<Self>,
@@ -793,6 +840,9 @@ impl SettingsWindow {
                 let label = match action {
                     SettingsAction::CopyConfigPath => {
                         self.language().text("Путь скопирован", "Path copied")
+                    }
+                    SettingsAction::CopyRemoteAddress => {
+                        self.language().text("Адрес скопирован", "Address copied")
                     }
                     SettingsAction::ChooseDownloadsFolder => {
                         self.language().text("Папка сохранена", "Folder saved")
@@ -865,28 +915,24 @@ impl SettingsWindow {
             ),
             Confirmation::Action(_) => unreachable!("confirmation action"),
         };
-        let cancel = self
-            .button(
-                "confirm-cancel",
-                self.language().text("Отмена", "Cancel"),
-                ButtonKind::Action,
-                true,
-                Command::Cancel,
-                cx,
-            )
-            .track_focus(&self.controls().cancel);
+        let cancel = self.button(
+            "confirm-cancel",
+            self.language().text("Отмена", "Cancel"),
+            ButtonKind::Action,
+            true,
+            Command::Cancel,
+            cx,
+        );
         let can_confirm = !matches!(confirmation, Confirmation::ClearDownloads { .. })
             || self.action_available(SettingsAction::ClearDownloads);
-        let confirm = self
-            .button(
-                "confirm-submit",
-                accept,
-                ButtonKind::Primary,
-                can_confirm,
-                Command::Confirm,
-                cx,
-            )
-            .track_focus(&self.controls().confirm);
+        let confirm = self.button(
+            "confirm-submit",
+            accept,
+            ButtonKind::Primary,
+            can_confirm,
+            Command::Confirm,
+            cx,
+        );
         let (paths, buttons) = if let Confirmation::CacheFolder {
             effective,
             selected,
@@ -910,17 +956,15 @@ impl SettingsWindow {
                     ),
                 ),
             ];
-            let clear = self
-                .button(
-                    "confirm-clear-old-cache",
-                    self.language()
-                        .text("Очистить прежний кэш", "Clear old cache"),
-                    ButtonKind::Action,
-                    true,
-                    Command::ClearOldCache,
-                    cx,
-                )
-                .track_focus(&self.controls().clear_old_cache);
+            let clear = self.button(
+                "confirm-clear-old-cache",
+                self.language()
+                    .text("Очистить прежний кэш", "Clear old cache"),
+                ButtonKind::Action,
+                true,
+                Command::ClearOldCache,
+                cx,
+            );
             (
                 Some(paths),
                 button_bar().child(confirm).child(clear).child(cancel),
@@ -941,75 +985,78 @@ impl SettingsWindow {
             .bg(rgba(0x000000a0))
             .occlude()
             .child(
-                column()
-                    .id("settings-confirmation")
-                    .w_full()
-                    .max_w(px(448.))
-                    .max_h_full()
-                    .overflow_y_scroll()
-                    .gap_3()
-                    .p_4()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(rgb(palette.border))
-                    .bg(rgb(palette.dialog))
-                    .child(
-                        div()
-                            .text_size(px(19.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .children(paths.into_iter().flatten())
-                    .when(deferred, |dialog| {
-                        dialog.child(body(
-                            palette,
-                            self.language().text(
-                                "Папка сменится после завершения текущего сеанса.",
-                                "The folder will change when the current session ends.",
-                            ),
-                        ))
-                    })
-                    .child(body(palette, description))
-                    .when_some(
-                        match confirmation {
-                            Confirmation::ClearDownloads { preview, .. } => Some(preview),
-                            _ => None,
-                        },
-                        |dialog, preview| {
-                            dialog.child(
-                                button_bar()
-                                    .gap(px(16.))
-                                    .child(disk_stat(
-                                        palette,
-                                        self.language().text("Фильмы", "Movies"),
-                                        preview.films.to_string(),
-                                    ))
-                                    .child(disk_stat(
-                                        palette,
-                                        self.language().text("Серии", "Episodes"),
-                                        preview.episodes.to_string(),
-                                    ))
-                                    .child(disk_stat(
-                                        palette,
-                                        self.language().text("Размер, байт", "Size in bytes"),
-                                        preview.bytes.to_string(),
-                                    )),
-                            )
-                        },
-                    )
-                    .when(!can_confirm, |dialog| {
-                        dialog.child(body(
-                            palette,
-                            self.language().text(
-                                "Очистка скачанного сейчас недоступна.",
-                                "Download cleanup is unavailable right now.",
-                            ),
-                        ))
-                    })
-                    .child(buttons),
+                self.spatial.scroll(
+                    column()
+                        .id("settings-confirmation")
+                        .w_full()
+                        .max_w(px(448.))
+                        .max_h_full()
+                        .overflow_y_scroll()
+                        .gap_3()
+                        .p_4()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(rgb(palette.border))
+                        .bg(rgb(palette.dialog))
+                        .child(
+                            div()
+                                .text_size(px(19.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .children(paths.into_iter().flatten())
+                        .when(deferred, |dialog| {
+                            dialog.child(body(
+                                palette,
+                                self.language().text(
+                                    "Папка сменится после завершения текущего сеанса.",
+                                    "The folder will change when the current session ends.",
+                                ),
+                            ))
+                        })
+                        .child(body(palette, description))
+                        .when_some(
+                            match confirmation {
+                                Confirmation::ClearDownloads { preview, .. } => Some(preview),
+                                _ => None,
+                            },
+                            |dialog, preview| {
+                                dialog.child(
+                                    button_bar()
+                                        .gap(px(16.))
+                                        .child(disk_stat(
+                                            palette,
+                                            self.language().text("Фильмы", "Movies"),
+                                            preview.films.to_string(),
+                                        ))
+                                        .child(disk_stat(
+                                            palette,
+                                            self.language().text("Серии", "Episodes"),
+                                            preview.episodes.to_string(),
+                                        ))
+                                        .child(disk_stat(
+                                            palette,
+                                            self.language().text("Размер, байт", "Size in bytes"),
+                                            preview.bytes.to_string(),
+                                        )),
+                                )
+                            },
+                        )
+                        .when(!can_confirm, |dialog| {
+                            dialog.child(body(
+                                palette,
+                                self.language().text(
+                                    "Очистка скачанного сейчас недоступна.",
+                                    "Download cleanup is unavailable right now.",
+                                ),
+                            ))
+                        })
+                        .child(buttons),
+                    &self.confirmation_scroll,
+                ),
             )
     }
-    fn toggle(
+    pub(super) fn toggle(
         &self,
         id: &'static str,
         on: bool,
@@ -1036,7 +1083,7 @@ impl SettingsWindow {
         ))
     }
 
-    fn button(
+    pub(super) fn button(
         &self,
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
@@ -1045,6 +1092,7 @@ impl SettingsWindow {
         command: Command,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let id = id.into();
         let palette = self.palette;
         let (background, foreground, hover, focus) = match kind {
             ButtonKind::Action => (
@@ -1067,8 +1115,9 @@ impl SettingsWindow {
                 palette.primary_text,
             ),
         };
-        div()
-            .id(id)
+        let click = command.clone();
+        let button = div()
+            .id(id.clone())
             .min_h(px(30.))
             .px(px(9.))
             .py(px(4.))
@@ -1087,31 +1136,55 @@ impl SettingsWindow {
                 button
                     .cursor_pointer()
                     .hover(move |style| style.bg(rgb(hover)))
-                    .when(self.keyboard_focus, |button| {
+                    .when(self.keyboard_focus && !self.spatial.is_active(), |button| {
                         button.focus(move |style| style.border_color(rgb(focus)))
                     })
                     .on_click(cx.listener(move |view, event, window, cx| {
                         if matches!(event, gpui::ClickEvent::Mouse(_)) {
                             set_keyboard_focus(&mut view.keyboard_focus, false, cx);
                         }
-                        view.dispatch(command.clone(), window, cx);
+                        view.dispatch(click.clone(), window, cx);
                     }))
             })
-            .child(label.into())
+            .child(label.into());
+        if !enabled {
+            return button;
+        }
+        let handle = match &command {
+            Command::Section(section) => Some(&self.controls().navigation[section]),
+            Command::ToggleRemoteInterfaces => Some(&self.controls().remote_interface_selector),
+            Command::Cancel => Some(&self.controls().cancel),
+            Command::Confirm => Some(&self.controls().confirm),
+            Command::ClearOldCache => Some(&self.controls().clear_old_cache),
+            _ => None,
+        };
+        let remote = command.remote_allowed();
+        let payload = Rc::new(command.clone());
+        let view = cx.weak_entity();
+        let activate = move |window: &mut Window, cx: &mut gpui::App| {
+            let _ = view.update(cx, |view, cx| view.dispatch(command.clone(), window, cx));
+        };
+        if let Some(handle) = handle {
+            self.spatial
+                .target_with_focus_payload(button, id, handle, remote, activate, payload)
+        } else {
+            self.spatial
+                .target_payload(button, id, remote, activate, payload, cx)
+        }
     }
 }
 
-enum ButtonKind {
+pub(super) enum ButtonKind {
     Action,
     Choice(bool),
     Primary,
 }
 
-fn column() -> Div {
+pub(super) fn column() -> Div {
     div().flex().flex_col().min_w_0()
 }
 
-fn body(palette: Palette, text: impl Into<SharedString>) -> Div {
+pub(super) fn body(palette: Palette, text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.))
         .line_height(px(17.))
@@ -1119,7 +1192,7 @@ fn body(palette: Palette, text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-fn button_bar() -> Div {
+pub(super) fn button_bar() -> Div {
     div().flex().flex_wrap().items_center().gap(px(6.))
 }
 

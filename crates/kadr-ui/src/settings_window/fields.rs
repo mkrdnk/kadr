@@ -36,6 +36,36 @@ impl EditField {
         }
     }
 
+    pub(super) const fn remote_text_id(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Audio => "settings_audio_language",
+            Self::Download => "settings_download_limit",
+            Self::Upload => "settings_upload_limit",
+            Self::MaxPeers => "settings_max_peers",
+            Self::CacheLimit => "settings_cache_limit",
+            Self::Proxy => return None,
+        })
+    }
+
+    pub(super) fn accepts_remote_text(self, value: &str) -> bool {
+        match self {
+            Self::Audio => {
+                value.len() <= 35
+                    && value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            }
+            Self::MaxPeers => value.len() <= 4 && value.bytes().all(|byte| byte.is_ascii_digit()),
+            Self::Download | Self::Upload | Self::CacheLimit => {
+                value.len() <= 64
+                    && value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || matches!(byte, b',' | b'.'))
+            }
+            Self::Proxy => false,
+        }
+    }
+
     pub(super) const fn placeholder(self, language: Language) -> &'static str {
         match self {
             Self::Audio => language.text("Авто", "Auto"),
@@ -229,6 +259,8 @@ pub(super) enum Setting {
     Config,
     Application,
     Notices,
+    RemotePairing,
+    RemoteDevices,
     Reset(SettingsSection),
 }
 
@@ -255,6 +287,10 @@ impl Setting {
                 SettingsField::Proxy => language.text("Прокси", "Proxy"),
                 SettingsField::CacheLimit => language.text("Размер кэша", "Cache size"),
                 SettingsField::CacheFolder => language.text("Папка кэша", "Cache folder"),
+                SettingsField::RemoteEnabled => language.text("Доступ по сети", "Network access"),
+                SettingsField::RemoteInterface => {
+                    language.text("Сетевой интерфейс", "Network interface")
+                }
             },
             Self::Providers => language.text("Поставщики данных", "Data providers"),
             Self::Disk => language.text("Место на диске", "Disk space"),
@@ -267,6 +303,8 @@ impl Setting {
             Self::Notices => {
                 language.text("Лицензии сторонних компонентов", "Third-party licenses")
             }
+            Self::RemotePairing => language.text("Подключение пульта", "Pair a remote"),
+            Self::RemoteDevices => language.text("Связанные устройства", "Paired devices"),
             Self::Reset(_) => language.text("Сброс настроек раздела", "Reset section settings"),
         }
     }
@@ -313,6 +351,11 @@ impl Setting {
                 SettingsField::CacheFolder => {
                     language.text("каталог путь директория кеша", "path directory cache")
                 }
+                SettingsField::RemoteEnabled => language.text(
+                    "управление телефон включить http локальная сеть",
+                    "enable phone controller http local network",
+                ),
+                SettingsField::RemoteInterface => "Wi-Fi Ethernet IP",
                 SettingsField::Subtitles => "",
             },
             Self::Providers => language.text(
@@ -341,6 +384,8 @@ impl Setting {
                 "third party notices зависимости",
                 "third party notices dependencies",
             ),
+            Self::RemotePairing => language.text("QR PIN адрес код", "QR PIN address code"),
+            Self::RemoteDevices => language.text("отключить сеанс", "disconnect session"),
             Self::Reset(_) => language.text("по умолчанию сбросить", "restore defaults reset"),
         }
     }
@@ -384,6 +429,13 @@ pub(super) fn settings(section: SettingsSection) -> &'static [Setting] {
             ClearDownloads,
             ClearHistory,
             Setting::Reset(SettingsSection::Cache),
+        ],
+        SettingsSection::Remote => &[
+            Field(RemoteEnabled),
+            Field(RemoteInterface),
+            Setting::RemotePairing,
+            Setting::RemoteDevices,
+            Setting::Reset(SettingsSection::Remote),
         ],
         SettingsSection::About => &[Field(Theme), Field(Language), Application, Config, Notices],
     }

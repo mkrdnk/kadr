@@ -5,6 +5,8 @@ mod downloads;
 mod fields;
 mod layout;
 mod model;
+mod navigation;
+mod remote;
 
 pub use model::*;
 
@@ -15,7 +17,11 @@ use gpui::{
     Subscription, Window, point, px,
 };
 
-use crate::{Language, Palette, RateLimit, input::TextInput};
+use crate::{
+    Language, Palette, RateLimit,
+    input::TextInput,
+    spatial::{Direction, SpatialFocus},
+};
 use downloads::DownloadClearPreviewState;
 use fields::{Draft, EditField, Setting};
 
@@ -31,8 +37,10 @@ fn search_placeholder(language: Language) -> &'static str {
 enum Command {
     Change(SettingsChange),
     Action(SettingsAction),
+    Remote(SettingsRemoteIntent),
     Custom(EditField),
     Save(EditField),
+    ToggleRemoteInterfaces,
     Section(SettingsSection),
     Cancel,
     Confirm,
@@ -56,6 +64,7 @@ struct Editor {
     input: Entity<TextInput>,
     draft: Draft,
     _blur_listener: Subscription,
+    _remote_listeners: Option<(Subscription, Subscription)>,
 }
 
 struct Controls {
@@ -64,6 +73,7 @@ struct Controls {
     cancel: FocusHandle,
     confirm: FocusHandle,
     clear_old_cache: FocusHandle,
+    remote_interface_selector: FocusHandle,
     navigation: HashMap<SettingsSection, FocusHandle>,
     rows: HashMap<Setting, FocusHandle>,
     editors: HashMap<EditField, Editor>,
@@ -78,9 +88,12 @@ pub struct SettingsWindow {
     palette: Palette,
     keyboard_focus: bool,
     section: SettingsSection,
+    spatial: SpatialFocus,
     controls: Option<Controls>,
     query: String,
     scroll: ScrollHandle,
+    navigation_scroll: ScrollHandle,
+    confirmation_scroll: ScrollHandle,
     visible_rows: Vec<(usize, Setting)>,
     field_status: HashMap<SettingsField, SettingsStatus>,
     next_session: HashSet<SettingsField>,
@@ -89,6 +102,7 @@ pub struct SettingsWindow {
     next_download_clear_request: u64,
     custom: HashSet<EditField>,
     confirmation: Option<Confirmation>,
+    remote_interfaces_open: bool,
     return_focus: Option<FocusHandle>,
     focus_editor: Option<EditField>,
 }
@@ -106,9 +120,12 @@ impl SettingsWindow {
             palette: Palette::default(),
             keyboard_focus: false,
             section: SettingsSection::default(),
+            spatial: SpatialFocus::default(),
             controls: None,
             query: String::new(),
             scroll: ScrollHandle::new(),
+            navigation_scroll: ScrollHandle::new(),
+            confirmation_scroll: ScrollHandle::new(),
             visible_rows: Vec::new(),
             field_status: HashMap::new(),
             next_session: HashSet::new(),
@@ -117,6 +134,7 @@ impl SettingsWindow {
             next_download_clear_request: 0,
             custom: HashSet::new(),
             confirmation: None,
+            remote_interfaces_open: false,
             return_focus: None,
             focus_editor: None,
         }
@@ -133,6 +151,7 @@ impl SettingsWindow {
 
     /// Also used for deep links. Navigation clears an active search.
     pub fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        self.remote_interfaces_open = false;
         if self.section != section {
             self.section = section;
             cx.emit(SettingsIntent::SectionSelected(section));
@@ -152,6 +171,10 @@ impl SettingsWindow {
     /// Publish the acknowledged snapshot before reporting a successful result.
     /// An unrelated snapshot preserves any input the user is still editing.
     pub fn update_model(&mut self, model: SettingsModel, cx: &mut Context<Self>) {
+        if self.model.remote.status != model.remote.status {
+            self.action_status
+                .remove(&SettingsAction::CopyRemoteAddress);
+        }
         self.custom.retain(|edit| match edit {
             EditField::Download => self.model.values.download == model.values.download,
             EditField::Upload => self.model.values.upload == model.values.upload,
@@ -277,6 +300,7 @@ impl SettingsWindow {
             let value = input.read(cx).value();
             if view.query != value {
                 view.query = value.into();
+                view.remote_interfaces_open = false;
                 view.reset_scroll();
                 cx.notify();
             }
@@ -303,6 +327,15 @@ impl SettingsWindow {
                     if editor.input.read(cx).value() != editor.draft.baseline {
                         view.save(field, cx);
                     }
+                    if field.remote_text_id().is_some() {
+                        cx.notify();
+                    }
+                });
+                let remote_listeners = field.remote_text_id().map(|_| {
+                    (
+                        cx.on_focus(&focus, window, |_, _, cx| cx.notify()),
+                        cx.observe(&input, |_, _, cx| cx.notify()),
+                    )
                 });
                 let draft = Draft {
                     baseline,
@@ -314,6 +347,7 @@ impl SettingsWindow {
                         input,
                         draft,
                         _blur_listener: blur_listener,
+                        _remote_listeners: remote_listeners,
                     },
                 )
             })
@@ -325,6 +359,7 @@ impl SettingsWindow {
             cancel: cx.focus_handle().tab_stop(true),
             confirm: cx.focus_handle().tab_stop(true),
             clear_old_cache: cx.focus_handle().tab_stop(true),
+            remote_interface_selector: cx.focus_handle().tab_index(0).tab_stop(true),
             navigation,
             rows,
             editors,
@@ -388,6 +423,13 @@ impl SettingsWindow {
             SettingsAction::OpenConfig | SettingsAction::CopyConfigPath => {
                 self.model.config_path.is_some()
             }
+            SettingsAction::CopyRemoteAddress => {
+                self.model.values.remote_enabled
+                    && matches!(
+                        self.model.remote.status,
+                        SettingsRemoteStatus::Listening { .. }
+                    )
+            }
             _ => true,
         }
     }
@@ -430,6 +472,7 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) {
         self.return_focus = window.focused(cx);
+        self.confirmation_scroll.set_offset(point(px(0.), px(0.)));
         let controls = self.controls();
         let default_focus = match confirmation {
             Confirmation::CacheFolder { .. } => &controls.confirm,
@@ -437,6 +480,7 @@ impl SettingsWindow {
         };
         window.focus(default_focus);
         self.confirmation = Some(confirmation);
+        self.spatial.set_scope(navigation::CONFIRMATION_SCOPE);
         cx.notify();
     }
 
@@ -445,6 +489,8 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Confirmation> {
+        self.spatial.set_scope(navigation::SETTINGS_SCOPE);
+        self.spatial.clear(window);
         if let Some(focus) = self.return_focus.take() {
             window.focus(&focus);
         }
@@ -455,6 +501,9 @@ impl SettingsWindow {
     fn change(&mut self, change: SettingsChange, window: &mut Window, cx: &mut Context<Self>) {
         if !self.field_available(change.field()) {
             return;
+        }
+        if matches!(change, SettingsChange::RemoteInterface(_)) {
+            self.close_remote_interfaces(window, cx);
         }
         let custom = match &change {
             SettingsChange::Download(RateLimit::Paused | RateLimit::Unlimited) => {
@@ -515,7 +564,27 @@ impl SettingsWindow {
         }
     }
 
+    fn editor_visible(&self, edit: EditField) -> bool {
+        self.custom.contains(&edit)
+            || match edit {
+                EditField::Download => matches!(self.model.values.download, RateLimit::Bps(_)),
+                EditField::Upload => matches!(self.model.values.upload, RateLimit::Bps(_)),
+                EditField::CacheLimit => {
+                    matches!(self.model.values.cache_limit, SettingsCacheLimit::Fixed(_))
+                }
+                _ => true,
+            }
+    }
+
     fn dispatch(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirmation.is_some()
+            && !matches!(
+                command,
+                Command::Cancel | Command::Confirm | Command::ClearOldCache
+            )
+        {
+            return;
+        }
         match command {
             Command::Change(change) => self.change(change, window, cx),
             Command::Action(SettingsAction::ClearDownloads) => {
@@ -534,6 +603,11 @@ impl SettingsWindow {
                 _ => self.emit_action(action, cx),
             },
             Command::Action(_) => {}
+            Command::Remote(intent) => {
+                if self.remote_intent_available(intent) {
+                    cx.emit(SettingsIntent::Remote(intent));
+                }
+            }
             Command::Custom(edit) if self.field_available(edit.field()) => {
                 self.custom.insert(edit);
                 self.focus_editor = Some(edit);
@@ -541,6 +615,10 @@ impl SettingsWindow {
             }
             Command::Custom(_) => {}
             Command::Save(edit) => self.save(edit, cx),
+            Command::ToggleRemoteInterfaces => {
+                self.remote_interfaces_open = !self.remote_interfaces_open;
+                cx.notify();
+            }
             Command::Section(section) => self.select_section(section, cx),
             Command::Cancel => match self.close_confirmation(window, cx) {
                 Some(Confirmation::CacheFolder { .. }) => {
@@ -597,8 +675,10 @@ impl SettingsWindow {
             "escape" if self.confirmation.is_some() => {
                 self.dispatch(Command::Cancel, window, cx);
             }
+            "escape" if self.close_remote_interfaces(window, cx) => {}
             "escape" => cx.emit(SettingsIntent::Close),
             "tab" if self.confirmation.is_some() => {
+                self.spatial.clear(window);
                 let controls = self.controls();
                 let buttons: &[_] = match self.confirmation {
                     Some(Confirmation::CacheFolder { .. }) => &[
@@ -625,6 +705,7 @@ impl SettingsWindow {
                 window.focus(buttons[(index + step) % buttons.len()]);
             }
             "tab" => {
+                self.spatial.clear(window);
                 let previous = self.focused_row(window, cx);
                 if event.keystroke.modifiers.shift {
                     window.focus_prev();
@@ -652,23 +733,32 @@ impl SettingsWindow {
             {
                 self.focus_first_result(window, cx);
             }
-            "up" | "left" | "down" | "right" if self.confirmation.is_none() => {
+            "up" | "left" | "down" | "right" if !event.keystroke.modifiers.modified() => {
+                let direction = match event.keystroke.key.as_str() {
+                    "up" => Direction::Up,
+                    "left" => Direction::Left,
+                    "down" => Direction::Down,
+                    _ => Direction::Right,
+                };
                 let navigation = &self.controls().navigation;
-                let Some(index) = SettingsSection::ALL
-                    .iter()
-                    .position(|section| navigation[section].is_focused(window))
-                else {
+                if self.confirmation.is_none()
+                    && let Some(index) = SettingsSection::ALL
+                        .iter()
+                        .position(|section| navigation[section].is_focused(window))
+                {
+                    let count = SettingsSection::ALL.len();
+                    let offset = if matches!(direction, Direction::Up | Direction::Left) {
+                        count - 1
+                    } else {
+                        1
+                    };
+                    let next = SettingsSection::ALL[(index + offset) % count];
+                    self.spatial.clear(window);
+                    window.focus(&navigation[&next]);
+                    self.select_section(next, cx);
+                } else if !self.keyboard_navigate(direction, window, cx) {
                     return;
-                };
-                let count = SettingsSection::ALL.len();
-                let offset = if matches!(event.keystroke.key.as_str(), "up" | "left") {
-                    count - 1
-                } else {
-                    1
-                };
-                let next = SettingsSection::ALL[(index + offset) % count];
-                window.focus(&navigation[&next]);
-                self.select_section(next, cx);
+                }
             }
             "enter" if !event.is_held && self.confirmation.is_none() => {
                 let controls = self.controls();
@@ -687,6 +777,15 @@ impl SettingsWindow {
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    fn close_remote_interfaces(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !std::mem::take(&mut self.remote_interfaces_open) {
+            return false;
+        }
+        window.focus(&self.controls().remote_interface_selector);
+        cx.notify();
+        true
     }
 
     fn focus_first_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {

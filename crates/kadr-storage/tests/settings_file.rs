@@ -47,6 +47,94 @@ fn interface_language_is_independent_of_audio_and_survives_reopening() {
 }
 
 #[test]
+fn remote_preferences_round_trip_in_an_older_settings_file() {
+    let (_root, paths, file) = profile();
+    let mut store = Storage::open_default(&paths).unwrap();
+    let original = "# Existing profile\n[playback]\nplayer = 'vlc' # Keep me\n[tooling]\nfoo = 1\n";
+    fs::write(file.path(), original).unwrap();
+    let before = file.load_or_migrate(&mut store).unwrap();
+    assert!(!before.remote_enabled);
+    assert_eq!(before.remote_interface, None);
+    assert_eq!(fs::read_to_string(file.path()).unwrap(), original);
+
+    let interface = Some("wlp0s20f3".into());
+    file.patch_many(
+        &mut store,
+        &[
+            SettingsPatch::RemoteInterface(interface.clone()),
+            SettingsPatch::RemoteEnabled(true),
+        ],
+    )
+    .unwrap();
+    drop(store);
+
+    let mut store = Storage::open_default(&paths).unwrap();
+    let saved = file.load_or_migrate(&mut store).unwrap();
+    assert_eq!(
+        saved,
+        UserSettings {
+            remote_enabled: true,
+            remote_interface: interface.clone(),
+            ..before.clone()
+        }
+    );
+    assert!(
+        fs::read_to_string(file.path())
+            .unwrap()
+            .starts_with(original)
+    );
+    let disabled = file
+        .patch(&mut store, SettingsPatch::RemoteEnabled(false))
+        .unwrap();
+    assert!(!disabled.remote_enabled);
+    assert_eq!(disabled.remote_interface, interface);
+    file.patch(
+        &mut store,
+        SettingsPatch::ResetSection(SettingsSection::Remote),
+    )
+    .unwrap();
+    assert_eq!(file.read_existing().unwrap(), Some(before));
+}
+
+#[test]
+fn migration_preserves_the_previous_section_and_can_store_the_remote_section() {
+    let (_root, paths, _file) = profile();
+    let mut store = Storage::open_default(&paths).unwrap();
+    let before = store
+        .patch_app_state(AppStatePatch::SettingsSection(SettingsSection::Network))
+        .unwrap();
+    drop(store);
+    let db = Connection::open(paths.database_path()).unwrap();
+    db.execute_batch(
+        "ALTER TABLE app_state RENAME COLUMN settings_section TO next_section;
+         ALTER TABLE app_state ADD COLUMN settings_section TEXT NOT NULL DEFAULT 'playback'
+             CHECK(settings_section IN ('playback', 'catalog', 'network', 'cache', 'about'));
+         UPDATE app_state SET settings_section = next_section;
+         ALTER TABLE app_state DROP COLUMN next_section;
+         PRAGMA user_version = 20;",
+    )
+    .unwrap();
+    drop(db);
+
+    let mut store = Storage::open_default(&paths).unwrap();
+    assert_eq!(store.load_app_state().unwrap(), before);
+    store
+        .patch_app_state(AppStatePatch::SettingsSection(SettingsSection::Remote))
+        .unwrap();
+    drop(store);
+    assert_eq!(
+        Storage::open_default(&paths)
+            .unwrap()
+            .load_app_state()
+            .unwrap(),
+        AppState {
+            settings_section: SettingsSection::Remote,
+            ..before
+        },
+    );
+}
+
+#[test]
 fn fresh_profile_saves_the_initial_language() {
     let (_root, paths, file) = profile();
     let file = file.with_initial_language(Language::English);

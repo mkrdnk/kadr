@@ -5,9 +5,9 @@ use std::{
 };
 
 use gpui::{
-    AnimationExt, Context, Div, KeyDownEvent, MouseButton, ObjectFit, Render, RenderImage,
-    SharedString, Stateful, Window, div, img, linear_color_stop, linear_gradient, prelude::*, px,
-    rgb, rgba,
+    AnimationExt, Context, Div, FocusHandle, KeyDownEvent, MouseButton, ObjectFit, Render,
+    RenderImage, SharedString, Stateful, Window, div, img, linear_color_stop, linear_gradient,
+    prelude::*, px, rgb, rgba,
 };
 
 use super::{KadrView, UiEvent, icons::icon};
@@ -15,6 +15,7 @@ use super::{KadrView, UiEvent, icons::icon};
 mod controls;
 mod menus;
 mod mini;
+pub(super) mod remote;
 mod timeline;
 mod tracks;
 
@@ -426,6 +427,80 @@ impl KadrView {
         cx.notify();
     }
 
+    pub(super) fn return_player_to_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.player_expanded() {
+            self.collapse_player(window, cx);
+        }
+    }
+
+    pub(super) fn player_expanded(&self) -> bool {
+        self.player.as_ref().is_some_and(|player| player.expanded)
+    }
+
+    pub(super) fn expanded_player_title(&self) -> Option<&str> {
+        self.player
+            .as_ref()
+            .filter(|player| {
+                player.expanded
+                    && !player.media.id.is_empty()
+                    && !player.media.id.starts_with("source:")
+            })
+            .map(|player| player.media.title.as_str())
+    }
+
+    pub(super) fn player_menu_scope(&self) -> Option<SharedString> {
+        self.player
+            .as_ref()
+            .filter(|player| player.expanded)?
+            .menu
+            .map(|menu| menu.scope().into())
+    }
+
+    pub(super) fn player_control_focus(&self, id: &gpui::ElementId) -> Option<&FocusHandle> {
+        let gpui::ElementId::Name(name) = id else {
+            return None;
+        };
+        (name.as_ref() == "player-mute").then_some(&self.player.as_ref()?.volume_focus)
+    }
+
+    pub(super) fn back_from_player(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(player) = &mut self.player else {
+            return false;
+        };
+        if let Some(menu) = player.menu {
+            if menu.root() != menu {
+                player.menu = Some(menu.root());
+                window.focus(&player.menu_focus);
+            } else {
+                player.menu = None;
+                if let Some(trigger) = player
+                    .menu_trigger
+                    .take()
+                    .or_else(|| self.player_focus.clone())
+                {
+                    window.focus(&trigger);
+                }
+            }
+            cx.notify();
+        } else if player.scrub.take().is_some() {
+            cx.notify();
+        } else if window.is_fullscreen() {
+            self.fullscreen_player(window, cx);
+        } else {
+            self.end_player_from_controls(window, cx);
+        }
+        true
+    }
+
+    fn end_player_from_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.player.as_ref().is_some_and(|player| player.completed) {
+            self.collapse_player(window, cx);
+            self.dismiss_player(cx);
+        } else {
+            cx.emit(UiEvent::Stop);
+        }
+    }
+
     fn player_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(player) = self.player.as_mut() else {
             return;
@@ -435,6 +510,7 @@ impl KadrView {
         cx.notify();
         let key = event.keystroke.key.as_str();
         if key == "tab" {
+            self.spatial.clear(window);
             if event.keystroke.modifiers.shift {
                 window.focus_prev();
             } else {
@@ -656,7 +732,8 @@ impl KadrView {
         });
         let state = &player.state;
         let active = !player.completed && !state.failed && !self.model.session_stopping;
-        let controls = !active
+        let controls = self.spatial.is_active()
+            || !active
             || state.paused
             || state.buffering
             || state.seeking
@@ -716,7 +793,8 @@ impl KadrView {
             .text_color(rgb(0xf5f5f5))
             .text_size(px(13.))
             .on_key_down(cx.listener(Self::player_key))
-            .capture_any_mouse_down(cx.listener(|view, _, _, cx| {
+            .capture_any_mouse_down(cx.listener(|view, _, window, cx| {
+                view.spatial.clear(window);
                 super::set_keyboard_focus(&mut view.keyboard_focus, false, cx);
             }))
             .child(self.video_surface(player))
@@ -825,16 +903,18 @@ impl KadrView {
                             .child(label)
                             .when(retry, |status| {
                                 status.child(
-                                    self.player_button(
-                                        "player-retry",
-                                        "retry",
-                                        language.text("Повторить", "Retry"),
+                                    self.player_control(
+                                        self.player_button(
+                                            "player-retry",
+                                            "retry",
+                                            language.text("Повторить", "Retry"),
+                                            true,
+                                        )
+                                        .occlude(),
                                         true,
-                                    )
-                                    .occlude()
-                                    .on_click(cx.listener(
-                                        move |_, _, _, cx| cx.emit(UiEvent::RetryPlayer(id)),
-                                    )),
+                                        move |_, _, cx| cx.emit(UiEvent::RetryPlayer(id)),
+                                        cx,
+                                    ),
                                 )
                             })
                             .when_some(countdown, |status, seconds| {
@@ -845,23 +925,27 @@ impl KadrView {
                                         language.text("с", "s")
                                     ))
                                     .child(
-                                        self.player_button(
-                                            "autoplay-cancel",
-                                            "close",
-                                            language
-                                                .text("Отменить автопереход", "Cancel autoplay"),
+                                        self.player_control(
+                                            self.player_button(
+                                                "autoplay-cancel",
+                                                "close",
+                                                language.text(
+                                                    "Отменить автопереход",
+                                                    "Cancel autoplay",
+                                                ),
+                                                true,
+                                            )
+                                            .occlude(),
                                             true,
-                                        )
-                                        .occlude()
-                                        .on_click(
-                                            cx.listener(|view, _, _, cx| {
+                                            |view, _, cx| {
                                                 if let Some(player) = &mut view.player {
                                                     player.autoplay = None;
                                                     player.autoplay_deadline = None;
                                                     player.autoplay_cancelled = true;
                                                     cx.notify();
                                                 }
-                                            }),
+                                            },
+                                            cx,
                                         ),
                                     )
                             })
@@ -899,37 +983,49 @@ impl KadrView {
                             .bg(rgba(0x000000a6))
                             .opacity(center_opacity)
                             .when(center_visible, |button| {
-                                button
-                                    .occlude()
-                                    .cursor_pointer()
-                                    .tab_stop(true)
-                                    .hover(|style| style.bg(rgba(0x000000ca)))
-                                    .focus(|style| style.border_1().border_color(rgba(0xffffff85)))
-                                    .active(|style| style.bg(rgba(0x000000e0)))
-                                    .on_click(cx.listener(|view, _, _, cx| {
+                                self.player_control(
+                                    button
+                                        .occlude()
+                                        .cursor_pointer()
+                                        .tab_stop(true)
+                                        .hover(|style| style.bg(rgba(0x000000ca)))
+                                        .focus(|style| {
+                                            style.border_1().border_color(rgba(0xffffff85))
+                                        })
+                                        .active(|style| style.bg(rgba(0x000000e0))),
+                                    true,
+                                    |view, _, cx| {
                                         view.perform_player_action(PlayerAction::TogglePause, cx)
-                                    }))
+                                    },
+                                    cx,
+                                )
                             }),
                     ),
             );
         }
         if !controls && opacity == 0. {
-            return screen;
+            return self.spatial_actions(screen, cx);
         }
         let top = self.top_controls(player, inset, window, cx);
         let bottom = self.bottom_controls(player, active, width, inset, window, cx);
-        screen.child(
-            div()
-                .absolute()
-                .inset_0()
-                .opacity(opacity)
-                .child(gradient(true))
-                .child(gradient(false))
-                .child(top)
-                .child(bottom)
-                .when_some(player.menu, |screen, menu| {
-                    screen.child(self.player_menu(player, menu, inset, window, cx))
-                }),
+        self.spatial_actions(
+            screen.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(opacity)
+                    .child(gradient(true))
+                    .child(gradient(false))
+                    .child(top)
+                    .child(bottom)
+                    .when_some(player.menu, |screen, menu| {
+                        screen.child(self.spatial.scoped(
+                            menu.scope(),
+                            self.player_menu(player, menu, inset, window, cx),
+                        ))
+                    }),
+            ),
+            cx,
         )
     }
 

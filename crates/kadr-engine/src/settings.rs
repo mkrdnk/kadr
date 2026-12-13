@@ -26,6 +26,9 @@ pub struct UserSettings {
     pub downloads_directory: Option<PathBuf>,
     pub catalog_enabled: bool,
     pub catalog_proxy: Option<String>,
+    pub remote_enabled: bool,
+    /// Opaque interface key. None lets the runtime choose an interface.
+    pub remote_interface: Option<String>,
 }
 
 impl fmt::Debug for UserSettings {
@@ -61,6 +64,8 @@ impl From<kadr_storage::UserSettings> for UserSettings {
             downloads_directory: value.downloads_directory,
             catalog_enabled: value.catalog_enabled,
             catalog_proxy: value.catalog_proxy,
+            remote_enabled: value.remote_enabled,
+            remote_interface: value.remote_interface,
         }
     }
 }
@@ -112,6 +117,8 @@ pub enum SettingsPatch {
         directory: Option<PathBuf>,
         expected_effective_directory: PathBuf,
     },
+    RemoteEnabled(bool),
+    RemoteInterface(Option<String>),
     ResetSection(SettingsSection),
 }
 
@@ -150,6 +157,8 @@ impl SettingsPatch {
             | Self::CacheDirectoryWithCleanup { directory, .. } => {
                 Storage::CacheDirectory(directory)
             }
+            Self::RemoteEnabled(enabled) => Storage::RemoteEnabled(enabled),
+            Self::RemoteInterface(interface) => Storage::RemoteInterface(interface),
             Self::ResetSection(section) => Storage::ResetSection(section),
         }
     }

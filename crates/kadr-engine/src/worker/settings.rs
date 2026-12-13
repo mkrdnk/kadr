@@ -646,3 +646,114 @@ fn settings_error(language: Language, error: &StorageError) -> String {
     }
     .into()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, time::Duration};
+
+    use futures_channel::mpsc::UnboundedReceiver;
+    use futures_util::StreamExt as _;
+
+    use crate::{Command, Engine, EngineDirectories, Event, SettingsPatch, SettingsResult};
+
+    fn start(root: &Path) -> (Engine, UnboundedReceiver<Event>) {
+        Engine::start_with_directories(EngineDirectories {
+            data_directory: root.join("data"),
+            config_directory: root.join("config"),
+            cache_directory: root.join("cache"),
+        })
+        .unwrap()
+    }
+
+    async fn wait<T>(
+        events: &mut UnboundedReceiver<Event>,
+        mut select: impl FnMut(Event) -> Option<T>,
+    ) -> T {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while let Some(event) = events.next().await {
+                if let Some(value) = select(event) {
+                    return value;
+                }
+            }
+            panic!("engine event stream closed");
+        })
+        .await
+        .expect("engine settings event")
+    }
+
+    async fn patch(
+        engine: &mut Engine,
+        events: &mut UnboundedReceiver<Event>,
+        request: u64,
+        patch: SettingsPatch,
+    ) -> SettingsResult {
+        assert!(engine.dispatch(Command::PatchSettings { request, patch }));
+        wait(events, |event| match event {
+            Event::SettingsResult(result) if result.request == request => Some(result),
+            _ => None,
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn remote_settings_commands_acknowledge_written_values_and_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut engine, mut events) = start(directory.path());
+        let initial = wait(&mut events, |event| match event {
+            Event::SettingsState(state) => Some(state),
+            _ => None,
+        })
+        .await;
+        assert!(!initial.effective.remote_enabled);
+        assert_eq!(initial.effective.remote_interface, None);
+        let selected = Some("en0".into());
+        let interface = patch(
+            &mut engine,
+            &mut events,
+            1,
+            SettingsPatch::RemoteInterface(selected.clone()),
+        )
+        .await;
+        assert_eq!(interface.result, Ok(()));
+        assert_eq!(interface.state.effective.remote_interface, selected);
+        assert!(!interface.state.effective.remote_enabled);
+        let enabled = patch(
+            &mut engine,
+            &mut events,
+            2,
+            SettingsPatch::RemoteEnabled(true),
+        )
+        .await;
+        assert_eq!(enabled.result, Ok(()));
+        assert!(enabled.state.effective.remote_enabled);
+        let rejected = patch(
+            &mut engine,
+            &mut events,
+            3,
+            SettingsPatch::RemoteInterface(Some(String::new())),
+        )
+        .await;
+        assert!(rejected.result.is_err());
+        assert_eq!(rejected.state, enabled.state);
+        assert!(engine.join());
+
+        let (mut engine, mut events) = start(directory.path());
+        let restarted = wait(&mut events, |event| match event {
+            Event::SettingsState(state) => Some(state),
+            _ => None,
+        })
+        .await;
+        assert_eq!(restarted, enabled.state);
+        let disabled = patch(
+            &mut engine,
+            &mut events,
+            4,
+            SettingsPatch::RemoteEnabled(false),
+        )
+        .await;
+        assert_eq!(disabled.result, Ok(()));
+        assert!(!disabled.state.effective.remote_enabled);
+        assert_eq!(disabled.state.effective.remote_interface, selected);
+        assert!(engine.join());
+    }
+}

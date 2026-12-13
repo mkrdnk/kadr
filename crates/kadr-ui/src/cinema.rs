@@ -29,7 +29,12 @@ impl KadrView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(inputs.home_search.clone()))
+                    .child(self.spatial_input(
+                        div().id("home-title-input").flex_1().min_w_0(),
+                        &inputs.home_search,
+                        true,
+                        cx,
+                    ))
                     .child(self.button(
                         "home-search",
                         self.language().text("Найти", "Find"),
@@ -154,21 +159,15 @@ impl KadrView {
                         .grid()
                         .grid_cols(layout.columns as u16)
                         .gap(px(14.))
-                        .children(
-                            titles
-                                .take(layout.columns)
-                                .enumerate()
-                                .map(|(index, title)| {
-                                    self.cinema_card(
-                                        &title.media,
-                                        index,
-                                        layout.card_width(),
-                                        true,
-                                        UiEvent::OpenDownloadedMedia(title.media.id.clone()),
-                                        cx,
-                                    )
-                                }),
-                        ),
+                        .children(titles.take(layout.columns).map(|title| {
+                            self.cinema_card(
+                                &title.media,
+                                layout.card_width(),
+                                true,
+                                UiEvent::OpenDownloadedMedia(title.media.id.clone()),
+                                cx,
+                            )
+                        })),
                 ),
         )
     }
@@ -363,25 +362,27 @@ impl KadrView {
                 )
             })
             .child(
-                div()
-                    .id("resume-rail")
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .items_start()
-                    .gap_3()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.resume_scroll)
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                        let direction = match event.keystroke.key.as_str() {
-                            "left" => -1,
-                            "right" => 1,
-                            _ => return,
-                        };
-                        cx.stop_propagation();
-                        this.run_command(&Command::ScrollResume(direction), cx);
-                    }))
-                    .children(rows.iter().map(|row| self.resume_card(row, card_width, cx))),
+                self.spatial.scroll(
+                    div()
+                        .id("resume-rail")
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .items_start()
+                        .gap_3()
+                        .overflow_x_scroll()
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                            let direction = match event.keystroke.key.as_str() {
+                                "left" => -1,
+                                "right" => 1,
+                                _ => return,
+                            };
+                            cx.stop_propagation();
+                            this.run_command(&Command::ScrollResume(direction), cx);
+                        }))
+                        .children(rows.iter().map(|row| self.resume_card(row, card_width, cx))),
+                    &self.resume_scroll,
+                ),
             )
     }
 
@@ -540,7 +541,6 @@ impl KadrView {
                                 // Each row has a distinct ID scope.
                                 div().id((section.id(), index)).child(self.cinema_card(
                                     media,
-                                    index,
                                     layout.card_width(),
                                     true,
                                     UiEvent::OpenMedia(media.id.clone()),
@@ -567,7 +567,6 @@ impl KadrView {
     pub(super) fn cinema_card(
         &self,
         media: &MediaCard,
-        index: usize,
         width: f32,
         show_kind: bool,
         event: UiEvent,
@@ -575,21 +574,26 @@ impl KadrView {
     ) -> Stateful<Div> {
         let palette = self.palette;
         let enabled = self.accepts(&event);
-        self.poster_action(("cinema-card", index), Command::Emit(event), enabled, cx)
-            .child(self.cinema_poster(media, width))
-            .child(poster_title(media.title.clone()).mt_2())
-            .when_some(
-                card_metadata(self.language(), media, show_kind),
-                |card, metadata| {
-                    card.child(
-                        div()
-                            .mt_1()
-                            .text_size(px(10.))
-                            .text_color(rgb(palette.muted))
-                            .child(metadata),
-                    )
-                },
-            )
+        self.poster_action(
+            (ElementId::from("cinema-card"), media.id.clone()),
+            Command::Emit(event),
+            enabled,
+            cx,
+        )
+        .child(self.cinema_poster(media, width))
+        .child(poster_title(media.title.clone()).mt_2())
+        .when_some(
+            card_metadata(self.language(), media, show_kind),
+            |card, metadata| {
+                card.child(
+                    div()
+                        .mt_1()
+                        .text_size(px(10.))
+                        .text_color(rgb(palette.muted))
+                        .child(metadata),
+                )
+            },
+        )
     }
 
     pub(super) fn cinema_poster(&self, media: &MediaCard, width: f32) -> Div {

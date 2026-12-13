@@ -385,6 +385,14 @@ impl CatalogState {
 }
 
 impl KadrView {
+    pub(super) fn catalog_filter_open(&self) -> Option<MediaKind> {
+        let kind = super::catalog_kind(self.page())?;
+        (!self.detail_open
+            && self.detail_preview.is_none()
+            && self.catalogs.listing(kind).menu.is_some())
+        .then_some(kind)
+    }
+
     pub(super) fn render_catalog_page(
         &mut self,
         section: Section,
@@ -470,10 +478,9 @@ impl KadrView {
                                     .enumerate()
                                     .skip(start)
                                     .take(layout.columns)
-                                    .map(|(index, media)| {
+                                    .map(|(_, media)| {
                                         this.cinema_card(
                                             media,
-                                            index,
                                             layout.card_width(),
                                             false,
                                             UiEvent::OpenMedia(media.id.clone()),
@@ -484,13 +491,19 @@ impl KadrView {
                     } else {
                         this.catalog_feedback(kind, enabled, cx).pb(px(48.))
                     };
-                    scroll_list_item(
-                        page(palette, layout).pt_0().pb_0().child(row),
-                        index,
-                        &scroll_for_row,
-                        cx,
-                    )
-                    .into_any_element()
+                    this.spatial
+                        .virtual_row(
+                            "catalog-list",
+                            &scroll_for_row,
+                            index,
+                            scroll_list_item(
+                                page(palette, layout).pt_0().pb_0().child(row),
+                                index,
+                                &scroll_for_row,
+                                cx,
+                            ),
+                        )
+                        .into_any_element()
                 })
                 .unwrap_or_else(|_| div().into_any_element())
             })
@@ -572,7 +585,10 @@ impl KadrView {
                     .child(filters),
             )
             .when(enabled && listing.menu.is_some(), |page| {
-                page.child(self.catalog_filters(kind, cx))
+                page.child(self.spatial.scoped(
+                    super::remote_navigation::CATALOG_FILTER,
+                    self.catalog_filters(kind, cx),
+                ))
             })
     }
 
@@ -635,7 +651,10 @@ impl KadrView {
                 ));
             }
         }
-        let mut panel = tonal_panel(palette).items_start().mt_3().child(options);
+        let mut panel = tonal_panel(palette)
+            .items_start()
+            .mt_3()
+            .child(self.spatial_scroll(options));
         if menu == FilterMenu::Genres {
             let message = match &listing.genres_status {
                 GenresStatus::Loading => {

@@ -14,6 +14,19 @@ impl Menu {
         }
     }
 
+    pub(super) fn scope(self) -> &'static str {
+        match self {
+            Self::Audio => "player-audio",
+            Self::Subtitles => "player-subtitles",
+            Self::Settings => "player-settings",
+            Self::Speed => "player-speed",
+            Self::Scale => "player-scale",
+            Self::Info => "player-info",
+            Self::Captions => "player-caption-size",
+            Self::Episodes => "player-episodes",
+        }
+    }
+
     fn title(self, language: crate::Language) -> &'static str {
         match self {
             Self::Audio => language.text("Аудиодорожки", "Audio tracks"),
@@ -85,8 +98,8 @@ impl KadrView {
             .id(("player-popover-body", menu as usize))
             .max_h(px((available - 62.).clamp(1., 282.)))
             .overflow_y_scroll();
-        let submenu = |target: Menu, glyph, value: Option<String>| {
-            div()
+        let submenu = |target: Menu, glyph, value: Option<String>, cx: &mut Context<Self>| {
+            let item = div()
                 .id(("submenu", target as usize))
                 .h(px(42.))
                 .px_2()
@@ -115,8 +128,11 @@ impl KadrView {
                             .child(value),
                     )
                 })
-                .child(icon("chevron", 15., 0xbababa))
-                .on_click(cx.listener(move |view, _, window, cx| {
+                .child(icon("chevron", 15., 0xbababa));
+            self.player_control(
+                item,
+                true,
+                move |view, window, cx| {
                     if let Some(player) = &mut view.player {
                         player.menu = Some(target);
                     }
@@ -124,33 +140,41 @@ impl KadrView {
                         window.focus(&player.menu_focus);
                     }
                     cx.notify();
-                }))
+                },
+                cx,
+            )
         };
         let select = |id: ElementId,
                       label: String,
                       detail: Option<String>,
                       selected,
                       enabled,
-                      action: PlayerAction| {
+                      action: PlayerAction,
+                      cx: &mut Context<Self>| {
             menu_item(id, label, detail, selected, enabled).when(enabled, |item| {
-                item.on_click(cx.listener(move |view, _, window, cx| {
-                    if let Some(player) = &mut view.player
-                        && !matches!(
-                            action,
-                            PlayerAction::Speed(_) | PlayerAction::CaptionScale(_)
-                        )
-                    {
-                        player.menu = None;
-                        if let Some(focus) = player
-                            .menu_trigger
-                            .take()
-                            .or_else(|| view.player_focus.clone())
+                self.player_control(
+                    item,
+                    true,
+                    move |view, window, cx| {
+                        if let Some(player) = &mut view.player
+                            && !matches!(
+                                action,
+                                PlayerAction::Speed(_) | PlayerAction::CaptionScale(_)
+                            )
                         {
-                            window.focus(&focus);
+                            player.menu = None;
+                            if let Some(focus) = player
+                                .menu_trigger
+                                .take()
+                                .or_else(|| view.player_focus.clone())
+                            {
+                                window.focus(&focus);
+                            }
                         }
-                    }
-                    view.perform_player_action(action.clone(), cx);
-                }))
+                        view.perform_player_action(action.clone(), cx);
+                    },
+                    cx,
+                )
             })
         };
         match menu {
@@ -175,10 +199,15 @@ impl KadrView {
                                 enabled,
                             )
                             .when(enabled, |item| {
-                                item.on_click(cx.listener(move |view, _, window, cx| {
-                                    view.collapse_player(window, cx);
-                                    cx.emit(event.clone());
-                                }))
+                                self.player_control(
+                                    item,
+                                    true,
+                                    move |view, window, cx| {
+                                        view.collapse_player(window, cx);
+                                        cx.emit(event.clone());
+                                    },
+                                    cx,
+                                )
                             }),
                         );
                     }
@@ -197,6 +226,7 @@ impl KadrView {
                             .any(|track| track.subtitle && track.selected),
                         true,
                         PlayerAction::Subtitle(None),
+                        cx,
                     ));
                 }
                 let tracks: Vec<_> = state
@@ -226,6 +256,7 @@ impl KadrView {
                         track.selected,
                         true,
                         action,
+                        cx,
                     ));
                 }
                 if subtitles {
@@ -243,6 +274,7 @@ impl KadrView {
                             false,
                             !pending,
                             PlayerAction::TorrentSubtitle(*id),
+                            cx,
                         ));
                     }
                 }
@@ -250,12 +282,13 @@ impl KadrView {
             Menu::Settings => {
                 if let Some(speed) = state.speed.filter(|_| !player.completed) {
                     options =
-                        options.child(submenu(Menu::Speed, "clock", Some(format!("{speed}×"))));
+                        options.child(submenu(Menu::Speed, "clock", Some(format!("{speed}×")), cx));
                 }
                 options = options.child(submenu(
                     Menu::Scale,
                     "maximize",
                     Some(scale_label(player.scale, language).into()),
+                    cx,
                 ));
                 if let Some(size) = state.caption_scale.filter(|_| {
                     !player.completed && state.tracks.iter().any(|track| track.subtitle)
@@ -264,9 +297,10 @@ impl KadrView {
                         Menu::Captions,
                         "captions",
                         Some(format!("{:.0}%", size * 100.)),
+                        cx,
                     ));
                 }
-                options = options.child(submenu(Menu::Info, "info", None));
+                options = options.child(submenu(Menu::Info, "info", None, cx));
             }
             _ => match menu {
                 Menu::Speed | Menu::Captions => {
@@ -300,31 +334,32 @@ impl KadrView {
                             }),
                             true,
                             action,
+                            cx,
                         ));
                     }
                 }
                 Menu::Scale => {
                     for scale in [Scale::Fit, Scale::Fill, Scale::Stretch] {
                         let label = scale_label(scale, language);
-                        options = options.child(
+                        options = options.child(self.player_control(
                             menu_item(
                                 ("scale", scale as usize),
                                 label,
                                 None,
                                 scale == player.scale,
                                 true,
-                            )
-                            .on_click(cx.listener(
-                                move |view, _, _, cx| {
-                                    if let Some(player) = &mut view.player {
-                                        player.scale = scale;
-                                        view.player_scale = scale;
-                                        cx.emit(UiEvent::SetPlayerScale(scale as u8));
-                                        cx.notify();
-                                    }
-                                },
-                            )),
-                        );
+                            ),
+                            true,
+                            move |view, _, cx| {
+                                if let Some(player) = &mut view.player {
+                                    player.scale = scale;
+                                    view.player_scale = scale;
+                                    cx.emit(UiEvent::SetPlayerScale(scale as u8));
+                                    cx.notify();
+                                }
+                            },
+                            cx,
+                        ));
                     }
                 }
                 Menu::Info => {
@@ -382,19 +417,21 @@ impl KadrView {
                     .px_1()
                     .when(menu.root() != menu, |header| {
                         header.child(
-                            div()
-                                .id("player-popover-back")
-                                .size(px(34.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .tab_stop(true)
-                                .hover(|style| style.bg(rgba(0xffffff12)))
-                                .focus(|style| style.bg(rgba(0xffffff22)))
-                                .child(icon("back", 20., 0xf5f5f5))
-                                .on_click(cx.listener(|view, _, window, cx| {
+                            self.player_control(
+                                div()
+                                    .id("player-popover-back")
+                                    .size(px(34.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .tab_stop(true)
+                                    .hover(|style| style.bg(rgba(0xffffff12)))
+                                    .focus(|style| style.bg(rgba(0xffffff22)))
+                                    .child(icon("back", 20., 0xf5f5f5)),
+                                true,
+                                |view, window, cx| {
                                     if let Some(player) = &mut view.player {
                                         player.menu = Some(Menu::Settings);
                                     }
@@ -402,7 +439,9 @@ impl KadrView {
                                         window.focus(focus);
                                     }
                                     cx.notify();
-                                })),
+                                },
+                                cx,
+                            ),
                         )
                     })
                     .child(
@@ -414,7 +453,7 @@ impl KadrView {
                             .child(menu.title(language)),
                     ),
             )
-            .child(options.with_animation(
+            .child(self.spatial_scroll(options).with_animation(
                 ("player-menu-transition", menu as usize),
                 gpui::Animation::new(FADE),
                 |body, progress| body.opacity(0.55 + progress * 0.45),

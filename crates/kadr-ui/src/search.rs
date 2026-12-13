@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui::{Entity, FontWeight, Task};
+use gpui::{App, Entity, Focusable, FontWeight, Task};
 
 use super::{
     cinema::{Layout, page},
@@ -97,6 +97,54 @@ impl KadrView {
         })
     }
 
+    pub(super) fn update_remote_search_query(
+        &mut self,
+        field: super::remote_navigation::RemoteField,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        use super::remote_navigation::RemoteField::{PageSearch, QuickSearch};
+        // Apply this before a following SubmitText can arrive in the same effect cycle.
+        match field {
+            QuickSearch => self.search_text_changed(Surface::Quick, text, cx),
+            PageSearch => self.search_text_changed(Surface::Page, text, cx),
+            _ => cx.notify(),
+        }
+    }
+
+    pub(super) fn observe_form_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(inputs) = &self.inputs else {
+            return;
+        };
+        for input in [&inputs.home_search, &inputs.season, &inputs.episode] {
+            self.search
+                .subscriptions
+                .push(cx.observe(input, |_, _, cx| cx.notify()));
+            let handle = input.read(cx).focus_handle(cx);
+            self.search
+                .subscriptions
+                .push(cx.on_focus(&handle, window, |_, _, cx| cx.notify()));
+            self.search
+                .subscriptions
+                .push(cx.on_blur(&handle, window, |_, _, cx| cx.notify()));
+        }
+    }
+
+    pub(super) fn shell_text_focused(&self, window: &Window, cx: &App) -> bool {
+        self.inputs.as_ref().is_some_and(|inputs| {
+            [
+                &inputs.home_search,
+                &inputs.quick_search,
+                &inputs.page_search,
+                &inputs.season,
+                &inputs.episode,
+            ]
+            .into_iter()
+            .chain(self.source_dialog.title.as_ref())
+            .any(|entity| entity.read(cx).focus_handle(cx).is_focused(window))
+        })
+    }
+
     pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.focus = false;
         if self.search.quick_open {
@@ -163,7 +211,7 @@ impl KadrView {
         })
     }
 
-    fn search_shortcut(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn search_shortcut(&mut self, cx: &mut Context<Self>) {
         if self.search_page_visible() && !self.modal_active() {
             self.search.focus = true;
             cx.notify();
@@ -446,12 +494,12 @@ impl KadrView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.search_input(Surface::Page).unwrap().clone()),
-                    )
+                    .child(self.spatial_input(
+                        div().id("page-title-input").flex_1().min_w_0(),
+                        self.search_input(Surface::Page).unwrap(),
+                        true,
+                        cx,
+                    ))
                     .child(self.button(
                         "page-search-submit",
                         self.language().text("Найти", "Find"),
@@ -477,10 +525,9 @@ impl KadrView {
                         .grid_cols(layout.columns as u16)
                         .gap_x(px(14.))
                         .gap_y(px(24.))
-                        .children(query.results.iter().enumerate().map(|(index, media)| {
+                        .children(query.results.iter().map(|media| {
                             self.cinema_card(
                                 media,
-                                index,
                                 layout.card_width(),
                                 true,
                                 UiEvent::OpenMedia(media.id.clone()),
@@ -490,13 +537,15 @@ impl KadrView {
                 )
             });
         div().size_full().flex().flex_col().child(header).child(
-            div()
-                .id("title-search-results")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.search.page_scroll)
-                .child(results),
+            self.spatial.scroll(
+                div()
+                    .id("title-search-results")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(results),
+                &self.search.page_scroll,
+            ),
         )
     }
 
@@ -541,12 +590,12 @@ impl KadrView {
             .h(px(56.))
             .px(px(16.))
             .child(icon("search", 20., palette.muted))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.search_input(Surface::Quick).unwrap().clone()),
-            )
+            .child(self.spatial_input(
+                div().id("quick-title-input").flex_1().min_w_0(),
+                self.search_input(Surface::Quick).unwrap(),
+                true,
+                cx,
+            ))
             .child(self.button(
                 "quick-search-submit",
                 self.language().text("Найти", "Find"),
@@ -557,7 +606,6 @@ impl KadrView {
             ));
         let content = div()
             .id("search-suggestions")
-            .track_scroll(&self.search.suggestions_scroll)
             .overflow_y_scroll()
             .px(px(7.))
             .pb(px(8.))
@@ -570,38 +618,43 @@ impl KadrView {
                     let selected = self.search.selected == Some(index);
                     let event = UiEvent::OpenMedia(media.id.clone());
                     let enabled = self.accepts(&event);
-                    self.action(("search-result", index), Command::Emit(event), enabled, cx)
-                        .flex()
-                        .items_center()
-                        .gap(px(11.))
-                        .h(px(58.))
-                        .px(px(9.))
-                        .when(enabled, |row| {
-                            row.hover(move |style| {
-                                style.bg(rgb(if selected {
-                                    palette.selected_hover
-                                } else {
-                                    palette.hover
-                                }))
-                            })
+                    self.action(
+                        (ElementId::from("search-result"), media.id.clone()),
+                        Command::Emit(event),
+                        enabled,
+                        cx,
+                    )
+                    .flex()
+                    .items_center()
+                    .gap(px(11.))
+                    .h(px(58.))
+                    .px(px(9.))
+                    .when(enabled, |row| {
+                        row.hover(move |style| {
+                            style.bg(rgb(if selected {
+                                palette.selected_hover
+                            } else {
+                                palette.hover
+                            }))
                         })
-                        .when(selected, |row| row.bg(rgb(palette.selected)))
-                        .child(self.cinema_poster(media, 31.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(media.title.clone()),
-                                )
-                                .child(body(
-                                    palette,
-                                    super::cinema::metadata(self.language(), media),
-                                )),
-                        )
+                    })
+                    .when(selected, |row| row.bg(rgb(palette.selected)))
+                    .child(self.cinema_poster(media, 31.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(media.title.clone()),
+                            )
+                            .child(body(
+                                palette,
+                                super::cinema::metadata(self.language(), media),
+                            )),
+                    )
                 },
             ));
         let footer = div()
@@ -634,7 +687,8 @@ impl KadrView {
             height,
             (640., 480.),
             header,
-            content,
+            self.spatial
+                .scroll(content, &self.search.suggestions_scroll),
             footer,
         )
     }

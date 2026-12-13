@@ -28,22 +28,17 @@ impl KadrView {
             .items_center()
             .gap_2()
             .on_hover(cx.listener(|view, hovered, _, cx| view.set_overlay_hover(1, *hovered, cx)))
-            .child(
+            .child(self.player_control(
                 self.player_button(
                     "player-back",
                     "back",
                     language.text("Вернуться и завершить просмотр", "Back and end playback"),
                     true,
-                )
-                .on_click(cx.listener(|view, _, window, cx| {
-                    if view.player.as_ref().is_some_and(|p| p.completed) {
-                        view.collapse_player(window, cx);
-                        view.dismiss_player(cx);
-                    } else {
-                        cx.emit(UiEvent::Stop);
-                    }
-                })),
-            )
+                ),
+                true,
+                Self::end_player_from_controls,
+                cx,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -109,24 +104,24 @@ impl KadrView {
                     !player.completed,
                 )
                 .when(!player.completed, |button| {
-                    button.on_click(
-                        cx.listener(|view, _, window, cx| view.collapse_player(window, cx)),
-                    )
+                    self.player_control(button, true, Self::collapse_player, cx)
                 }),
             )
             .when(client_chrome && window_controls.minimize, |top| {
-                top.child(
+                top.child(self.player_control(
                     self.player_button(
                         "player-window-minimize",
                         "minimize",
                         language.text("Свернуть окно", "Minimize window"),
                         true,
-                    )
-                    .on_click(|_, window, _| window.minimize_window()),
-                )
+                    ),
+                    false,
+                    |_, window, _| window.minimize_window(),
+                    cx,
+                ))
             })
             .when(client_chrome && window_controls.maximize, |top| {
-                top.child(
+                top.child(self.player_control(
                     self.player_button(
                         "player-window-maximize",
                         if window.is_maximized() {
@@ -140,20 +135,24 @@ impl KadrView {
                             language.text("Развернуть окно", "Maximize window")
                         },
                         true,
-                    )
-                    .on_click(|_, window, _| window.zoom_window()),
-                )
+                    ),
+                    false,
+                    |_, window, _| window.zoom_window(),
+                    cx,
+                ))
             })
             .when(client_chrome, |top| {
-                top.child(
+                top.child(self.player_control(
                     self.player_button(
                         "player-window-close",
                         "close",
                         language.text("Закрыть окно", "Close window"),
                         true,
-                    )
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(Quit), cx)),
-                )
+                    ),
+                    false,
+                    |_, window, cx| window.dispatch_action(Box::new(Quit), cx),
+                    cx,
+                ))
             })
     }
 
@@ -213,20 +212,22 @@ impl KadrView {
         if let Some(next) = &self.model.next_episode {
             let id = next.id.clone();
             let enabled = self.model.can_play_next_episode(&id);
-            row =
-                row.child(
-                    self.player_button(
-                        "player-next",
-                        "next",
-                        language.text("Следующая серия", "Next episode"),
-                        enabled,
+            row = row.child(
+                self.player_button(
+                    "player-next",
+                    "next",
+                    language.text("Следующая серия", "Next episode"),
+                    enabled,
+                )
+                .when(enabled, |button| {
+                    self.player_control(
+                        button,
+                        true,
+                        move |_, _, cx| cx.emit(UiEvent::PlayNextEpisode(id.clone())),
+                        cx,
                     )
-                    .when(enabled, |button| {
-                        button.on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(UiEvent::PlayNextEpisode(id.clone()))
-                        }))
-                    }),
-                );
+                }),
+            );
         }
         let volume = state.volume;
         let split = self.split_player_controls(width);
@@ -278,7 +279,6 @@ impl KadrView {
                 PlayerAction::ToggleMute,
                 cx,
             )
-            .track_focus(&player.volume_focus)
             .when(active, |button| {
                 button
                     .on_hover(cx.listener(|_, _, _, cx| cx.notify()))
@@ -398,7 +398,7 @@ impl KadrView {
                 true,
                 cx,
             ))
-            .child(
+            .child(self.player_control(
                 self.player_button(
                     "player-fullscreen",
                     if window.is_fullscreen() {
@@ -412,9 +412,11 @@ impl KadrView {
                         language.text("Полный экран", "Fullscreen")
                     },
                     true,
-                )
-                .on_click(cx.listener(|view, _, window, cx| view.fullscreen_player(window, cx))),
-            );
+                ),
+                true,
+                Self::fullscreen_player,
+                cx,
+            ));
         div()
             .id("player-bottom")
             .absolute()
@@ -482,10 +484,11 @@ impl KadrView {
     ) -> Stateful<Div> {
         self.player_button(id, glyph, label, enabled)
             .when(enabled, |button| {
-                button.on_click(
-                    cx.listener(move |view, _, _, cx| {
-                        view.perform_player_action(action.clone(), cx)
-                    }),
+                self.player_control(
+                    button,
+                    true,
+                    move |view, _, cx| view.perform_player_action(action.clone(), cx),
+                    cx,
                 )
             })
     }
@@ -506,24 +509,29 @@ impl KadrView {
                 |button| button.bg(rgba(0xffffff24)),
             )
             .when(enabled, |button| {
-                button.on_click(cx.listener(move |view, _, window, cx| {
-                    if let Some(player) = &mut view.player {
-                        if player.menu.is_some_and(|current| current.root() == menu) {
-                            player.menu = None;
-                            if let Some(trigger) = player.menu_trigger.take() {
-                                window.focus(&trigger);
+                self.player_control(
+                    button,
+                    true,
+                    move |view, window, cx| {
+                        if let Some(player) = &mut view.player {
+                            if player.menu.is_some_and(|current| current.root() == menu) {
+                                player.menu = None;
+                                if let Some(trigger) = player.menu_trigger.take() {
+                                    window.focus(&trigger);
+                                }
+                            } else {
+                                if player.menu.is_none() {
+                                    player.menu_trigger = window.focused(cx);
+                                }
+                                player.menu = Some(menu);
+                                window.focus(&player.menu_focus);
                             }
-                        } else {
-                            if player.menu.is_none() {
-                                player.menu_trigger = window.focused(cx);
-                            }
-                            player.menu = Some(menu);
-                            window.focus(&player.menu_focus);
+                            player.timeline_hover = None;
+                            cx.notify();
                         }
-                        player.timeline_hover = None;
-                        cx.notify();
-                    }
-                }))
+                    },
+                    cx,
+                )
             })
     }
 }

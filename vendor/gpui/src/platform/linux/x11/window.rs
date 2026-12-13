@@ -402,13 +402,10 @@ impl X11WindowState {
 
         let visual_set = find_visuals(xcb, x_screen_index);
 
-        // kadr patch: match the opaque BladeSurfaceConfig below. An ARGB visual
-        // with an opaque swapchain renders black on Mesa 22.3.6 native X11.
-        // See docs/adr-gpui-x11.md in the kadr repository for validation and limits.
-        let visual = match visual_set.opaque {
+        let visual = match visual_set.transparent {
             Some(visual) => visual,
             None => {
-                log::warn!("Unable to find an opaque visual");
+                log::warn!("Unable to find a transparent visual",);
                 visual_set.inherit
             }
         };

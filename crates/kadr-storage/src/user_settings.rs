@@ -55,6 +55,9 @@ pub struct UserSettings {
     pub downloads_directory: Option<PathBuf>,
     pub catalog_enabled: bool,
     pub catalog_proxy: Option<String>,
+    pub remote_enabled: bool,
+    /// Opaque interface key. None lets the runtime choose an interface.
+    pub remote_interface: Option<String>,
 }
 
 impl fmt::Debug for UserSettings {
@@ -80,6 +83,8 @@ impl Default for UserSettings {
             downloads_directory: None,
             catalog_enabled: legacy.catalog_enabled,
             catalog_proxy: None,
+            remote_enabled: false,
+            remote_interface: None,
         }
     }
 }
@@ -118,6 +123,11 @@ impl UserSettings {
             validate_private_path(path).map_err(|_| Error::InvalidInput("downloads directory"))?;
         }
         crate::settings::validate_proxy(self.catalog_proxy.as_deref())?;
+        if self.remote_interface.as_deref().is_some_and(|key| {
+            key.trim().is_empty() || key.len() > 256 || key.chars().any(char::is_control)
+        }) {
+            return Err(Error::InvalidInput("remote interface"));
+        }
         Ok(())
     }
 
@@ -182,6 +192,8 @@ pub enum SettingsPatch {
     CacheLimit(CacheLimit),
     CacheDirectory(Option<PathBuf>),
     DownloadsDirectory(Option<PathBuf>),
+    RemoteEnabled(bool),
+    RemoteInterface(Option<String>),
     ResetSection(SettingsSection),
 }
 
@@ -213,6 +225,8 @@ impl SettingsPatch {
             Self::CacheLimit(value) => settings.cache_limit = *value,
             Self::CacheDirectory(value) => settings.cache_directory.clone_from(value),
             Self::DownloadsDirectory(value) => settings.downloads_directory.clone_from(value),
+            Self::RemoteEnabled(value) => settings.remote_enabled = *value,
+            Self::RemoteInterface(value) => settings.remote_interface.clone_from(value),
             Self::ResetSection(section) => {
                 let defaults = UserSettings::default();
                 match section {
@@ -234,6 +248,10 @@ impl SettingsPatch {
                         settings.cache_limit = defaults.cache_limit;
                         settings.cache_directory = defaults.cache_directory;
                         settings.downloads_directory = defaults.downloads_directory;
+                    }
+                    SettingsSection::Remote => {
+                        settings.remote_enabled = defaults.remote_enabled;
+                        settings.remote_interface = defaults.remote_interface;
                     }
                     SettingsSection::About => {}
                 }
