@@ -210,23 +210,28 @@ impl KadrView {
                 text: text.into(),
             }
         });
-        let active_title = self.expanded_player_title().map(str::to_owned).or_else(|| {
-            if detail && !self.player_expanded() {
-                self.detail_preview
-                    .as_ref()
-                    .filter(|preview| !preview.id.starts_with("source:"))
-                    .map(|preview| preview.title.clone())
-                    .or_else(|| {
-                        self.model
-                            .media
-                            .as_ref()
-                            .filter(|media| !media.id.starts_with("source:"))
-                            .map(|media| media.title.clone())
-                    })
-            } else {
-                None
-            }
-        });
+        use crate::player::remote::display_metadata;
+        let active_title = self
+            .expanded_player_title()
+            .and_then(display_metadata)
+            .map(str::to_owned)
+            .or_else(|| {
+                if detail && !self.player_expanded() {
+                    self.detail_preview
+                        .as_ref()
+                        .filter(|preview| !preview.id.starts_with("source:"))
+                        .and_then(|preview| display_metadata(&preview.title).map(str::to_owned))
+                        .or_else(|| {
+                            self.model
+                                .media
+                                .as_ref()
+                                .filter(|media| !media.id.starts_with("source:"))
+                                .and_then(|media| display_metadata(&media.title).map(str::to_owned))
+                        })
+                } else {
+                    None
+                }
+            });
         let mut actions = vec!["navigate", "select"];
         if self.remote_can_back() {
             actions.push("back");

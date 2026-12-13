@@ -19,9 +19,9 @@ use kadr_ui::{
     settings_window::{
         SettingsAction, SettingsCacheFolderChoice, SettingsCacheLimit, SettingsCacheStats,
         SettingsChange, SettingsDownloadClearPreview, SettingsDownloadClearRequest, SettingsField,
-        SettingsIntent, SettingsModel, SettingsPlayer, SettingsProvider, SettingsRemoteIntent,
-        SettingsRemoteModel, SettingsRemoteStatus, SettingsSection, SettingsStatus, SettingsValues,
-        SettingsWindow, ThemePreference, settings_window_title,
+        SettingsIntent, SettingsModel, SettingsPlayer, SettingsProvider, SettingsRemoteModel,
+        SettingsRemoteStatus, SettingsSection, SettingsStatus, SettingsValues, SettingsWindow,
+        ThemePreference, settings_window_title,
     },
 };
 
@@ -58,8 +58,6 @@ struct DownloadClearRequest {
     request: SettingsDownloadClearRequest,
 }
 
-type RemoteIntentHandler = Rc<dyn Fn(SettingsRemoteIntent, &mut App)>;
-
 #[derive(Default)]
 pub(super) struct SettingsController {
     pub snapshot: Option<SettingsState>,
@@ -79,8 +77,6 @@ pub(super) struct SettingsController {
     deferred: Vec<SettingsField>,
     model: Option<SettingsModel>,
     remote: SettingsRemoteModel,
-    /// Runs on the UI thread after the controller releases the desktop borrow.
-    pub remote_intent_handler: Option<RemoteIntentHandler>,
 }
 
 impl SettingsController {
@@ -449,7 +445,7 @@ pub(super) fn open(
             if let Some(state) = weak_close.upgrade() {
                 let mut desktop = state.borrow_mut();
                 persist_bounds(&mut desktop, window);
-                forget_window(&mut desktop);
+                forget_window(&mut desktop, cx);
                 restore_main_focus(&desktop, cx);
             }
             true
@@ -466,6 +462,7 @@ pub(super) fn open(
         Ok(window) => {
             let mut desktop = state.borrow_mut();
             desktop.preferences.window = Some(window);
+            desktop.remote.observe_settings(Some(window), cx);
             desktop.preferences.model = Some(model);
             desktop.preferences.deferred.clear();
             let busy = desktop.active
@@ -478,6 +475,8 @@ pub(super) fn open(
                     .status(target, SettingsStatus::Applying, cx);
             }
             store_section(&mut desktop, section);
+            drop(desktop);
+            super::remote::refresh_interfaces(state, cx);
         }
         Err(error) => {
             eprintln!("Не удалось открыть настройки: {error:#}");
@@ -494,8 +493,9 @@ pub(super) fn open(
     }
 }
 
-fn forget_window(desktop: &mut Desktop) {
+fn forget_window(desktop: &mut Desktop, cx: &mut App) {
     desktop.preferences.window = None;
+    desktop.remote.observe_settings(None, cx);
     desktop.preferences.cache_folder_change = None;
     desktop.preferences.download_clear_confirmation = None;
     desktop.preferences.model = None;
@@ -508,7 +508,7 @@ pub(super) fn close(desktop: &mut Desktop, cx: &mut App) {
             persist_bounds(desktop, window);
             window.remove_window();
         });
-        forget_window(desktop);
+        forget_window(desktop, cx);
     }
 }
 
@@ -612,14 +612,8 @@ fn handle_intent(
         }
         SettingsIntent::Action(action) => run_action(&mut desktop, *action, cx),
         SettingsIntent::Remote(intent) => {
-            if desktop.closed || desktop.quitting {
-                return;
-            }
-            let handler = desktop.preferences.remote_intent_handler.clone();
             drop(desktop);
-            if let Some(handler) = handler {
-                handler(*intent, cx);
-            }
+            super::remote::settings_intent(state, *intent, cx);
         }
         SettingsIntent::CacheFolderChoice(choice) => finish_cache_folder(&mut desktop, *choice, cx),
         SettingsIntent::PreviewClearDownloads(request) => {

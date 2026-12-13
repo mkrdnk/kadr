@@ -18,6 +18,8 @@ use crate::{desktop_downloads::DesktopDownloads, posters::PosterPolicy};
 
 #[path = "desktop_models.rs"]
 mod models;
+#[path = "desktop_remote.rs"]
+mod remote;
 #[path = "desktop_settings.rs"]
 mod settings;
 #[path = "desktop_sources.rs"]
@@ -35,6 +37,7 @@ pub struct Desktop {
     playing_download: bool,
     downloads: DesktopDownloads,
     preferences: settings::SettingsController,
+    remote: remote::RemoteController,
     smoke_ui: bool,
     main: WeakEntity<KadrView>,
     main_window: AnyWindowHandle,
@@ -214,6 +217,7 @@ impl Desktop {
     }
 
     pub fn shutdown(&mut self, cx: &mut App) {
+        self.remote.stop();
         settings::close(self, cx);
         self.closed = true;
         self.backend.cancel();
@@ -611,6 +615,7 @@ pub fn request_quit(state: Rc<RefCell<Desktop>>, cx: &App) {
             return;
         }
         desktop.quitting = true;
+        desktop.remote.stop();
     }
     cx.spawn(async move |cx| {
         let pending = cx
@@ -657,6 +662,7 @@ pub fn attach(
         playing_download: false,
         downloads: DesktopDownloads::new(cx),
         preferences: settings::SettingsController::default(),
+        remote: remote::RemoteController::default(),
         smoke_ui,
         main: view.downgrade(),
         main_window,
@@ -1318,6 +1324,8 @@ pub fn attach(
                 // Apply confirmed catalogue policy before rendering new poster URLs.
                 let policy_changed = !desktop.quitting && poster_policy.apply_event(&event);
                 let app_state_event = matches!(event, Event::AppState(_));
+                let remote_preferences_changed =
+                    matches!(event, Event::SettingsState(_) | Event::SettingsResult(_));
                 apply_event(&mut desktop, view, event, cx);
                 if policy_changed {
                     desktop.downloads.retry_artwork(cx);
@@ -1329,12 +1337,19 @@ pub fn attach(
                 {
                     let _ = done.send(());
                 }
-                app_state_event
-                    .then(|| desktop.preferences.open_when_ready())
-                    .flatten()
+                (
+                    app_state_event
+                        .then(|| desktop.preferences.open_when_ready())
+                        .flatten(),
+                    remote_preferences_changed,
+                )
             }) else {
                 break;
             };
+            let (open_settings, remote_preferences_changed) = open_settings;
+            if remote_preferences_changed {
+                let _ = cx.update(|cx| remote::sync_preferences(&state, cx));
+            }
             if let Some(section) = open_settings {
                 let _ = cx.update(|cx| {
                     if let Some(main) = view.upgrade() {
@@ -1349,6 +1364,7 @@ pub fn attach(
         {
             let mut state = state.borrow_mut();
             state.closed = true;
+            state.remote.stop();
             state.ready = false;
             state.active = false;
             state.playable = false;
@@ -1357,7 +1373,11 @@ pub fn attach(
             state.source_requests.begin();
         }
         let _ = view.update(cx, |view, cx| {
-            state.borrow_mut().preferences.disconnect(cx);
+            let mut state = state.borrow_mut();
+            state
+                .preferences
+                .update_remote(Default::default(), false, cx);
+            state.preferences.disconnect(cx);
             view.dismiss_download_dialog(cx);
             view.set_detail_error(
                 crate::interface_language(cx).text(

@@ -379,7 +379,7 @@ fn remote_duration(player: &Player) -> Option<f64> {
     timeline_seconds(player.state.duration).filter(|duration| *duration > 0.)
 }
 
-fn display_metadata(text: &str) -> Option<&str> {
+pub(crate) fn display_metadata(text: &str) -> Option<&str> {
     let text = text.trim();
     (!text.is_empty() && !text.contains(['/', '\\']) && !has_locator_syntax(text)).then_some(text)
 }
