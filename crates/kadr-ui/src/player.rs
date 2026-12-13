@@ -15,6 +15,7 @@ use super::{KadrView, UiEvent, icons::icon};
 mod controls;
 mod menus;
 mod mini;
+pub(super) mod remote;
 mod timeline;
 mod tracks;
 

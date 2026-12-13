@@ -37,6 +37,10 @@ pub use icons::IconAssets;
 pub use kadr_i18n::{language::Language, localized_format};
 pub use model::*;
 pub use palette::set_theme;
+pub use player::remote::{
+    RemotePlaybackAction, RemotePlaybackCommand, RemotePlaybackEpisode, RemotePlaybackError,
+    RemotePlaybackSnapshot, RemotePlaybackTrack,
+};
 pub use player::{PlayerAction, PlayerFrame, PlayerMedia, PlayerState, PlayerTrack};
 
 use gpui::{
