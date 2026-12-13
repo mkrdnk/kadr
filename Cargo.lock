@@ -3731,6 +3731,7 @@ dependencies = [
 name = "kadr-engine"
 version = "0.1.0"
 dependencies = [
+ "core-foundation 0.10.0",
  "futures-channel",
  "futures-util",
  "kadr-cache",
@@ -3750,6 +3751,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "zbus",
 ]
 
 [[package]]

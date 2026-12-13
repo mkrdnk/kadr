@@ -15,6 +15,8 @@ use tokio::task::JoinHandle;
 
 use super::{Active, Event, Level, Worker, persist_progress};
 
+mod inhibitor;
+
 const SUBTITLE_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -36,6 +38,7 @@ pub struct EmbeddedPlayback {
 pub(super) struct ActivePlayer {
     id: u64,
     pub(super) session: Session,
+    inhibitor: Option<inhibitor::PlaybackInhibitor>,
     subtitles: Vec<TorrentSubtitle>,
     files: HashMap<usize, NamedTempFile>,
     pending: Option<(usize, JoinHandle<io::Result<NamedTempFile>>)>,
@@ -69,6 +72,7 @@ impl ActivePlayer {
         Ok(Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             session,
+            inhibitor: inhibitor::PlaybackInhibitor::for_session(headless),
             subtitles: subtitle_files(active),
             files: HashMap::new(),
             pending: None,
@@ -337,6 +341,9 @@ impl Worker {
         }
         player.download_error |= failed;
         let mut state = player.session.snapshot();
+        if let Some(inhibitor) = &mut player.inhibitor {
+            inhibitor.update(&state);
+        }
         state.subtitle_error |= player.download_error;
         if state.subtitle_error
             && !player
@@ -379,6 +386,7 @@ impl Worker {
         let Some(mut player) = active.embedded.take() else {
             return;
         };
+        drop(player.inhibitor.take());
         player.cancel_subtitle().await;
         let state = player.session.snapshot();
         persist_progress(
