@@ -23,8 +23,6 @@ const pin = byId("pin");
 const pairSubmit = byId("pair-submit");
 const retry = byId("retry");
 const player = byId("player");
-const navigation = byId("navigation");
-const padArea = byId("pad-area");
 const pad = byId("pad");
 const directionButtons = [...pad.querySelectorAll("[data-direction]")];
 const back = byId("back");
@@ -42,9 +40,14 @@ const seekBack = byId("seek-back");
 const seekForward = byId("seek-forward");
 const mute = byId("mute");
 const fullscreen = byId("fullscreen");
+const volumeOptions = byId("volume-options");
+const audioOptions = byId("audio-options");
+const subtitleOptions = byId("subtitle-options");
 const audioTrack = byId("audio-track");
 const subtitleTrack = byId("subtitle-track");
 const captions = byId("captions");
+const playbackSheet = byId("playback-sheet");
+const sheetContent = playbackSheet.querySelector(".sheet-content");
 
 let socket = null;
 let request = null;
@@ -391,43 +394,39 @@ function send(type, fields = {}, haptic = true) {
   return true;
 }
 
-function setControl(control, action, available = actions.has(action)) {
-  control.hidden = !available;
-  control.disabled = !available || !can(action);
+function setPlaybackControl(control, availableActions) {
+  control.hidden = !availableActions.some((action) => actions.has(action));
+  control.disabled = !availableActions.some(can);
 }
 
 function renderRemote() {
   const { playback, screen_label: screenLabel, active_title: title, text_input: textInput } = snapshot;
   const contentTitle = playback?.title || title || screenLabel || "Kadr";
-  const detail = [playback?.episode, screenLabel !== contentTitle ? screenLabel : null]
-    .filter(Boolean).join(" · ");
+  const detail = playback?.episode || (screenLabel !== contentTitle ? screenLabel : "");
   const heading = byId("content-title");
   const subtitle = byId("content-detail");
   if (heading.textContent !== contentTitle) heading.textContent = contentTitle;
   if (subtitle.textContent !== detail) subtitle.textContent = detail;
   subtitle.hidden = !detail;
 
-  setControl(back, "back");
-  setControl(home, "home");
-  search.hidden = !actions.has("search") && !textInput;
+  back.disabled = !can("back");
+  home.disabled = !can("home");
   search.disabled = !ready || (!can("search") && !textInput);
-  const searchLabel = actions.has("search") && (!textInput || isSearchInput(textInput.id)) ? "Search" : "Keyboard";
-  if (search.lastChild.textContent !== searchLabel) search.lastChild.textContent = searchLabel;
-  byId("shortcuts").hidden = back.hidden && home.hidden && search.hidden;
+  const searchLabel = textInput && !isSearchInput(textInput.id) && textInput.id !== "home_search" ? "Keyboard" : "Search";
+  search.setAttribute("aria-label", searchLabel);
+  search.title = searchLabel;
   for (const button of directionButtons) {
-    setControl(button, "navigate");
+    button.disabled = !can("navigate");
   }
-  setControl(select, "select");
-  padArea.hidden = !actions.has("navigate") && !actions.has("select");
-  byId("pad-help").hidden = !actions.has("navigate");
+  select.disabled = !can("select");
   if (gesture && (!ready || gesture.button?.disabled || (!gesture.button && !can("navigate")))) {
     cancelGesture();
   }
 
   player.hidden = !playback;
   if (playback) renderPlayback(playback);
+  else if (playbackSheet.open) playbackSheet.close();
   if (ready) syncText(textInput);
-  navigation.hidden = byId("shortcuts").hidden && padArea.hidden && editor.hidden;
 }
 
 back.addEventListener("click", () => send("back"));
@@ -525,7 +524,38 @@ pad.addEventListener("keydown", (event) => {
 });
 
 const rangeEdits = new WeakMap();
-const trackOptions = new WeakMap();
+const sheets = [
+  { button: volumeOptions, panel: byId("volume-panel"), title: "Volume" },
+  { button: audioOptions, panel: audioTrack, title: "Audio tracks" },
+  { button: subtitleOptions, panel: byId("subtitle-panel"), title: "Subtitles" },
+];
+let openSheet = null;
+
+for (const sheet of sheets) {
+  sheet.button.addEventListener("click", () => {
+    openSheet = sheet;
+    byId("sheet-title").textContent = sheet.title;
+    for (const item of sheets) item.panel.hidden = item !== sheet;
+    sheetContent.scrollTop = 0;
+    playbackSheet.showModal();
+  });
+}
+
+playbackSheet.addEventListener("click", (event) => {
+  if (event.target !== playbackSheet) return;
+  const bounds = playbackSheet.getBoundingClientRect();
+  if (event.clientY < bounds.top || event.clientX < bounds.left || event.clientX > bounds.right) {
+    playbackSheet.close();
+  }
+});
+
+playbackSheet.addEventListener("close", () => {
+  if (playbackSheet.open) return;
+  if (openSheet && !openSheet.button.disabled && !player.hidden) {
+    openSheet.button.focus({ preventScroll: true });
+  }
+  openSheet = null;
+});
 
 function formatTime(seconds) {
   if (seconds === null) return "—";
@@ -612,29 +642,34 @@ function bindRange(range, action, field) {
   });
 }
 
-function updateTracks(selectTrack, tracks, allowOff) {
-  // Option values are UI indices. The opaque identifiers are passed back unchanged.
+function updateTracks(list, tracks, command, allowOff = false) {
   const choices = tracks.map(({ id, label }) => ({ id, label }));
-  const selected = tracks.findIndex((track) => track.selected);
-  let index = selected;
-  if (allowOff) {
-    choices.unshift({ id: null, label: "Off" });
-    index += 1;
-  } else if (selected === -1) {
-    choices.unshift({ label: "Select audio" });
-    index = 0;
-  }
+  const selected = tracks.findIndex((track) => track.selected) + Number(allowOff);
+  if (allowOff) choices.unshift({ id: null, label: "Off" });
+
   const signature = JSON.stringify(choices);
-  if (selectTrack.dataset.choices !== signature) {
-    selectTrack.replaceChildren(...choices.map(({ id, label }, i) => {
-      const option = new Option(label, String(i));
-      option.disabled = id === undefined;
+  if (list.dataset.choices !== signature) {
+    const focused = document.activeElement;
+    const restoreFocus = list.contains(focused);
+    list.replaceChildren(...choices.map(({ id, label }) => {
+      const option = document.createElement("button");
+      option.type = "button";
+      option.className = "option";
+      option.textContent = label;
+      option.addEventListener("click", () => {
+        if (send(command, { id })) playbackSheet.close();
+      });
       return option;
     }));
-    selectTrack.dataset.choices = signature;
-    trackOptions.set(selectTrack, choices);
+    list.dataset.choices = signature;
+    if (restoreFocus) (list.children[selected] ?? list.firstElementChild)?.focus({ preventScroll: true });
   }
-  if (selectTrack.selectedIndex !== index) selectTrack.selectedIndex = index;
+  const usable = can(command);
+  for (const [index, option] of [...list.children].entries()) {
+    option.disabled = !usable;
+    const pressed = String(index === selected);
+    if (option.getAttribute("aria-pressed") !== pressed) option.setAttribute("aria-pressed", pressed);
+  }
 }
 
 function renderPlayback(playback) {
@@ -660,34 +695,37 @@ function renderPlayback(playback) {
   byId("duration").textContent = formatTime(duration);
   byId("buffering").hidden = !playback.buffering;
 
-  setControl(seekBack, "seek_relative", playback.seekable && actions.has("seek_relative"));
-  setControl(seekForward, "seek_relative", !seekBack.hidden);
-  setControl(play, "toggle_playback");
+  const relativeSeek = playback.seekable ? ["seek_relative"] : [];
+  setPlaybackControl(seekBack, relativeSeek);
+  setPlaybackControl(seekForward, relativeSeek);
+  setPlaybackControl(play, ["toggle_playback"]);
   play.setAttribute("aria-label", playback.paused ? "Play" : "Pause");
   setIcon(play, playback.paused ? "i-play" : "i-pause");
-  byId("transport-controls").hidden = seekBack.hidden && play.hidden;
-
-  setControl(mute, "toggle_mute");
+  setPlaybackControl(volumeOptions, ["set_volume", "toggle_mute"]);
+  setPlaybackControl(mute, ["toggle_mute"]);
   mute.setAttribute("aria-pressed", String(playback.muted));
   setIcon(mute, playback.muted ? "i-muted" : "i-volume");
-  setControl(fullscreen, "toggle_fullscreen");
+  setIcon(volumeOptions, playback.muted ? "i-muted" : "i-volume");
+  setPlaybackControl(fullscreen, ["toggle_fullscreen"]);
   fullscreen.setAttribute("aria-pressed", String(playback.fullscreen));
   setIcon(fullscreen, playback.fullscreen ? "i-exit-fullscreen" : "i-fullscreen");
+  byId("volume-level").hidden = !actions.has("set_volume");
   volume.disabled = !can("set_volume");
   if (!volumeEdit?.preview || !samePlayback(volumeEdit, playback) || volume.disabled) {
     volume.value = String(Math.min(100, Math.max(0, Math.round(playback.volume))));
     showRange(volume, Number(volume.value));
   }
 
-  setControl(audioTrack, "select_audio_track", playback.audio_tracks.length > 0 && actions.has("select_audio_track"));
-  setControl(subtitleTrack, "select_subtitle_track", playback.subtitle_tracks.length > 0 && actions.has("select_subtitle_track"));
-  byId("audio-choice").hidden = audioTrack.hidden;
-  byId("subtitle-choice").hidden = subtitleTrack.hidden;
-  if (!audioTrack.hidden) updateTracks(audioTrack, playback.audio_tracks, false);
-  if (!subtitleTrack.hidden) updateTracks(subtitleTrack, playback.subtitle_tracks, true);
-  setControl(captions, "toggle_subtitles");
+  const audioActions = playback.audio_tracks.length ? ["select_audio_track"] : [];
+  const subtitleActions = playback.subtitle_tracks.length ? ["select_subtitle_track"] : [];
+  setPlaybackControl(audioOptions, audioActions);
+  setPlaybackControl(subtitleOptions, ["toggle_subtitles", ...subtitleActions]);
+  subtitleTrack.hidden = !subtitleActions.some((action) => actions.has(action));
+  if (!audioOptions.hidden) updateTracks(audioTrack, playback.audio_tracks, "select_audio_track");
+  if (!subtitleTrack.hidden) updateTracks(subtitleTrack, playback.subtitle_tracks, "select_subtitle_track", true);
+  setPlaybackControl(captions, ["toggle_subtitles"]);
   captions.setAttribute("aria-pressed", String(playback.subtitle_tracks.some((track) => track.selected)));
-  byId("track-controls").hidden = audioTrack.hidden && subtitleTrack.hidden && captions.hidden;
+  if (playbackSheet.open && openSheet?.button.disabled) playbackSheet.close();
 }
 
 bindRange(seek, "seek_to", "seconds");
@@ -698,19 +736,6 @@ seekForward.addEventListener("click", () => send("seek_relative", { seconds: 10 
 mute.addEventListener("click", () => send("toggle_mute"));
 fullscreen.addEventListener("click", () => send("toggle_fullscreen"));
 captions.addEventListener("click", () => send("toggle_subtitles"));
-
-function selectTrack(selectElement, action, tracks) {
-  const choices = trackOptions.get(selectElement);
-  const choice = choices?.[selectElement.selectedIndex];
-  if (choice?.id === null || tracks?.some((track) => track.id === choice?.id)) {
-    send(action, { id: choice.id });
-  }
-}
-
-audioTrack.addEventListener("change", () =>
-  selectTrack(audioTrack, "select_audio_track", snapshot?.playback?.audio_tracks));
-subtitleTrack.addEventListener("change", () =>
-  selectTrack(subtitleTrack, "select_subtitle_track", snapshot?.playback?.subtitle_tracks));
 
 const textBytes = new TextEncoder();
 const maxTextBytes = 2048;
@@ -733,8 +758,19 @@ function setEditorStatus(message = "") {
 function showEditor(visible) {
   editor.hidden = !visible;
   search.setAttribute("aria-expanded", String(visible));
-  if (visible) navigation.hidden = false;
+  positionEditor();
 }
+
+function positionEditor() {
+  if (editor.hidden) return;
+  const viewport = window.visualViewport;
+  const inset = viewport?.scale === 1 ?
+    Math.max(0, document.documentElement.clientHeight - viewport.height - viewport.offsetTop) : 0;
+  editor.style.setProperty("--keyboard-inset", inset + "px");
+}
+
+window.visualViewport?.addEventListener("resize", positionEditor);
+window.visualViewport?.addEventListener("scroll", positionEditor);
 
 function clearTextFlight() {
   if (textFlight) clearTimeout(textFlight.timeout);
@@ -751,7 +787,7 @@ function setTextValue(value) {
 }
 
 function resetText() {
-  const focused = document.activeElement === textValue || document.activeElement === submitText;
+  const focused = editor.contains(document.activeElement);
   const wasOpen = !editor.hidden;
   clearTextFlight();
   clearSearchOpening();
@@ -763,7 +799,7 @@ function resetText() {
   setTextValue("");
   setEditorStatus();
   submitText.disabled = true;
-  if (wasOpen && focused && !search.disabled && !search.hidden) search.focus();
+  if (wasOpen && focused && !search.disabled) search.focus({ preventScroll: true });
 }
 
 function draftProblem() {
@@ -858,11 +894,11 @@ search.addEventListener("click", () => {
     setTextValue(textFlight?.text ?? desktopText.text);
     showEditor(true);
     updateEditor();
-    textValue.focus();
+    textValue.focus({ preventScroll: true });
     return;
   }
   if (searchOpening) {
-    textValue.focus();
+    textValue.focus({ preventScroll: true });
     return;
   }
   if (!can("search")) return;
@@ -873,7 +909,7 @@ search.addEventListener("click", () => {
   textValue.enterKeyHint = "search";
   showEditor(true);
   // Focus in the gesture handler so mobile browsers can open the system keyboard.
-  textValue.focus();
+  textValue.focus({ preventScroll: true });
   if (!send("search")) {
     resetText();
     return;
@@ -888,14 +924,16 @@ search.addEventListener("click", () => {
   updateEditor();
 });
 
-byId("close-editor").addEventListener("click", () => {
+function closeEditor() {
   dismissedInput = desktopText?.id ?? null;
   clearSearchOpening();
   composing = false;
   compositionConflict = false;
   showEditor(false);
-  search.focus();
-});
+  search.focus({ preventScroll: true });
+}
+
+byId("close-editor").addEventListener("click", closeEditor);
 
 textValue.addEventListener("input", (event) => {
   if (!event.isComposing && document.activeElement === textValue) flushText();
@@ -911,7 +949,11 @@ textValue.addEventListener("compositionend", () => {
   if (document.activeElement === textValue) flushText();
 });
 editor.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && (event.isComposing || event.keyCode === 229 || composing)) {
+  const inComposition = event.isComposing || event.keyCode === 229 || composing;
+  if (event.key === "Escape" && !inComposition) {
+    closeEditor();
+    event.preventDefault();
+  } else if (event.key === "Enter" && inComposition) {
     event.preventDefault();
   }
 });
