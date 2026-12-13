@@ -15,7 +15,11 @@ build:
 version:
 	@python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])'
 
-set-version: override export VERSION := $(value VERSION)
+ifneq ($(filter set-version,$(MAKECMDGOALS)),)
+override VERSION := $(value VERSION)
+export VERSION
+endif
+
 set-version:
 	@python3 scripts/set-version.py "$$VERSION"
 
