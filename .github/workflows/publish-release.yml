@@ -123,8 +123,17 @@ jobs:
           RELEASE_PRERELEASE: ${{ needs.version.outputs.prerelease }}
           KADR_VERSION: ${{ needs.version.outputs.version }}
         run: |
-          linux="dist/linux/kadr-$KADR_VERSION-linux-x86_64-unsigned"
-          macos="dist/macos/kadr-$KADR_VERSION-macos-arm64-unsigned"
+          linux="dist/linux/kadr-$KADR_VERSION-linux-x86_64"
+          macos="dist/macos/kadr-$KADR_VERSION-macos-arm64"
+          # A manual dispatch can attach artifacts from a previous tag run.
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ ! -f "$linux.deb" && -f "$linux-unsigned.deb" ]]; then
+              linux+=-unsigned
+            fi
+            if [[ ! -f "$macos.dmg" && -f "$macos-unsigned.dmg" ]]; then
+              macos+=-unsigned
+            fi
+          fi
           packages=("$linux".{deb,rpm,tar.gz,AppImage} "$macos.dmg")
           assets=()
           for package in "${packages[@]}"; do

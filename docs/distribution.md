@@ -14,8 +14,8 @@ Workflow artifact retention is off by default for manual runs.
 Dispatching **Build and test** with
 `retain_artifacts=true` first requires both platform test jobs to pass, then
 builds four optimized Linux packages and an arm64 DMG and retains them for
-seven days. Artifact names include the exact Git SHA; package filenames contain
-the workspace version, target and unsigned status. Checksums and dependency/
+seven days. Artifact names include the exact Git SHA. Package filenames contain
+the workspace version and target. Checksums and dependency/
 notice requirements accompany each package. The same authorized run retains
 only the smoke harnesses' own empty application-window screenshots for visual
 review, never a desktop capture or a real user's browsing/player session.
@@ -343,14 +343,14 @@ In a real desktop session with system/session D-Bus, fonts, graphics, host
 mpv/VLC and canonical `XDG_RUNTIME_DIR=/run/user/$(id -u)`:
 
 ```sh
-(cd target/dist && sha256sum -c kadr-0.1.0-linux-x86_64-unsigned.AppImage.sha256)
-chmod +x target/dist/kadr-0.1.0-linux-x86_64-unsigned.AppImage
-target/dist/kadr-0.1.0-linux-x86_64-unsigned.AppImage
+(cd target/dist && sha256sum -c kadr-0.1.0-linux-x86_64.AppImage.sha256)
+chmod +x target/dist/kadr-0.1.0-linux-x86_64.AppImage
+target/dist/kadr-0.1.0-linux-x86_64.AppImage
 # On machines without usable FUSE:
-APPIMAGE_EXTRACT_AND_RUN=1 target/dist/kadr-0.1.0-linux-x86_64-unsigned.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 target/dist/kadr-0.1.0-linux-x86_64.AppImage
 
 APPIMAGE_EXTRACT_AND_RUN=1 python3 scripts/smoke-x11.py \
-  target/dist/kadr-0.1.0-linux-x86_64-unsigned.AppImage
+  target/dist/kadr-0.1.0-linux-x86_64.AppImage
 cargo test --locked -p kadr-media --test players
 ```
 
@@ -370,15 +370,14 @@ xcrun --find metal
 brew install librsvg
 cargo fetch --locked --target aarch64-apple-darwin
 make macos
-hdiutil attach target/dist/kadr-0.1.0-macos-arm64-unsigned.dmg -nobrowse -readonly
+hdiutil attach target/dist/kadr-0.1.0-macos-arm64.dmg -nobrowse -readonly
 open /Volumes/kadr/kadr.app
 # After quitting the app:
 hdiutil detach /Volumes/kadr
 ```
 
 The DMG contains `kadr.app`, icon, plist, license and `/Applications` shortcut.
-The app has an ad-hoc signature because Apple Silicon needs it, **not** a
-Developer ID signature; the artifact remains labeled `unsigned`. Gatekeeper
+The default app uses an ad-hoc signature to run on Apple Silicon. Gatekeeper
 may block a downloaded unsigned app. Do not disable Gatekeeper globally.
 Install mpv or VLC separately; the application must be able to resolve its
 executable. Finder's PATH may omit Homebrew paths; launching the app's executable

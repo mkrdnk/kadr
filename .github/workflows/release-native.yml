@@ -102,7 +102,7 @@ jobs:
         run: |
           # Keep the real window lifecycle offline even when the catalog starts enabled.
           unshare --map-current-user --net -- \
-            python3 scripts/smoke-x11.py target/dist/kadr-*-unsigned.AppImage
+            python3 scripts/smoke-x11.py target/dist/kadr-*-linux-x86_64.AppImage
       - name: Reject incomplete notices before any authorized upload
         if: ${{ inputs.retain_artifacts }}
         run: |
@@ -165,10 +165,10 @@ jobs:
           make packages
       - name: Verify mount and app structure
         run: |
-          (cd target/dist && shasum -a 256 -c kadr-*-unsigned.dmg.sha256)
-          test -s target/dist/kadr-*-unsigned.dmg.requirements.txt
+          (cd target/dist && shasum -a 256 -c kadr-*-macos-arm64.dmg.sha256)
+          test -s target/dist/kadr-*-macos-arm64.dmg.requirements.txt
           mkdir -p "$RUNNER_TEMP/kadr-dmg"
-          hdiutil attach target/dist/kadr-*-unsigned.dmg -mountpoint "$RUNNER_TEMP/kadr-dmg" -nobrowse -readonly
+          hdiutil attach target/dist/kadr-*-macos-arm64.dmg -mountpoint "$RUNNER_TEMP/kadr-dmg" -nobrowse -readonly
           trap 'hdiutil detach "$RUNNER_TEMP/kadr-dmg"' EXIT
           app="$RUNNER_TEMP/kadr-dmg/kadr.app"
           test -x "$app/Contents/MacOS/kadr"

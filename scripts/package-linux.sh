@@ -35,12 +35,12 @@ bundle_media "$PREFIX/lib/kadr" "$LICENSE_DIR"
 PACKAGE_VERSION=${VERSION/-/\~}
 case "$FORMAT" in
   bin)
-    ARTIFACT="$NAME-unsigned.tar.gz"
+    ARTIFACT="$NAME.tar.gz"
     install -m644 packaging/bin/README.md "$PAYLOAD/README.md"
     tar -C "$STAGE" --owner=0 --group=0 -czf "$STAGE/$ARTIFACT" "$NAME"
     ;;
   deb)
-    ARTIFACT="$NAME-unsigned.deb"
+    ARTIFACT="$NAME.deb"
     install -m644 packaging/debian/copyright "$LICENSE_DIR/copyright"
     mkdir -p "$PAYLOAD/DEBIAN" "$STAGE/debian"
     cp packaging/debian/control "$STAGE/debian/control"
@@ -60,7 +60,7 @@ EOF
     dpkg-deb --field "$STAGE/$ARTIFACT" Depends > "$STAGE/package-dependencies"
     ;;
   rpm)
-    ARTIFACT="$NAME-unsigned.rpm"
+    ARTIFACT="$NAME.rpm"
     rpmbuild -bb --target x86_64 \
       --define "_topdir $STAGE/rpmbuild" \
       --define "_rpmdir $STAGE/rpms" \

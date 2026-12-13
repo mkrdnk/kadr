@@ -7,14 +7,14 @@ VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb")
 NAME="kadr-$VERSION-linux-x86_64"
 DIST="$ROOT/target/dist"
 for extension in deb rpm tar.gz AppImage; do
-  artifact="$NAME-unsigned.$extension"
+  artifact="$NAME.$extension"
   (cd "$DIST"; sha256sum -c "$artifact.sha256")
   test -s "$DIST/$artifact.requirements.txt"
 done
 
 STAGE=$(mktemp -d "$ROOT/target/packaging/check.XXXXXXXX")
 trap 'rm -rf -- "$STAGE"' EXIT
-tar -xf "$DIST/$NAME-unsigned.tar.gz" -C "$STAGE"
+tar -xf "$DIST/$NAME.tar.gz" -C "$STAGE"
 test -x "$STAGE/$NAME/bin/kadr"
 test -s "$STAGE/$NAME/lib/kadr/libmpv.so.2"
 test -s "$STAGE/$NAME/share/licenses/kadr/third-party/media/SOURCES.tsv"
@@ -37,7 +37,7 @@ fi
 export PACKAGE_VERSION STABLE_VERSION DEB_VERSION_ORDER RPM_VERSION_ORDER
 
 docker run --rm -i -e PACKAGE_VERSION -e STABLE_VERSION -e DEB_VERSION_ORDER \
-  -v "$DIST/$NAME-unsigned.deb:/candidate.deb:ro" ubuntu:22.04 bash -se <<'UBUNTU'
+  -v "$DIST/$NAME.deb:/candidate.deb:ro" ubuntu:22.04 bash -se <<'UBUNTU'
 set -o pipefail
 test "$(dpkg-deb --field /candidate.deb Package)" = kadr
 test "$(dpkg-deb --field /candidate.deb Architecture)" = amd64
@@ -77,7 +77,7 @@ for file in /usr/bin/kadr /usr/lib/kadr/libmpv.so.2 "${paths[@]}"; do test ! -e 
 UBUNTU
 
 docker run --rm -i -e PACKAGE_VERSION -e STABLE_VERSION -e RPM_VERSION_ORDER \
-  -v "$DIST/$NAME-unsigned.rpm:/candidate.rpm:ro" fedora:44 bash -se <<'FEDORA'
+  -v "$DIST/$NAME.rpm:/candidate.rpm:ro" fedora:44 bash -se <<'FEDORA'
 set -o pipefail
 test "$(rpm -qp --qf '%{NAME} %{ARCH}' /candidate.rpm)" = 'kadr x86_64'
 version=$(rpm -qp --qf '%{VERSION}-%{RELEASE}' /candidate.rpm)

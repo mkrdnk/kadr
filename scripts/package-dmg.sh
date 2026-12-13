@@ -54,7 +54,7 @@ for library in "$MEDIA"/*.dylib; do
   fi
 done
 ln -s /Applications "$STAGE/image/Applications"
-LABEL=unsigned
+LABEL=
 if [[ -n ${CODESIGN_IDENTITY:-} ]]; then
   codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP"
   codesign --verify --strict --verbose=2 "$APP"
@@ -68,7 +68,7 @@ if [[ -n ${NOTARYTOOL_PROFILE:-} ]]; then
   LABEL=notarized
 fi
 # Keep even a named "notarized" candidate out of dist until all checks pass.
-ARTIFACT="$STAGE/kadr-$VERSION-macos-arm64-$LABEL.dmg"
+ARTIFACT="$STAGE/kadr-$VERSION-macos-arm64${LABEL:+-$LABEL}.dmg"
 hdiutil create -volname kadr -srcfolder "$STAGE/image" -ov -format UDZO "$ARTIFACT"
 if [[ -n ${CODESIGN_IDENTITY:-} ]]; then
   codesign --timestamp --sign "$CODESIGN_IDENTITY" "$ARTIFACT"

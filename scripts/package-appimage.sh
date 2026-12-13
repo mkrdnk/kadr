@@ -38,7 +38,7 @@ download appimagetool-1.9.1 ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33a
 download runtime-x86_64 617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46 \
   https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
 chmod +x "$TOOLS/appimagetool-1.9.1"
-ARTIFACT="$OUT/kadr-$VERSION-linux-x86_64-unsigned.AppImage"
+ARTIFACT="$OUT/kadr-$VERSION-linux-x86_64.AppImage"
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOLS/appimagetool-1.9.1" \
   --runtime-file "$TOOLS/runtime-x86_64" --no-appstream --mksquashfs-opt -processors \
   --mksquashfs-opt 2 "$APPDIR" "$ARTIFACT"
