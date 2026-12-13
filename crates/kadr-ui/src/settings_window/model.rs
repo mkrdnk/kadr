@@ -7,15 +7,17 @@ pub enum SettingsSection {
     Catalog,
     Network,
     Cache,
+    Remote,
     About,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Playback,
         Self::Catalog,
         Self::Network,
         Self::Cache,
+        Self::Remote,
         Self::About,
     ];
 
@@ -25,6 +27,7 @@ impl SettingsSection {
             Self::Catalog => language.text("Каталог и источники", "Catalog and Sources"),
             Self::Network => language.text("Сеть", "Network"),
             Self::Cache => language.text("Кэш и данные", "Cache and Data"),
+            Self::Remote => language.text("Пульт управления", "Remote Control"),
             Self::About => language.text("Приложение", "Application"),
         }
     }
@@ -35,6 +38,7 @@ impl SettingsSection {
             Self::Catalog => "catalog",
             Self::Network => "network",
             Self::Cache => "cache",
+            Self::Remote => "remote",
             Self::About => "about",
         }
     }
@@ -80,6 +84,8 @@ pub struct SettingsValues {
     pub max_peers: u16,
     pub proxy: Option<String>,
     pub cache_limit: SettingsCacheLimit,
+    pub remote_enabled: bool,
+    pub remote_interface: Option<String>,
 }
 
 impl Default for SettingsValues {
@@ -99,6 +105,8 @@ impl Default for SettingsValues {
             max_peers: 64,
             proxy: None,
             cache_limit: SettingsCacheLimit::Auto,
+            remote_enabled: false,
+            remote_interface: None,
         }
     }
 }
@@ -115,6 +123,7 @@ pub struct SettingsCacheStats {
 #[derive(Clone, PartialEq, Eq)]
 pub struct SettingsModel {
     pub values: SettingsValues,
+    pub remote: SettingsRemoteModel,
     pub cache_stats: SettingsCacheStats,
     pub cache_folder: Option<String>,
     /// The folder to open while a pending change is waiting for playback to stop.
@@ -135,6 +144,7 @@ impl Default for SettingsModel {
     fn default() -> Self {
         Self {
             values: SettingsValues::default(),
+            remote: SettingsRemoteModel::default(),
             cache_stats: SettingsCacheStats::default(),
             cache_folder: None,
             effective_cache_folder: None,
@@ -148,6 +158,64 @@ impl Default for SettingsModel {
             version: env!("CARGO_PKG_VERSION").into(),
         }
     }
+}
+
+/// Presentation data for the local settings window.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SettingsRemoteModel {
+    pub status: SettingsRemoteStatus,
+    pub interfaces: Vec<SettingsRemoteInterface>,
+    pub pairing: Option<SettingsRemotePairing>,
+    pub devices: Vec<SettingsRemoteDevice>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub enum SettingsRemoteStatus {
+    #[default]
+    Stopped,
+    Starting,
+    /// Base address for PIN pairing, without a token or fragment.
+    Listening {
+        address: String,
+    },
+    NoInterface,
+    InterfaceUnavailable,
+    BindFailed,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SettingsRemoteInterface {
+    pub key: String,
+    pub name: String,
+    pub address: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SettingsRemotePairing {
+    pub pin: String,
+    pub qr: SettingsRemoteQr,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SettingsRemoteQr {
+    pub size: usize,
+    /// Row-major modules, excluding the quiet zone.
+    pub modules: Vec<bool>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SettingsRemoteDevice {
+    pub id: u64,
+    pub name: String,
+    pub connected: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SettingsRemoteIntent {
+    Retry,
+    RegeneratePairing,
+    DisconnectDevice(u64),
+    DisconnectAll,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -167,6 +235,8 @@ pub enum SettingsField {
     Proxy,
     CacheLimit,
     CacheFolder,
+    RemoteEnabled,
+    RemoteInterface,
 }
 
 impl SettingsField {
@@ -185,6 +255,7 @@ impl SettingsField {
             | Self::MaxPeers
             | Self::Proxy => SettingsSection::Network,
             Self::CacheLimit | Self::CacheFolder => SettingsSection::Cache,
+            Self::RemoteEnabled | Self::RemoteInterface => SettingsSection::Remote,
         }
     }
 }
@@ -205,6 +276,8 @@ pub enum SettingsChange {
     MaxPeers(u16),
     Proxy(Option<String>),
     CacheLimit(SettingsCacheLimit),
+    RemoteEnabled(bool),
+    RemoteInterface(Option<String>),
 }
 
 impl SettingsChange {
@@ -224,6 +297,8 @@ impl SettingsChange {
             Self::MaxPeers(_) => SettingsField::MaxPeers,
             Self::Proxy(_) => SettingsField::Proxy,
             Self::CacheLimit(_) => SettingsField::CacheLimit,
+            Self::RemoteEnabled(_) => SettingsField::RemoteEnabled,
+            Self::RemoteInterface(_) => SettingsField::RemoteInterface,
         }
     }
 
@@ -243,6 +318,8 @@ impl SettingsChange {
             Self::MaxPeers(value) => *value == values.max_peers,
             Self::Proxy(value) => *value == values.proxy,
             Self::CacheLimit(value) => *value == values.cache_limit,
+            Self::RemoteEnabled(value) => *value == values.remote_enabled,
+            Self::RemoteInterface(value) => *value == values.remote_interface,
         }
     }
 }
@@ -267,6 +344,7 @@ pub enum SettingsAction {
     ClearDownloads,
     OpenConfig,
     CopyConfigPath,
+    CopyRemoteAddress,
     OpenGitHub,
     OpenLicense,
     OpenThirdPartyNotices,
@@ -277,6 +355,7 @@ pub enum SettingsAction {
 pub enum SettingsIntent {
     Change(SettingsChange),
     Action(SettingsAction),
+    Remote(SettingsRemoteIntent),
     CacheFolderChoice(SettingsCacheFolderChoice),
     /// Request a fresh removal plan and return its display data to the originating window.
     PreviewClearDownloads(SettingsDownloadClearRequest),

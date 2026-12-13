@@ -19,8 +19,9 @@ use kadr_ui::{
     settings_window::{
         SettingsAction, SettingsCacheFolderChoice, SettingsCacheLimit, SettingsCacheStats,
         SettingsChange, SettingsDownloadClearPreview, SettingsDownloadClearRequest, SettingsField,
-        SettingsIntent, SettingsModel, SettingsPlayer, SettingsProvider, SettingsSection,
-        SettingsStatus, SettingsValues, SettingsWindow, ThemePreference, settings_window_title,
+        SettingsIntent, SettingsModel, SettingsPlayer, SettingsProvider, SettingsRemoteIntent,
+        SettingsRemoteModel, SettingsRemoteStatus, SettingsSection, SettingsStatus, SettingsValues,
+        SettingsWindow, ThemePreference, settings_window_title,
     },
 };
 
@@ -57,6 +58,8 @@ struct DownloadClearRequest {
     request: SettingsDownloadClearRequest,
 }
 
+type RemoteIntentHandler = Rc<dyn Fn(SettingsRemoteIntent, &mut App)>;
+
 #[derive(Default)]
 pub(super) struct SettingsController {
     pub snapshot: Option<SettingsState>,
@@ -75,9 +78,28 @@ pub(super) struct SettingsController {
     next_request: u64,
     deferred: Vec<SettingsField>,
     model: Option<SettingsModel>,
+    remote: SettingsRemoteModel,
+    /// Runs on the UI thread after the controller releases the desktop borrow.
+    pub remote_intent_handler: Option<RemoteIntentHandler>,
 }
 
 impl SettingsController {
+    pub fn window_handle(&self) -> Option<WindowHandle<SettingsWindow>> {
+        self.window
+    }
+
+    pub fn update_remote(
+        &mut self,
+        model: SettingsRemoteModel,
+        playback_active: bool,
+        cx: &mut App,
+    ) {
+        if self.remote != model {
+            self.remote = model;
+            self.refresh(playback_active, cx);
+        }
+    }
+
     pub fn acknowledge_app_state(&mut self, app_state: AppState) {
         if self.app_state.replace(app_state).is_some() {
             self.app_state_writes.pop_front();
@@ -137,6 +159,7 @@ impl SettingsController {
         let effective_cache = cache_folder(snapshot, &snapshot.effective);
         SettingsModel {
             values: values(&snapshot.settings),
+            remote: self.remote.clone(),
             cache_stats: self
                 .cache
                 .map_or_else(SettingsCacheStats::default, |usage| SettingsCacheStats {
@@ -588,6 +611,16 @@ fn handle_intent(
             }
         }
         SettingsIntent::Action(action) => run_action(&mut desktop, *action, cx),
+        SettingsIntent::Remote(intent) => {
+            if desktop.closed || desktop.quitting {
+                return;
+            }
+            let handler = desktop.preferences.remote_intent_handler.clone();
+            drop(desktop);
+            if let Some(handler) = handler {
+                handler(*intent, cx);
+            }
+        }
         SettingsIntent::CacheFolderChoice(choice) => finish_cache_folder(&mut desktop, *choice, cx),
         SettingsIntent::PreviewClearDownloads(request) => {
             preview_download_clear(
@@ -726,6 +759,24 @@ fn run_action(desktop: &mut Desktop, action: SettingsAction, cx: &mut App) {
                 completed
             } else {
                 missing_path
+            }
+        }
+        SettingsAction::CopyRemoteAddress => {
+            match (preferences.snapshot.as_ref(), &preferences.remote.status) {
+                (Some(snapshot), SettingsRemoteStatus::Listening { address })
+                    if snapshot.settings.remote_enabled =>
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(address.clone()));
+                    completed
+                }
+                _ => SettingsStatus::Error(
+                    crate::interface_language(cx)
+                        .text(
+                            "Адрес пульта недоступен.",
+                            "The remote address is unavailable.",
+                        )
+                        .into(),
+                ),
             }
         }
         SettingsAction::OpenThirdPartyNotices => {
@@ -1015,6 +1066,8 @@ pub(super) fn values(settings: &UserSettings) -> SettingsValues {
             CacheLimit::Auto => SettingsCacheLimit::Auto,
             CacheLimit::Fixed(bytes) => SettingsCacheLimit::Fixed(bytes),
         },
+        remote_enabled: settings.remote_enabled,
+        remote_interface: settings.remote_interface.clone(),
     }
 }
 
@@ -1064,6 +1117,10 @@ fn patch(language: Language, change: &SettingsChange) -> Result<SettingsPatch, &
             SettingsCacheLimit::Auto => CacheLimit::Auto,
             SettingsCacheLimit::Fixed(bytes) => CacheLimit::Fixed(*bytes),
         }),
+        SettingsChange::RemoteEnabled(enabled) => SettingsPatch::RemoteEnabled(*enabled),
+        SettingsChange::RemoteInterface(interface) => {
+            SettingsPatch::RemoteInterface(interface.clone())
+        }
     })
 }
 
@@ -1120,6 +1177,7 @@ fn ui_section(section: kadr_engine::SettingsSection) -> SettingsSection {
         Engine::Catalog => SettingsSection::Catalog,
         Engine::Network => SettingsSection::Network,
         Engine::Cache => SettingsSection::Cache,
+        Engine::Remote => SettingsSection::Remote,
         Engine::About => SettingsSection::About,
     }
 }
@@ -1131,6 +1189,7 @@ fn engine_section(section: SettingsSection) -> kadr_engine::SettingsSection {
         SettingsSection::Catalog => Engine::Catalog,
         SettingsSection::Network => Engine::Network,
         SettingsSection::Cache => Engine::Cache,
+        SettingsSection::Remote => Engine::Remote,
         SettingsSection::About => Engine::About,
     }
 }
@@ -1176,6 +1235,36 @@ mod tests {
                 Ok(SettingsPatch::Theme(engine))
             );
         }
+    }
+
+    #[test]
+    fn remote_preferences_and_section_map_to_settings_commands() {
+        let defaults = values(&UserSettings::default());
+        assert!(!defaults.remote_enabled);
+        assert_eq!(defaults.remote_interface, None);
+        let interface = Some("en0".into());
+        let saved = values(&UserSettings {
+            remote_enabled: true,
+            remote_interface: interface.clone(),
+            ..UserSettings::default()
+        });
+        assert!(saved.remote_enabled);
+        assert_eq!(saved.remote_interface, interface);
+        assert_eq!(
+            patch(Language::English, &SettingsChange::RemoteEnabled(true)),
+            Ok(SettingsPatch::RemoteEnabled(true))
+        );
+        assert_eq!(
+            patch(
+                Language::English,
+                &SettingsChange::RemoteInterface(interface.clone())
+            ),
+            Ok(SettingsPatch::RemoteInterface(interface))
+        );
+        assert_eq!(
+            ui_section(engine_section(SettingsSection::Remote)),
+            SettingsSection::Remote
+        );
     }
 
     #[test]

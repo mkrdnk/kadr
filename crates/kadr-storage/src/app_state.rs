@@ -9,6 +9,7 @@ pub enum SettingsSection {
     Catalog,
     Network,
     Cache,
+    Remote,
     About,
 }
 
@@ -19,6 +20,7 @@ impl SettingsSection {
             Self::Catalog => "catalog",
             Self::Network => "network",
             Self::Cache => "cache",
+            Self::Remote => "remote",
             Self::About => "about",
         }
     }
@@ -29,6 +31,7 @@ impl SettingsSection {
             "catalog" => Ok(Self::Catalog),
             "network" => Ok(Self::Network),
             "cache" => Ok(Self::Cache),
+            "remote" => Ok(Self::Remote),
             "about" => Ok(Self::About),
             _ => Err(Error::CorruptData("settings window section")),
         }
@@ -254,6 +257,17 @@ pub(crate) fn migrate_embedded_preferences(connection: &Connection) -> Result<()
          ALTER TABLE app_state ADD COLUMN player_speed INTEGER NOT NULL DEFAULT 100 CHECK(player_speed BETWEEN 25 AND 400);
          ALTER TABLE app_state ADD COLUMN caption_scale INTEGER NOT NULL DEFAULT 100 CHECK(caption_scale BETWEEN 50 AND 200);
          ALTER TABLE app_state ADD COLUMN player_scale INTEGER NOT NULL DEFAULT 0 CHECK(player_scale BETWEEN 0 AND 2);",
+    )?;
+    Ok(())
+}
+
+pub(crate) fn migrate_remote_section(connection: &Connection) -> Result<()> {
+    connection.execute_batch(
+        "ALTER TABLE app_state RENAME COLUMN settings_section TO previous_section;
+         ALTER TABLE app_state ADD COLUMN settings_section TEXT NOT NULL DEFAULT 'playback'
+             CHECK(settings_section IN ('playback', 'catalog', 'network', 'cache', 'remote', 'about'));
+         UPDATE app_state SET settings_section = previous_section;
+         ALTER TABLE app_state DROP COLUMN previous_section;",
     )?;
     Ok(())
 }
