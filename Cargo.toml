@@ -22,5 +22,8 @@ publish = false
 [workspace.dependencies]
 gpui = "=0.2.2"
 
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
+
 [profile.dev]
 opt-level = 1

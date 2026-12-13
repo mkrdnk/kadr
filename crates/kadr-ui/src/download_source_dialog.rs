@@ -284,6 +284,11 @@ impl KadrView {
         true
     }
 
+    pub(super) fn download_would_replace_copy(&self) -> bool {
+        self.download_dialog.as_ref().and_then(|dialog| dialog.request.as_ref())
+            .is_some_and(|request| matches!(&request.stage, Stage::Review(review) if !review.result.replacements.is_empty()))
+    }
+
     fn download_request_mut(&mut self, id: u64) -> Option<&mut DownloadRequest> {
         self.download_dialog
             .as_mut()?
@@ -482,7 +487,7 @@ impl KadrView {
             height,
             (740., 650.),
             self.source_header(None, heading, Some(&dialog.title), cx),
-            content,
+            self.spatial_scroll(content),
             footer,
         )
     }

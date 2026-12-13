@@ -101,7 +101,8 @@ impl KadrView {
         });
         let left = clamp_inset(position.x, width - mini_width);
         let top = clamp_inset(position.y, available_height - mini_height);
-        let show_controls = player.state.paused
+        let show_controls = self.spatial.is_active()
+            || player.state.paused
             || player.completed
             || player.state.buffering
             || player.scrub.is_some()
@@ -190,38 +191,38 @@ impl KadrView {
                                         cx,
                                     ))
                                     .child(div().flex_1())
-                                    .child(
+                                    .child(self.player_control(
                                         self.player_button(
                                             "mini-expand",
                                             "fullscreen",
                                             language.text("Развернуть", "Expand"),
                                             true,
-                                        )
-                                        .on_click(
-                                            cx.listener(|view, _, _, cx| view.expand_player(cx)),
                                         ),
-                                    )
-                                    .child(
+                                        true,
+                                        |view, _, cx| view.expand_player(cx),
+                                        cx,
+                                    ))
+                                    .child(self.player_control(
                                         self.player_button(
                                             "mini-close",
                                             "close",
                                             language.text("Завершить просмотр", "End playback"),
                                             true,
-                                        )
-                                        .on_click(
-                                            cx.listener(|view, _, _, cx| {
-                                                if view
-                                                    .player
-                                                    .as_ref()
-                                                    .is_some_and(|player| player.completed)
-                                                {
-                                                    view.dismiss_player(cx);
-                                                } else {
-                                                    cx.emit(UiEvent::Stop);
-                                                }
-                                            }),
                                         ),
-                                    ),
+                                        true,
+                                        |view, _, cx| {
+                                            if view
+                                                .player
+                                                .as_ref()
+                                                .is_some_and(|player| player.completed)
+                                            {
+                                                view.dismiss_player(cx);
+                                            } else {
+                                                cx.emit(UiEvent::Stop);
+                                            }
+                                        },
+                                        cx,
+                                    )),
                             ),
                     )
                 })

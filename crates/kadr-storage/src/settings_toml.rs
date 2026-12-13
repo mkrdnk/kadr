@@ -16,6 +16,7 @@ pub(super) fn decode(document: &DocumentMut) -> Result<UserSettings> {
     let network = Section::from_document(document, "network")?;
     let cache = Section::from_document(document, "cache")?;
     let downloads = Section::from_document(document, "downloads")?;
+    let remote = Section::from_document(document, "remote")?;
 
     settings.theme = appearance.read("theme", settings.theme, |item| match item.as_str()? {
         "system" => Some(ThemePreference::System),
@@ -79,6 +80,8 @@ pub(super) fn decode(document: &DocumentMut) -> Result<UserSettings> {
         cache.read("directory", None, |item| Some(Some(parse_path(item)?)))?;
     settings.downloads_directory =
         downloads.read("directory", None, |item| Some(Some(parse_path(item)?)))?;
+    settings.remote_enabled = remote.read("enabled", settings.remote_enabled, Item::as_bool)?;
+    settings.remote_interface = remote.optional_string("interface")?;
 
     settings.validate().map_err(|error| match error {
         Error::InvalidInput(field) => Error::InvalidSettingsFile(field),
@@ -169,6 +172,13 @@ pub(super) fn encode(settings: &UserSettings) -> DocumentMut {
         downloads.insert("directory", path_item(directory));
     }
     document.insert("downloads", Item::Table(downloads));
+
+    let mut remote = Table::new();
+    remote.insert("enabled", value(settings.remote_enabled));
+    if let Some(interface) = &settings.remote_interface {
+        remote.insert("interface", value(interface));
+    }
+    document.insert("remote", Item::Table(remote));
 
     document
 }

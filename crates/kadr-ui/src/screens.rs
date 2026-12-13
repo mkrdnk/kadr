@@ -102,7 +102,7 @@ impl KadrView {
                 palette,
                 self.language().text("Выберите файл. Неоднозначную нумерацию можно исправить ниже.", "Choose a file. You can correct ambiguous episode numbering below."),
             ))
-            .children(self.model.files.iter().enumerate().map(|(index, file)| {
+            .children(self.model.files.iter().map(|file| {
                 div()
                     .flex()
                     .items_center()
@@ -158,7 +158,7 @@ impl KadrView {
                             .child(bytes(self.language(), file.size)),
                     )
                     .child(self.button(
-                        ("choose-file", index),
+                        ("choose-file", file.index),
                         if self.model.selected_file == Some(file.index) {
                             self.language().text("Выбран", "Selected")
                         } else {
@@ -184,13 +184,13 @@ impl KadrView {
                                     field(
                                         palette,
                                         self.language().text("Сезон (0 — спецвыпуски)", "Season (0 for specials)"),
-                                        inputs.season.clone(),
+                                        self.spatial_input(div().id("source-season-input"), &inputs.season, true, cx),
                                     )
                                     .flex_1()
                                     .min_w(px(180.)),
                                 )
                                 .child(
-                                    field(palette, self.language().text("Номер эпизода", "Episode number"), inputs.episode.clone())
+                                    field(palette, self.language().text("Номер эпизода", "Episode number"), self.spatial_input(div().id("source-episode-input"), &inputs.episode, true, cx))
                                         .flex_1()
                                         .min_w(px(180.)),
                                 ),
@@ -220,15 +220,17 @@ impl KadrView {
         };
         if rows.is_empty() {
             return div().size_full().child(
-                div()
-                    .id(("library-content", section.index()))
-                    .size_full()
-                    .overflow_y_scroll()
-                    .child(utility_page(
-                        self.language(),
-                        section,
-                        self.empty_library(section, cx),
-                    )),
+                self.spatial_scroll(
+                    div()
+                        .id(("library-content", section.index()))
+                        .size_full()
+                        .overflow_y_scroll()
+                        .child(utility_page(
+                            self.language(),
+                            section,
+                            self.empty_library(section, cx),
+                        )),
+                ),
             );
         }
 
@@ -255,10 +257,16 @@ impl KadrView {
                     } else {
                         this.library_footer(section, cx)
                     };
-                    super::scroll_list_item(row, index, &scroll_for_row, cx)
-                        .max_w(px(1400.))
-                        .mx_auto()
-                        .px(px(30.))
+                    this.spatial
+                        .virtual_row(
+                            "library-list",
+                            &scroll_for_row,
+                            index,
+                            super::scroll_list_item(row, index, &scroll_for_row, cx)
+                                .max_w(px(1400.))
+                                .mx_auto()
+                                .px(px(30.)),
+                        )
                         .into_any_element()
                 })
                 .unwrap_or_else(|_| div().into_any_element())
@@ -488,7 +496,7 @@ impl KadrView {
     }
 }
 
-fn field(palette: Palette, label: &'static str, input: Entity<TextInput>) -> Div {
+fn field(palette: Palette, label: &'static str, input: impl IntoElement) -> Div {
     column()
         .gap_2()
         .child(

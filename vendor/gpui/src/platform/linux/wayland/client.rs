@@ -801,15 +801,15 @@ impl LinuxClient for WaylandClient {
 
     fn write_to_primary(&self, item: crate::ClipboardItem) {
         let mut state = self.0.borrow_mut();
-        let (Some(primary_selection_manager), Some(primary_selection)) = (
+        let (Some(primary_selection_manager), Some(primary_selection), Some(serial)) = (
             state.globals.primary_selection_manager.clone(),
             state.primary_selection.clone(),
+            state.serial_tracker.selection_serial(),
         ) else {
             return;
         };
         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
             state.clipboard.set_primary(item);
-            let serial = state.serial_tracker.get(SerialKind::KeyPress);
             let data_source = primary_selection_manager.create_source(&state.globals.qh, ());
             for mime_type in TEXT_MIME_TYPES {
                 data_source.offer(mime_type.to_string());
@@ -821,15 +821,15 @@ impl LinuxClient for WaylandClient {
 
     fn write_to_clipboard(&self, item: crate::ClipboardItem) {
         let mut state = self.0.borrow_mut();
-        let (Some(data_device_manager), Some(data_device)) = (
+        let (Some(data_device_manager), Some(data_device), Some(serial)) = (
             state.globals.data_device_manager.clone(),
             state.data_device.clone(),
+            state.serial_tracker.selection_serial(),
         ) else {
             return;
         };
         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
             state.clipboard.set(item);
-            let serial = state.serial_tracker.get(SerialKind::KeyPress);
             let data_source = data_device_manager.create_data_source(&state.globals.qh, ());
             for mime_type in TEXT_MIME_TYPES {
                 data_source.offer(mime_type.to_string());
@@ -1292,7 +1292,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 state: WEnum::Value(key_state),
                 ..
             } => {
-                state.serial_tracker.update(SerialKind::KeyPress, serial);
+                state.serial_tracker.update(SerialKind::Selection, serial);
 
                 let focused_window = state.keyboard_focused_window.clone();
                 let Some(focused_window) = focused_window else {
@@ -1609,6 +1609,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 ..
             } => {
                 state.serial_tracker.update(SerialKind::MousePress, serial);
+                state.serial_tracker.update(SerialKind::Selection, serial);
                 let button = linux_button_to_gpui(button);
                 let Some(button) = button else { return };
                 if state.mouse_focused_window.is_none() {

@@ -64,7 +64,7 @@ pub(super) fn surface(
     viewport_height: f32,
     preferred_size: (f32, f32),
     header: Div,
-    body: Stateful<Div>,
+    body: impl IntoElement + Styled,
     footer: Div,
 ) -> Div {
     let (width, height) = bounded_size(
