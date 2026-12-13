@@ -791,7 +791,7 @@ impl KadrView {
                 .when_some(title, |header, title| {
                     header.child(body(palette, removal.target.label(title, self.language())))
                 }),
-            content,
+            self.spatial_scroll(content),
             div()
                 .flex()
                 .justify_end()

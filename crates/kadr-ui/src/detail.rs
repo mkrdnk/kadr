@@ -503,45 +503,49 @@ impl KadrView {
                 let can_choose_release =
                     !self.model.sources.is_empty() || self.source_search_notice().is_none();
                 actions.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w(px(210.))
-                        .max_w_full()
-                        .p_1()
-                        .rounded(px(7.))
-                        .bg(rgb(palette.dialog))
-                        .shadow_md()
-                        .when(resumable, |menu| {
-                            menu.child(self.detail_menu_item(
-                                "detail-start-over",
-                                language.text("С начала", "Start over"),
-                                "retry",
-                                Command::WatchDetailFromStart,
-                                watch_enabled,
+                    self.spatial.scoped(
+                        super::remote_navigation::DETAIL_ACTIONS,
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w(px(210.))
+                            .max_w_full()
+                            .p_1()
+                            .rounded(px(7.))
+                            .bg(rgb(palette.dialog))
+                            .shadow_md()
+                            .when(resumable, |menu| {
+                                menu.child(self.detail_menu_item(
+                                    "detail-start-over",
+                                    language.text("С начала", "Start over"),
+                                    "retry",
+                                    Command::WatchDetailFromStart,
+                                    watch_enabled,
+                                    cx,
+                                ))
+                            })
+                            .when(can_choose_release, |menu| {
+                                let event = UiEvent::ChoosePlaybackRelease;
+                                let enabled =
+                                    self.model.accepts(&event) && !self.model.playback_active;
+                                menu.child(self.detail_menu_item(
+                                    "detail-release",
+                                    language.text("Выбрать раздачу", "Choose a release"),
+                                    "film",
+                                    Command::Emit(event),
+                                    enabled,
+                                    cx,
+                                ))
+                            })
+                            .child(self.detail_menu_item(
+                                "detail-options",
+                                language.text("Параметры воспроизведения", "Playback options"),
+                                "sliders",
+                                Command::TogglePlaybackOptions,
+                                true,
                                 cx,
-                            ))
-                        })
-                        .when(can_choose_release, |menu| {
-                            let event = UiEvent::ChoosePlaybackRelease;
-                            let enabled = self.model.accepts(&event) && !self.model.playback_active;
-                            menu.child(self.detail_menu_item(
-                                "detail-release",
-                                language.text("Выбрать раздачу", "Choose a release"),
-                                "film",
-                                Command::Emit(event),
-                                enabled,
-                                cx,
-                            ))
-                        })
-                        .child(self.detail_menu_item(
-                            "detail-options",
-                            language.text("Параметры воспроизведения", "Playback options"),
-                            "sliders",
-                            Command::TogglePlaybackOptions,
-                            true,
-                            cx,
-                        )),
+                            )),
+                    ),
                 )
             })
     }
@@ -906,7 +910,7 @@ impl KadrView {
                         )
                     }),
             )
-            .when(self.detail.season_menu, |section| section.child(
+            .when(self.detail.season_menu, |section| section.child(self.spatial.scoped(super::remote_navigation::DETAIL_SEASONS, self.spatial_scroll(
                 div().id("detail-season-options").max_h(px(168.)).overflow_y_scroll()
                 .flex().flex_wrap().gap_2().children(
                     seasons(&media.episodes).into_iter().map(|season| {
@@ -922,7 +926,7 @@ impl KadrView {
                         .text_size(px(12.))
                     }),
                 ),
-            ))
+            ))))
             .when(episodes.is_empty(), |section| {
                 section.child(
                     div()

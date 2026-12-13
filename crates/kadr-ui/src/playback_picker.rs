@@ -70,6 +70,13 @@ impl KadrView {
         false
     }
 
+    pub(super) fn player_dropdown_open(&self) -> bool {
+        self.playback_picker
+            .as_ref()
+            .unwrap_or(&self.source_dialog.player)
+            .expanded
+    }
+
     pub(super) fn dismiss_player_dropdown(&mut self, cx: &mut Context<Self>) -> bool {
         let picker = self
             .playback_picker
@@ -351,7 +358,10 @@ impl KadrView {
                         }))
                         // Keep the trigger within the outside-click boundary.
                         .child(div().h(trigger_height))
-                        .child(menu),
+                        .child(
+                            self.spatial
+                                .scoped(remote_navigation::PLAYBACK_DROPDOWN, menu),
+                        ),
                 ))
             })
     }

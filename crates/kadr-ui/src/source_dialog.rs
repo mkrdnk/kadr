@@ -5,7 +5,7 @@ use gpui::{Entity, FontWeight};
 #[derive(Default)]
 pub(super) struct SourceDialogState {
     importing: bool,
-    title: Option<Entity<super::input::TextInput>>,
+    pub(super) title: Option<Entity<super::input::TextInput>>,
     selected: Option<usize>,
     manual_selection: bool,
     expanded: Option<usize>,
@@ -237,7 +237,7 @@ impl KadrView {
             height,
             (840., 640.),
             header,
-            content,
+            self.spatial_scroll(content),
             footer,
         )
     }
@@ -643,7 +643,12 @@ impl KadrView {
                         .flex_wrap()
                         .gap_2()
                         .items_center()
-                        .child(div().flex_1().min_w(px(220.)).child(input))
+                        .child(self.spatial_input(
+                            div().id("source-title-input").flex_1().min_w(px(220.)),
+                            &input,
+                            false,
+                            cx,
+                        ))
                         .child(
                             self.button(
                                 "add-imported-torrent",
@@ -702,7 +707,7 @@ impl KadrView {
                 None,
                 cx,
             ),
-            content,
+            self.spatial_scroll(content),
             footer,
         )
     }

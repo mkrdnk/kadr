@@ -20,10 +20,12 @@ mod navigation;
 mod palette;
 mod playback_picker;
 mod player;
+mod remote_navigation;
 mod screens;
 mod search;
 pub mod settings_window;
 mod source_dialog;
+pub mod spatial;
 pub mod usage_policy;
 mod window_chrome;
 
@@ -42,6 +44,8 @@ pub use player::remote::{
     RemotePlaybackSnapshot, RemotePlaybackTrack,
 };
 pub use player::{PlayerAction, PlayerFrame, PlayerMedia, PlayerState, PlayerTrack};
+pub use remote_navigation::{RemoteNavigationCommand, RemoteNavigationSnapshot, RemoteTextInput};
+pub use spatial::Direction;
 
 use gpui::{
     Context, Div, ElementId, EventEmitter, FocusHandle, ImageSource, KeyDownEvent, ListState,
@@ -76,9 +80,12 @@ pub struct KadrView {
     language: Language,
     palette: Palette,
     keyboard_focus: bool,
+    spatial: spatial::SpatialFocus,
+    spatial_scrolls: std::cell::RefCell<std::collections::HashMap<ElementId, ScrollHandle>>,
     appearance_subscription: Option<Subscription>,
     focus: Option<FocusHandle>,
     search_shortcut_subscription: Option<Subscription>,
+    spatial_focus_subscription: Option<Subscription>,
     inputs: Option<screens::Inputs>,
     library_scroll: [Option<ListState>; 2],
     settings: Option<SettingsValues>,
@@ -1462,15 +1469,17 @@ impl KadrView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let palette = self.palette;
+        let id = id.into();
         let keyboard_command = command.clone();
+        let spatial_command = command.clone();
         div()
-            .id(id)
+            .id(id.clone())
             .rounded(px(5.))
             .border_1()
             .border_color(rgba(0))
             .when(!enabled, |button| button.opacity(0.45))
             .when(enabled, |button| {
-                button
+                let button = button
                     .tab_index(0)
                     .cursor_pointer()
                     .when(self.keyboard_focus, |button| {
@@ -1491,7 +1500,40 @@ impl KadrView {
                             cx.stop_propagation();
                             this.run_command(&keyboard_command, cx);
                         }
-                    }))
+                    }));
+                let remote = spatial_command.remote_allowed()
+                    && !(matches!(
+                        spatial_command,
+                        Command::DownloadDialog(
+                            download_source_dialog::DownloadDialogCommand::Request(
+                                _,
+                                download_source_dialog::RequestCommand::Confirm(_)
+                            )
+                        )
+                    ) && self.download_would_replace_copy());
+                let run = std::rc::Rc::new(
+                    move |view: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                        view.run_command(&spatial_command, cx)
+                    },
+                );
+                let existing_focus = match &id {
+                    ElementId::NamedChild(role, media_id) => match role.as_ref() {
+                        ElementId::Name(role) if role.as_ref() == "resume-card" => self
+                            .resume_focus
+                            .get(media_id.as_ref())
+                            .map(|(play, _)| play),
+                        ElementId::Name(role) if role.as_ref() == "resume-hide" => self
+                            .resume_focus
+                            .get(media_id.as_ref())
+                            .map(|(_, hide)| hide),
+                        _ => None,
+                    },
+                    ElementId::Name(name) if name.as_ref() == "resume-undo" => {
+                        self.resume_undo_focus.as_ref()
+                    }
+                    _ => None,
+                };
+                self.spatial_activation(button, id, existing_focus, remote, run, cx)
             })
     }
 
@@ -1583,11 +1625,30 @@ impl Render for KadrView {
         });
         if self.inputs.is_none() {
             self.init_inputs(cx);
+            remote_navigation::bind_spatial_keys(cx);
         }
+        self.spatial.begin_frame(self.spatial_base());
+        self.spatial.set_scope(self.spatial_scope());
         if self.focus.is_none() {
             let focus = cx.focus_handle();
             window.focus(&focus);
             self.search_shortcut_subscription = Some(self.observe_search_shortcut(window, cx));
+            self.observe_form_inputs(window, cx);
+            self.spatial_focus_subscription = Some(cx.on_focus_lost(window, |view, window, cx| {
+                if view.spatial.is_active() {
+                    let focus = if view.player_expanded() {
+                        view.player_focus.as_ref()
+                    } else if view.modal_active() {
+                        view.modal_focus.handle()
+                    } else {
+                        view.focus.as_ref()
+                    };
+                    if let Some(focus) = focus {
+                        window.focus(focus);
+                        cx.notify();
+                    }
+                }
+            }));
             self.focus = Some(focus);
         }
         if std::mem::take(&mut self.player_return_to_shell) {
@@ -1607,7 +1668,13 @@ impl Render for KadrView {
         if player_expanded {
             self.modal_focus.update(false, window, cx);
             let player = self.render_player(window, cx);
-            return window_chrome::resize_frame(window, div().relative().size_full().child(player));
+            return window_chrome::resize_frame(
+                window,
+                div()
+                    .relative()
+                    .size_full()
+                    .child(self.spatial.frame(player)),
+            );
         }
         self.sync_source_dialog();
         let modal_active = self.modal_active();
@@ -1697,10 +1764,14 @@ impl Render for KadrView {
             .track_focus(self.focus.as_ref().expect("focus initialized above"))
             .tab_group()
             .tab_stop(false)
-            .capture_key_down(cx.listener(|view, _: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "tab" {
+                    view.spatial.clear(window);
+                }
                 set_keyboard_focus(&mut view.keyboard_focus, true, cx);
             }))
-            .capture_any_mouse_down(cx.listener(|view, _, _, cx| {
+            .capture_any_mouse_down(cx.listener(|view, _, window, cx| {
+                view.spatial.clear(window);
                 set_keyboard_focus(&mut view.keyboard_focus, false, cx);
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -1714,7 +1785,9 @@ impl Render for KadrView {
                         this.run_command(&Command::CloseOverlay, cx);
                     }
                 } else if this.download_removal.is_some() || this.download_dialog.is_some() {
-                    return;
+                    if !this.spatial_key(event, window, cx) {
+                        return;
+                    }
                 } else if !this.model.preparing
                     && key == "o"
                     && event.keystroke.modifiers.secondary()
@@ -1725,7 +1798,11 @@ impl Render for KadrView {
                     this.run_command(&Command::ToggleDetailActions, cx);
                 } else if key == "escape" && this.model.preparing {
                     this.run_command(&Command::Emit(UiEvent::Stop), cx);
-                } else if this.search.quick_open {
+                } else if key == "escape" && this.detail.season_menu {
+                    this.run_command(&Command::ToggleDetailSeasons, cx);
+                } else if this.search.quick_open
+                    && (!this.spatial.is_active() || this.shell_text_focused(window, cx))
+                {
                     match key {
                         "up" | "down" => this.move_search_cursor(key == "down", cx),
                         "enter" if !event.is_held => this.submit_quick_search(cx),
@@ -1735,7 +1812,7 @@ impl Render for KadrView {
                     window.focus_prev();
                 } else if key == "tab" {
                     window.focus_next();
-                } else {
+                } else if !this.spatial_key(event, window, cx) {
                     return;
                 }
                 cx.stop_propagation();
@@ -1757,8 +1834,8 @@ impl Render for KadrView {
                             .flex_1()
                             .min_w_0()
                             .children(self.release_notice(cx))
-                            .child(
-                                div()
+                            .child({
+                                let scroll = div()
                                     .id((
                                         "section-scroll",
                                         section.index() * 2 + usize::from(detail),
@@ -1766,20 +1843,23 @@ impl Render for KadrView {
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
-                                    .when(
-                                        detail
-                                            || !matches!(
-                                                section,
-                                                Section::Search
-                                                    | Section::Library
-                                                    | Section::History
-                                                    | Section::Movies
-                                                    | Section::Shows
-                                            ),
-                                        |scroll| scroll.overflow_y_scroll(),
+                                    .child(content);
+                                if detail
+                                    || !matches!(
+                                        section,
+                                        Section::Search
+                                            | Section::Library
+                                            | Section::History
+                                            | Section::Movies
+                                            | Section::Shows
                                     )
-                                    .child(content),
-                            )
+                                {
+                                    self.spatial_scroll(scroll.overflow_y_scroll())
+                                        .into_any_element()
+                                } else {
+                                    scroll.into_any_element()
+                                }
+                            })
                             .when(
                                 self.model.status.level != StatusLevel::Info && overlay.is_none(),
                                 |page| {
@@ -1824,7 +1904,7 @@ impl Render for KadrView {
             window,
             palette,
             MAIN_WINDOW_TITLE,
-            content,
+            self.spatial.frame(self.spatial_actions(content, cx)),
             |_, window, cx| {
                 window.dispatch_action(Box::new(Quit), cx);
             },

@@ -72,12 +72,15 @@ impl KadrView {
                     ),
             )
             .child(
-                dialog
-                    .relative()
-                    .occlude()
-                    .when_some(self.modal_focus.handle(), |dialog, focus| {
-                        dialog.track_focus(focus).tab_group().tab_stop(false)
-                    }),
+                self.spatial.scoped(
+                    self.overlay_spatial_scope(),
+                    dialog
+                        .relative()
+                        .occlude()
+                        .when_some(self.modal_focus.handle(), |dialog, focus| {
+                            dialog.track_focus(focus).tab_group().tab_stop(false)
+                        }),
+                ),
             )
     }
 
