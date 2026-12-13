@@ -6,7 +6,7 @@ pub(crate) enum SerialKind {
     InputMethod,
     MouseEnter,
     MousePress,
-    KeyPress,
+    Selection,
 }
 
 #[derive(Debug)]
@@ -41,9 +41,33 @@ impl SerialTracker {
     ///
     /// Will return 0 if not tracked.
     pub fn get(&self, kind: SerialKind) -> u32 {
-        self.serials
-            .get(&kind)
-            .map(|serial_data| serial_data.serial)
-            .unwrap_or(0)
+        self.tracked_serial(kind).unwrap_or(0)
+    }
+
+    /// Returns the last keyboard or pointer button serial for setting a selection.
+    pub fn selection_serial(&self) -> Option<u32> {
+        self.tracked_serial(SerialKind::Selection)
+    }
+
+    fn tracked_serial(&self, kind: SerialKind) -> Option<u32> {
+        self.serials.get(&kind).map(|data| data.serial)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SerialKind, SerialTracker};
+
+    #[test]
+    fn selection_uses_the_most_recent_input_serial_even_at_rollover() {
+        let mut tracker = SerialTracker::new();
+        assert_eq!(tracker.selection_serial(), None);
+
+        tracker.update(SerialKind::Selection, u32::MAX);
+        tracker.update(SerialKind::MouseEnter, 0);
+        assert_eq!(tracker.selection_serial(), Some(u32::MAX));
+
+        tracker.update(SerialKind::Selection, 0);
+        assert_eq!(tracker.selection_serial(), Some(0));
     }
 }

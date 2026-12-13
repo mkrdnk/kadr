@@ -1,37 +1,22 @@
 # ADR: GPUI 0.2.2 local compatibility patches
 
-## Current status: registry dependency, local patches inactive
+## Current GPUI patches
 
-The workspace now uses the published `gpui = "=0.2.2"` directly from crates.io,
-without `[patch.crates-io]`. Its `Cargo.lock` entry records the registry source
-and published archive checksum. No other dependency versions were changed.
-The local patches described below are **not** part of the current build.
+The root manifest selects `vendor/gpui` through `[patch.crates-io]` and keeps
+the GPUI version at 0.2.2. The crate remains excluded from the workspace.
+Its lockfile entry uses the local path instead of the registry archive.
 
-The initial registry migration was built with Rust/Cargo 1.99.1 on Fedora 43.
-The real application passed `--smoke-ui` startup, frame callback and exit code 0
-in the available native Wayland and XWayland sessions, using isolated XDG
-data/config/cache/state directories. An ImageMagick capture of only the
-XWayland client showed 1,573 colors, mean 0.138139 and standard deviation
-0.0980076; visual inspection confirmed readable application controls and text.
-This was not the private native Xorg test below and did not check resize or
-window-manager close. The Wayland frame callback is not a pixel assertion.
+- `src/platform/linux/wayland/client.rs` and `serial.rs` track the last
+  keyboard or pointer button serial for both clipboard selections. GPUI 0.2.2
+  used only the last keyboard serial, so a mouse click on Copy address could
+  submit a stale serial and the compositor would keep the previous clipboard.
+  The local patch records both input sources in event order, even when the
+  serial wraps, and waits for an input event before submitting a selection.
+- `src/taffy.rs` uses explicit `f32` grid sizing literals, as described below.
 
-The published crate still lacks both fixes below. Successful compilation on
-Rust 1.99.1 does not establish compatibility with later compilers; working
-XWayland pixels on Fedora do not disprove the Debian native X11 failure.
-There is no equivalent public GPUI application option for choosing the initial
-X11 visual.
-
-`vendor/gpui` is retained as an **inactive fallback**, excluded from the workspace.
-Do not remove it or its conditional packaging notices until the native X11
-pixel/lifecycle and Wayland replacement checks below have been repeated.
-The current environment lacks Xorg/Xvfb, Openbox, Weston, xdotool and wmctrl,
-so those scripted checks could not run. Native macOS validation also remains
-required before declaring platform parity.
-
-The remaining sections record the previous local-patch decision, its evidence
-and how to reproduce or temporarily restore it; they do not describe the
-currently selected dependency.
+The currently selected X11 implementation matches the published archive.
+The following sections record the earlier opaque-visual patch and the native
+X11 configuration on which it was tested.
 
 ## Previous decision
 
@@ -168,9 +153,8 @@ tar -xzf gpui-0.2.2.crate --strip-components=1 -C /tmp/gpui-published
 diff -ru /tmp/gpui-published vendor/gpui
 ```
 
-Only the visual-selection block and the two grid float-type annotations above
-should differ. Keep these changes isolated until a tested upstream version
-includes both fixes. Remove the local
-override and vendor tree only after repeating the native X11 pixel/lifecycle
-checks and the Wayland check on the replacement. Do not silently assume an
-upstream version bump or a successful window-map test fixes rendering.
+The active Wayland serial patch and the two grid float-type annotations
+should account for the differences. Before removing the local override, check
+that a mouse click on Copy address replaces existing clipboard text on
+Wayland and that a separate client can paste the URL. Repeat the X11 and
+Wayland lifecycle checks on the replacement.

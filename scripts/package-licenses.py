@@ -472,8 +472,9 @@ def collect(project, binary, output, target, strict):
         (third_party / "vendor/gpui/MODIFICATIONS.txt").write_text(
             "kadr distributes a modified copy of GPUI 0.2.2 (Apache-2.0).\n"
             "Copyright 2022-2025 Zed Industries, Inc.; upstream terms are retained.\n"
-            "kadr contributors changed src/platform/linux/x11/window.rs to choose\n"
-            "the opaque X11 visual, adjust its warning and explain the patch.\n"
+            "kadr contributors changed src/platform/linux/wayland/client.rs and\n"
+            "serial.rs to use the latest keyboard or pointer button serial when\n"
+            "setting the Wayland clipboard or primary selection.\n"
             "kadr contributors also annotated the grid float literals as f32 in\n"
             "src/taffy.rs; grid sizing is unchanged and float fallback is avoided.\n"
             "See adr-gpui-x11.md for exact scope, upstream archive checksum,\n"
