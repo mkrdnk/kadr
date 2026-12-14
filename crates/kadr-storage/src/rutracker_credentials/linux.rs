@@ -16,33 +16,42 @@ const ITEM_INTERFACE: &str = "org.freedesktop.Secret.Item";
 const PROMPT_INTERFACE: &str = "org.freedesktop.Secret.Prompt";
 type Secret = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
 
-pub(super) fn load() -> Result<Option<Vec<u8>>> {
-    Service::connect()?.load()
+pub(crate) fn load(account: &str) -> Result<Option<Vec<u8>>> {
+    Service::connect(account)?.load()
 }
 
-pub(super) fn store(bytes: &[u8], should_write: impl FnOnce() -> bool) -> Result<()> {
-    Service::connect()?.store(bytes, should_write)
+pub(crate) fn store(
+    account: &str,
+    bytes: &[u8],
+    should_write: impl FnOnce() -> bool,
+) -> Result<()> {
+    Service::connect(account)?.store(bytes, should_write)
 }
 
-pub(super) fn forget() -> Result<()> {
-    Service::connect()?.forget()
+pub(crate) fn forget(account: &str) -> Result<()> {
+    Service::connect(account)?.forget()
 }
 
 struct Service {
+    account: String,
     connection: Connection,
     proxy: Proxy<'static>,
 }
 
 impl Service {
-    fn connect() -> Result<Self> {
+    fn connect(account: &str) -> Result<Self> {
         let connection = Connection::session().map_err(|_| Error::CredentialStoreUnavailable)?;
-        Self::new(connection)
+        Self::new(connection, account)
     }
 
-    fn new(connection: Connection) -> Result<Self> {
+    fn new(connection: Connection, account: &str) -> Result<Self> {
         let proxy = Proxy::new_owned(connection.clone(), DESTINATION, ROOT, SERVICE_INTERFACE)
             .map_err(map_error)?;
-        Ok(Self { connection, proxy })
+        Ok(Self {
+            connection,
+            proxy,
+            account: account.to_string(),
+        })
     }
 
     fn object(&self, path: OwnedObjectPath, interface: &'static str) -> Result<Proxy<'static>> {
@@ -67,7 +76,7 @@ impl Service {
 
     fn items(&self, collection: &Proxy<'_>) -> Result<Vec<OwnedObjectPath>> {
         collection
-            .call("SearchItems", &(attributes(),))
+            .call("SearchItems", &(attributes(&self.account),))
             .map_err(map_error)
     }
 
@@ -79,7 +88,13 @@ impl Service {
         let path = match items.as_slice() {
             [] => return Ok(None),
             [path] => path.clone(),
-            _ => return Err(Error::CorruptData("duplicate RuTracker credentials")),
+            _ => {
+                return Err(Error::CorruptData(if self.account == ACCOUNT {
+                    super::DUPLICATE
+                } else {
+                    "duplicate Trakt credentials"
+                }));
+            }
         };
         let item = self.object(path, ITEM_INTERFACE)?;
         self.unlock(&item)?;
@@ -102,11 +117,15 @@ impl Service {
         let properties = HashMap::from([
             (
                 "org.freedesktop.Secret.Item.Label",
-                Value::from("kadr — RuTracker"),
+                Value::from(if self.account == ACCOUNT {
+                    super::LABEL
+                } else {
+                    "kadr — Trakt"
+                }),
             ),
             (
                 "org.freedesktop.Secret.Item.Attributes",
-                Value::from(attributes()),
+                Value::from(attributes(&self.account)),
             ),
         ]);
         let secret = (session, Vec::<u8>::new(), bytes, "application/octet-stream");
@@ -218,8 +237,8 @@ impl Service {
     }
 }
 
-fn attributes() -> HashMap<&'static str, &'static str> {
-    HashMap::from([("application", SERVICE), ("account", ACCOUNT)])
+fn attributes(account: &str) -> HashMap<&'static str, &str> {
+    HashMap::from([("application", SERVICE), ("account", account)])
 }
 
 fn map_error(error: zbus::Error) -> Error {

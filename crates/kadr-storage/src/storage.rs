@@ -10,7 +10,7 @@ use crate::{
     snapshots::link_source_row,
 };
 
-pub const SCHEMA_VERSION: i64 = 22;
+pub const SCHEMA_VERSION: i64 = 23;
 
 /// Synchronous connection, intended to be owned by one background worker.
 /// No raw connection is exposed, so writes always pass validation.
@@ -463,6 +463,11 @@ impl Storage {
         transaction.execute("DELETE FROM playback_progress", [])?;
         transaction.execute("DELETE FROM resume_eof", [])?;
         transaction.execute("DELETE FROM target_history", [])?;
+        transaction.execute(
+            "DELETE FROM plays WHERE owner=(SELECT owner FROM trakt_session)",
+            [],
+        )?;
+        transaction.execute("DELETE FROM trakt_queue WHERE owner=(SELECT owner FROM trakt_session) AND kind NOT IN ('add','remove')",[])?;
         // Keep episode selections only for favorites. Saved copies need only
         // their own paths, not private origin URLs or torrent paths.
         transaction.execute(
@@ -873,6 +878,10 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     if version < 22 {
         crate::app_state::migrate_main_window_size(&transaction)?;
         transaction.pragma_update(None, "user_version", 22)?;
+    }
+    if version < 23 {
+        crate::trakt::migrate(&transaction)?;
+        transaction.pragma_update(None, "user_version", 23)?;
     }
     if version < 1 {
         write_settings(&transaction, &Settings::default())?;
