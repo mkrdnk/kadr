@@ -443,6 +443,44 @@ impl KadrView {
                             palette.primary_text,
                         )),
                     )
+                    .when(media.id.starts_with("trakt:"), |row| {
+                        let listed = self.model.watchlist.iter().any(|m| m.id == media.id);
+                        let watched = self.watched(&media.id, None);
+                        row.child(self.button(
+                            "detail-list",
+                            if listed {
+                                language.text("✓ Посмотреть позже", "✓ Watchlist")
+                            } else {
+                                language.text("+ Посмотреть позже", "+ Watchlist")
+                            },
+                            Command::Emit(UiEvent::Mark {
+                                id: media.id.clone(),
+                                episodes: None,
+                                value: !listed,
+                            }),
+                            false,
+                            true,
+                            cx,
+                        ))
+                        .when(media.kind == MediaKind::Movie, |row| {
+                            row.child(self.button(
+                                "detail-watched",
+                                if watched {
+                                    language.text("✓ Просмотрено", "✓ Watched")
+                                } else {
+                                    language.text("Отметить просмотренным", "Mark watched")
+                                },
+                                Command::Emit(UiEvent::Mark {
+                                    id: media.id.clone(),
+                                    episodes: Some(vec![]),
+                                    value: !watched,
+                                }),
+                                false,
+                                true,
+                                cx,
+                            ))
+                        })
+                    })
                     .when(!media.id.starts_with("source:") || favorite, |row| {
                         row.child(with_tooltip(
                             self.detail_icon_action(
@@ -901,6 +939,15 @@ impl KadrView {
                             cx,
                         ).h(px(32.)).text_size(px(12.)))
                     })
+                    .when(media.id.starts_with("trakt:show:")&&!episodes.is_empty(),|header|{
+                        let keys=episodes.iter().map(|e|(e.season,e.number)).collect::<Vec<_>>();
+                        let all=keys.iter().all(|key|self.watched(&media.id,Some(*key)));
+                        let total=media.episodes.iter().filter(|e|e.season>0).count();
+                        let count=media.episodes.iter().filter(|e|e.season>0&&self.watched(&media.id,Some((e.season,e.number)))).count();
+                        let keys=keys.into_iter().filter(|k|all||!self.watched(&media.id,Some(*k))).collect();
+                        header.flex_wrap().child(div().text_size(px(12.)).child(format!("{count} / {total}")))
+                        .child(self.button("mark-season",if all{self.language().text("Снять отметки сезона","Unmark season")}else{self.language().text("Сезон просмотрен","Mark season watched")},Command::Emit(UiEvent::Mark{id:media.id.clone(),episodes:Some(keys),value:!all}),false,true,cx))
+                    })
                     .when(selected_season.is_some(), |heading| {
                         heading.child(
                             div()
@@ -943,7 +990,10 @@ impl KadrView {
                     .flex_col()
                     .gap_1()
                     .children(episodes.into_iter().map(|episode| {
-                        self.detail_episode_row(media, episode, narrow, cx)
+                        let key=(episode.season,episode.number);
+                        let watched=self.watched(&media.id,Some(key));
+                        div().flex().items_center().gap_2().child(div().flex_1().min_w_0().child(self.detail_episode_row(media, episode, narrow, cx)))
+                        .when(media.id.starts_with("trakt:show:"),|row|row.child(self.button(("mark-episode",(usize::from(key.0)<<16)|usize::from(key.1)),if watched{self.language().text("✓ Просмотрено","✓ Watched")}else{self.language().text("Отметить","Mark watched")},Command::Emit(UiEvent::Mark{id:media.id.clone(),episodes:Some(vec![key]),value:!watched}),false,true,cx)))
                     })),
             )
     }

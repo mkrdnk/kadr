@@ -490,6 +490,7 @@ impl SettingsWindow {
                 .gap_2()
                 .child(body(palette, self.language().text("Загружает каталог и изображения Trakt и ищет раздачи Popcorn. Ручные источники и локальная библиотека доступны отдельно.", "Loads the Trakt catalog and artwork and searches Popcorn for releases. You can also use manual sources and your local library.")))
                 .child(self.toggle("external-catalog", values.catalog_enabled, enabled, SettingsChange::CatalogEnabled(!values.catalog_enabled), cx))
+                .child(self.trakt_panel(cx))
                 .when(!self.model.catalog_available, |row| {
                     row.child(div().text_color(rgb(palette.warning)).child(self.language().text("Каталог Trakt недоступен в этой сборке. Поиск раздач Popcorn доступен для сохранённых карточек с IMDb.", "Trakt is unavailable in this build. Popcorn can find releases for saved titles with an IMDb ID.")))
                 }),
@@ -815,6 +816,98 @@ impl SettingsWindow {
             ))
     }
 
+    fn trakt_panel(&self, cx: &mut Context<Self>) -> Div {
+        let t = &self.model.trakt;
+        let l = self.language();
+        let mut panel = column()
+            .gap_2()
+            .mt_3()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Trakt"));
+        if let Some(name) = &t.name {
+            let mut row = div().flex().items_center().gap_2();
+            if let Some(bytes) = &t.avatar {
+                let format = if bytes.starts_with(b"RIFF") {
+                    gpui::ImageFormat::Webp
+                } else if bytes.starts_with(b"\x89PNG") {
+                    gpui::ImageFormat::Png
+                } else {
+                    gpui::ImageFormat::Jpeg
+                };
+                row = row.child(
+                    gpui::img(std::sync::Arc::new(gpui::Image::from_bytes(
+                        format,
+                        bytes.as_ref().clone(),
+                    )))
+                    .size(px(32.))
+                    .rounded_full(),
+                );
+            }
+            panel = panel.child(row.child(name.clone()));
+            if let Some(time) = &t.synced {
+                panel = panel.child(body(
+                    self.palette,
+                    format!("{} · {time}", l.text("Синхронизировано", "Last synced")),
+                ));
+            }
+        }
+        if !t.status.0.is_empty() {
+            panel = panel.child(body(self.palette, l.text(t.status.0, t.status.1)));
+        }
+        let mut actions = vec![];
+        if t.authorizing {
+            if t.paste_callback {
+                actions.push((
+                    "trakt-paste",
+                    l.text("Вставить ссылку", "Paste link"),
+                    SettingsAction::TraktPaste,
+                ));
+            }
+            actions.push((
+                "activate",
+                l.text("Открыть Trakt", "Open Trakt"),
+                SettingsAction::TraktActivate,
+            ));
+        } else if self.model.values.catalog_enabled && !t.unavailable {
+            if t.name.is_some() {
+                actions.push((
+                    "sync",
+                    l.text("Синхронизировать", "Sync now"),
+                    SettingsAction::TraktSync,
+                ));
+                actions.push((
+                    "login",
+                    l.text("Войти повторно", "Sign in again"),
+                    SettingsAction::TraktLogin(false),
+                ));
+            } else {
+                panel=panel.child(body(self.palette,l.text("При первом входе можно отправить историю, прогресс и список «Посмотреть позже» или только загрузить данные Trakt.","On first sign-in, merge local history, progress and watchlist or import Trakt data only.")));
+                actions.push((
+                    "merge",
+                    l.text("Войти и объединить", "Sign in and merge"),
+                    SettingsAction::TraktLogin(true),
+                ));
+                actions.push((
+                    "import",
+                    l.text("Только импорт", "Import only"),
+                    SettingsAction::TraktLogin(false),
+                ));
+            }
+        }
+        if t.authorizing {
+            actions.push((
+                "cancel-login",
+                l.text("Отмена", "Cancel"),
+                SettingsAction::TraktCancel,
+            ));
+        } else if t.name.is_some() {
+            actions.push((
+                "logout",
+                l.text("Отключить", "Disconnect"),
+                SettingsAction::TraktDisconnect,
+            ));
+        }
+        panel.child(self.actions(&actions, cx))
+    }
     pub(super) fn actions(
         &self,
         actions: &[(&'static str, &'static str, SettingsAction)],

@@ -47,6 +47,7 @@ mod episode;
 mod metadata;
 mod settings;
 mod tracker;
+pub(crate) mod trakt;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LibraryOpen {
@@ -179,6 +180,7 @@ impl Selection {
 }
 
 struct Active {
+    scrobble: trakt::Scrobble,
     stream: Stream,
     selection: Selection,
     title: String,
@@ -277,6 +279,7 @@ impl SaveInput {
 }
 
 struct Worker {
+    trakt: mpsc::UnboundedSender<trakt::Message>,
     storage: Storage,
     paths: AppPaths,
     settings: UserSettings,
@@ -422,7 +425,10 @@ pub(super) async fn run(
     let (save_progress, mut progress) = mpsc::unbounded_channel();
     let (catalog_results, mut answers) = mpsc::unbounded_channel();
     // Keep database ownership on this worker for the entire application lifetime.
+    let (trakt, mut changes) =
+        trakt::spawn(&paths, catalog.clone(), events.clone(), shutdown.clone());
     let mut worker = Worker {
+        trakt,
         metadata: metadata::Cache::new(&paths),
         downloads: downloads::Queue::open(&paths),
         shutdown: shutdown.clone(),
@@ -479,6 +485,7 @@ pub(super) async fn run(
         worker.status(Level::Warning, message);
     }
     worker.publish_library();
+    worker.publish_marks();
     worker.schedule_download();
     worker.publish_downloads();
     let mut video_tick = tokio::time::interval(Duration::from_millis(100));
@@ -502,6 +509,7 @@ pub(super) async fn run(
                 Some(request) => worker.command(request).await,
                 None => break,
             },
+            Some(())=changes.recv()=>{worker.publish_marks();worker.publish_library();},
             Some(answer) = answers.recv() => worker.catalog_answer(answer),
             Some((generation, progress)) = progress.recv() => {
                 if generation == worker.save_generation && worker.save.is_some() {
@@ -640,6 +648,8 @@ impl Worker {
             self.cancel_episode_preparation(true).await;
         }
         match request.command {
+            Command::Trakt(action)=>{let _=self.trakt.send(trakt::Message::Action(action));},
+            Command::Mark{id,episodes,value}=>self.mark(id,episodes,value),
             Command::Browse => {
                 self.send(Event::BrowseState(AsyncState::Loading));
                 self.refresh_catalog(
@@ -1877,7 +1887,9 @@ impl Worker {
             .load_progress(&target)
             .map_err(|error| storage_error(language, error))?
             .filter(|progress| {
-                progress.source_id == source_id || matches!(selection.origin, Origin::Managed(_))
+                progress.source_id.as_str() == "trakt:progress"
+                    || progress.source_id == source_id
+                    || matches!(selection.origin, Origin::Managed(_))
             });
         if let Some(descriptor) = &descriptor {
             self.storage
@@ -1983,6 +1995,7 @@ impl Worker {
             .filter(|media| media.id == target.media_id.as_str())
             .map_or_else(|| selection.title.clone(), |media| media.title.clone());
         Ok(Active {
+            scrobble: Default::default(),
             stream,
             selection,
             title,
@@ -2141,6 +2154,9 @@ impl Worker {
         self.cancel_episode_preparation(true).await;
         if let Some(active) = &mut self.active {
             active.eof = false;
+            trakt::scrobble::record(&mut self.storage, active, Some(true), false);
+            active.scrobble = Default::default();
+            active.progress_saved = false;
             if let Some(mut player) = active.player.take() {
                 let _ = player.stop().await;
             }
@@ -2181,6 +2197,15 @@ impl Worker {
                         Telemetry::Seconds(seconds) => Some(seconds),
                         _ => None,
                     };
+                    let paused = if snapshot.exit.is_none()
+                        && seconds(snapshot.position).is_some()
+                        && seconds(snapshot.duration).is_some()
+                        && self.storage.trakt_connected()
+                    {
+                        player.paused(&active.stop).await
+                    } else {
+                        None
+                    };
                     persist_progress(
                         &mut self.storage,
                         active,
@@ -2188,6 +2213,9 @@ impl Worker {
                         seconds(snapshot.duration),
                         snapshot.completed,
                     );
+                    if snapshot.exit.is_none() && seconds(snapshot.position).is_some() {
+                        trakt::scrobble::record(&mut self.storage, active, paused, false);
+                    }
                     exited = snapshot.exit.map(|exit| exit.success());
                 }
                 Err(_) => exited = Some(false),
@@ -2212,6 +2240,7 @@ impl Worker {
                 snapshot.duration,
                 snapshot.completed,
             );
+            trakt::scrobble::record(&mut self.storage, active, Some(snapshot.paused), false);
             exited = if snapshot.failed {
                 Some(false)
             } else {
@@ -2258,6 +2287,10 @@ impl Worker {
         } else if exited == Some(true) {
             if self.save.is_some() {
                 self.stop_embedded(eof).await;
+                if let Some(active) = &mut self.active {
+                    trakt::scrobble::record(&mut self.storage, active, None, true);
+                }
+                self.publish_marks();
                 self.publish_library();
                 if let Some(active) = &mut self.active
                     && let Some(mut player) = active.player.take()
@@ -2505,6 +2538,8 @@ impl Worker {
         let Some(mut active) = self.active.take() else {
             return;
         };
+        trakt::scrobble::record(&mut self.storage, &mut active, None, true);
+        self.publish_marks();
         if let Some(mut player) = active.player.take() {
             let _ = player.stop().await;
         }

@@ -15,6 +15,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 mod worker;
+pub use worker::trakt::{Action as TraktAction, Marks, Status as TraktStatus, View as TraktView};
 
 /// Startup operations for the desktop controller. These may run before the worker starts.
 pub mod usage_policy {
@@ -197,6 +198,8 @@ pub struct OpenedMedia {
 }
 
 pub enum Event {
+    Trakt(Box<TraktView>),
+    Marks(Marks),
     Ready {
         settings: Settings,
         cache: Option<CacheUsage>,
@@ -354,6 +357,12 @@ pub fn player_available(player: PlayerPreference) -> bool {
 }
 
 pub enum Command {
+    Trakt(TraktAction),
+    Mark {
+        id: String,
+        episodes: Option<Vec<(u16, u16)>>,
+        value: bool,
+    },
     /// Fetch bounded provider shelves in response to explicit user action.
     Browse,
     CatalogPage {

@@ -122,6 +122,7 @@ pub struct SettingsCacheStats {
 /// Display paths may be lossy. Actions resolve the actual path in the controller.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SettingsModel {
+    pub trakt: TraktModel,
     pub values: SettingsValues,
     pub remote: SettingsRemoteModel,
     pub cache_stats: SettingsCacheStats,
@@ -140,9 +141,20 @@ pub struct SettingsModel {
     pub version: String,
 }
 
+#[derive(Default, Clone, PartialEq, Eq)]
+pub struct TraktModel {
+    pub name: Option<String>,
+    pub avatar: Option<std::sync::Arc<Vec<u8>>>,
+    pub synced: Option<String>,
+    pub authorizing: bool,
+    pub paste_callback: bool,
+    pub status: (&'static str, &'static str),
+    pub unavailable: bool,
+}
 impl Default for SettingsModel {
     fn default() -> Self {
         Self {
+            trakt: Default::default(),
             values: SettingsValues::default(),
             remote: SettingsRemoteModel::default(),
             cache_stats: SettingsCacheStats::default(),
@@ -332,6 +344,12 @@ pub enum SettingsProvider {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsAction {
+    TraktLogin(bool),
+    TraktDisconnect,
+    TraktCancel,
+    TraktSync,
+    TraktActivate,
+    TraktPaste,
     Reset(SettingsSection),
     RecoverConfig,
     ClearCache,

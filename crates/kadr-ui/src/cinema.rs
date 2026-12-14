@@ -64,6 +64,65 @@ impl KadrView {
                 .child(self.local_home_actions(cx))
                 .children(self.home_downloads(layout, cx));
         }
+        let next = self
+            .model
+            .upcoming
+            .iter()
+            .filter(|(m, s, e)| {
+                !resume.iter().any(|r| r.media_id == m.id) && !self.watched(&m.id, Some((*s, *e)))
+            })
+            .map(|(m, s, e)| {
+                let mut card = m.clone();
+                card.title = format!("{} · S{s:02}E{e:02}", m.title);
+                card
+            })
+            .collect::<Vec<_>>();
+        let recommendations = self
+            .model
+            .recommendations
+            .iter()
+            .filter(|m| !self.model.watched.contains_key(&m.id))
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut home = home;
+        for (key, title, cards) in [
+            (
+                "next-episodes",
+                self.language().text("Следующие эпизоды", "Next episodes"),
+                next,
+            ),
+            (
+                "personal",
+                self.language()
+                    .text("Рекомендации для вас", "Recommended for you"),
+                recommendations,
+            ),
+        ] {
+            if !cards.is_empty() {
+                home = home.child(
+                    div()
+                        .id(key)
+                        .mt(px(27.))
+                        .child(section_heading(title))
+                        .child(
+                            div()
+                                .mt_3()
+                                .grid()
+                                .grid_cols(layout.columns as u16)
+                                .gap(px(14.))
+                                .children(cards.iter().take(layout.columns).map(|media| {
+                                    self.cinema_card(
+                                        media,
+                                        layout.card_width(),
+                                        true,
+                                        UiEvent::OpenMedia(media.id.clone()),
+                                        cx,
+                                    )
+                                })),
+                        ),
+                );
+            }
+        }
         home.when(!self.model.movies.is_empty(), |home| {
             home.child(self.cinema_row(
                 self.language().text("Фильмы", "Movies"),

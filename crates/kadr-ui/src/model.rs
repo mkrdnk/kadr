@@ -264,6 +264,11 @@ impl SectionState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiEvent {
+    Mark {
+        id: String,
+        episodes: Option<Vec<(u16, u16)>>,
+        value: bool,
+    },
     Player {
         id: u64,
         action: crate::PlayerAction,
@@ -682,6 +687,10 @@ pub(crate) struct ShellModel {
     pub preparing: bool,
     pub session_stopping: bool,
     pub status: UiStatus,
+    pub watched: std::collections::HashMap<String, std::collections::HashSet<Option<(u16, u16)>>>,
+    pub watchlist: Vec<MediaCard>,
+    pub recommendations: Vec<MediaCard>,
+    pub upcoming: Vec<(MediaCard, u16, u16)>,
     pub movies: Vec<MediaCard>,
     pub shows: Vec<MediaCard>,
     pub browse_state: SectionState,
@@ -742,6 +751,10 @@ impl Default for ShellModel {
                 "Откройте источник или найдите фильм в каталоге.",
                 "Open a source or find a movie in the catalog.",
             )),
+            watched: Default::default(),
+            watchlist: vec![],
+            recommendations: vec![],
+            upcoming: vec![],
             movies: Vec::new(),
             shows: Vec::new(),
             browse_state: SectionState::Empty(crate::CATALOG_NOT_LOADED),
@@ -828,6 +841,9 @@ impl ShellModel {
                 .movies
                 .iter()
                 .chain(&self.shows)
+                .chain(&self.watchlist)
+                .chain(&self.recommendations)
+                .chain(self.upcoming.iter().map(|r| &r.0))
                 .chain(&self.media)
                 .any(|media| media.id == id)
                 || in_catalog())

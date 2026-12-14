@@ -3731,6 +3731,8 @@ dependencies = [
 name = "kadr-engine"
 version = "0.2.1"
 dependencies = [
+ "base64 0.22.1",
+ "chrono",
  "core-foundation 0.10.0",
  "futures-channel",
  "futures-util",
@@ -3740,6 +3742,7 @@ dependencies = [
  "kadr-media",
  "kadr-storage",
  "kadr-torrent",
+ "rand 0.8.8",
  "reqwest",
  "rusqlite",
  "rustix 1.1.6",
@@ -3751,6 +3754,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "url",
  "zbus",
 ]
 

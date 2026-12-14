@@ -330,9 +330,10 @@ impl Setting {
                 SettingsField::PrefetchNextEpisode => {
                     language.text("следующий эпизод буфер", "next episode buffer")
                 }
-                SettingsField::CatalogEnabled => {
-                    language.text("trakt popcorn метаданные", "trakt popcorn metadata")
-                }
+                SettingsField::CatalogEnabled => language.text(
+                    "trakt popcorn метаданные аккаунт история синхронизация",
+                    "trakt popcorn metadata account history sync",
+                ),
                 SettingsField::TorrentsEnabled => {
                     language.text("торрент torrent согласие", "torrent sharing permission")
                 }

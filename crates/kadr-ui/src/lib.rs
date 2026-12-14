@@ -785,6 +785,14 @@ impl KadrView {
                 .filter(|row| row.season > 0)
                 .map(|row| (row.season, row.number))
         };
+        if let Some((_, s, e)) = self.model.upcoming.iter().find(|(m, s, e)| {
+            m.id == media.id
+                && valid((*s, *e))
+                && !self.watched(&m.id, Some((*s, *e)))
+                && !self.model.resume.iter().any(|r| r.media_id == m.id)
+        }) {
+            return Some((*s, *e));
+        }
         let next = |key| regular().filter(|candidate| *candidate > key).min();
         if let Some(key) = self
             .remembered_episodes
@@ -894,6 +902,32 @@ impl KadrView {
         cx.notify();
     }
 
+    pub fn set_marks(
+        &mut self,
+        watched: std::collections::HashMap<String, std::collections::HashSet<Option<(u16, u16)>>>,
+        list: Vec<MediaCard>,
+        cx: &mut Context<Self>,
+    ) {
+        self.model.watched = watched;
+        self.model.watchlist = list;
+        cx.notify();
+    }
+    pub fn set_personal(
+        &mut self,
+        recommendations: Vec<MediaCard>,
+        upcoming: Vec<(MediaCard, u16, u16)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.model.recommendations = recommendations;
+        self.model.upcoming = upcoming;
+        cx.notify();
+    }
+    fn watched(&self, id: &str, episode: Option<(u16, u16)>) -> bool {
+        self.model
+            .watched
+            .get(id)
+            .is_some_and(|set| set.contains(&episode))
+    }
     pub fn set_library(&mut self, rows: Vec<LibraryRow>, cx: &mut Context<Self>) {
         self.model.library = rows;
         self.refresh_detail_progress();
@@ -1261,6 +1295,9 @@ impl KadrView {
                                         .movies
                                         .iter()
                                         .chain(&self.model.shows)
+                                        .chain(&self.model.watchlist)
+                                        .chain(&self.model.recommendations)
+                                        .chain(self.model.upcoming.iter().map(|r| &r.0))
                                         .chain(&self.model.media)
                                         .find(|media| media.id == *id)
                                 })

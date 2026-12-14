@@ -1098,6 +1098,21 @@ pub fn attach(
                         cx,
                     );
                 }
+                UiEvent::Mark {
+                    id,
+                    episodes,
+                    value,
+                } => {
+                    state.dispatch(
+                        Command::Mark {
+                            id: id.clone(),
+                            episodes: episodes.clone(),
+                            value: *value,
+                        },
+                        view,
+                        cx,
+                    );
+                }
                 UiEvent::SetFavorite { id, favorite } => {
                     state.dispatch(
                         Command::SetFavorite {
@@ -1885,6 +1900,25 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 return;
             }
             view.set_torrent_files(files.into_iter().map(models::torrent_file).collect(), cx);
+        }
+        Event::Marks(marks) => view.set_marks(
+            marks.watched,
+            marks.list.into_iter().map(models::media_card).collect(),
+            cx,
+        ),
+        Event::Trakt(data) => {
+            state.preferences.update_trakt(&data, state.active, cx);
+            view.set_personal(
+                data.recommendations
+                    .into_iter()
+                    .map(models::media_card)
+                    .collect(),
+                data.next
+                    .into_iter()
+                    .map(|(m, s, e)| (models::media_card(m), s, e))
+                    .collect(),
+                cx,
+            );
         }
         Event::Library(items) => {
             view.set_library(items.into_iter().map(models::library_row).collect(), cx);

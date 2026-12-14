@@ -218,7 +218,12 @@ impl KadrView {
         } else {
             (0..self.model.collection.len()).collect()
         };
-        if rows.is_empty() {
+        let list_count = if section == Section::Library {
+            self.model.watchlist.len()
+        } else {
+            0
+        };
+        if rows.is_empty() && list_count == 0 {
             return div().size_full().child(
                 self.spatial_scroll(
                     div()
@@ -235,7 +240,7 @@ impl KadrView {
         }
 
         let slot = usize::from(section == Section::History);
-        let count = rows.len() + 2;
+        let count = rows.len() + list_count + 2;
         let scroll = self.library_scroll[slot]
             .get_or_insert_with(|| ListState::new(count, ListAlignment::Top, px(240.)));
         if scroll.item_count() != count {
@@ -255,7 +260,46 @@ impl KadrView {
                     } else if let Some(&row) = rows.get(index - 1) {
                         this.library_row(section, row, cx).mb_3()
                     } else {
-                        this.library_footer(section, cx)
+                        let offset = index - 1 - rows.len();
+                        if offset < list_count
+                            && let Some(media) = this.model.watchlist.get(offset)
+                        {
+                            column()
+                                .when(offset == 0, |c| {
+                                    c.mt_4().mb_2().child(section_heading(
+                                        this.language().text("Посмотреть позже", "Watchlist"),
+                                    ))
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_3()
+                                        .items_center()
+                                        .child(this.button(
+                                            ("watchlist-open", offset),
+                                            media.title.clone(),
+                                            Command::Emit(UiEvent::OpenMedia(media.id.clone())),
+                                            false,
+                                            this.catalog_enabled(),
+                                            cx,
+                                        ))
+                                        .child(this.button(
+                                            ("watchlist-remove", offset),
+                                            this.language().text("Убрать", "Remove"),
+                                            Command::Emit(UiEvent::Mark {
+                                                id: media.id.clone(),
+                                                episodes: None,
+                                                value: false,
+                                            }),
+                                            false,
+                                            true,
+                                            cx,
+                                        )),
+                                )
+                                .mb_2()
+                        } else {
+                            this.library_footer(section, cx)
+                        }
                     };
                     this.spatial
                         .virtual_row(

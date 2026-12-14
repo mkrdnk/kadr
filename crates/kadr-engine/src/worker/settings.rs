@@ -253,6 +253,7 @@ impl Worker {
             )
         })?;
         self.publish_library();
+        self.publish_marks();
         Ok(())
     }
 
@@ -498,6 +499,9 @@ impl Worker {
         }
         if let Some(catalog) = catalog {
             self.catalog = Arc::new(catalog);
+            let _ = self
+                .trakt
+                .send(super::trakt::Message::Client(self.catalog.clone()));
             self.catalog_revision = self.catalog_revision.wrapping_add(1);
             self.catalog_jobs.abort_all();
         }

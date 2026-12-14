@@ -403,7 +403,9 @@ impl SettingsWindow {
                         }))
             }
             SettingsAction::RecoverConfig => self.model.config_error.is_some(),
-            SettingsAction::ClearHistory => !self.model.playback_active,
+            SettingsAction::TraktLogin(_) | SettingsAction::ClearHistory => {
+                !self.model.playback_active
+            }
             SettingsAction::ChooseCacheFolder => self.field_available(SettingsField::CacheFolder),
             SettingsAction::OpenCacheFolder => self.model.cache_folder.is_some(),
             SettingsAction::ChooseDownloadsFolder => {
