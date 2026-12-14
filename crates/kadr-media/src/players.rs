@@ -510,7 +510,17 @@ impl PlayerSession {
         }
         let mut sample = [Telemetry::Unavailable; 2];
         for (property, value) in ["time-pos", "duration"].into_iter().zip(&mut sample) {
-            let Some(measured) = self.mpv_property(property, !recovering, cancel).await? else {
+            let Some(measured) = self
+                .mpv_property(property, !recovering, cancel, |data| match data {
+                    None | Some(Value::Null) => Ok(Telemetry::Unavailable),
+                    Some(data) => data
+                        .as_f64()
+                        .filter(|v| v.is_finite() && *v >= 0.)
+                        .map(Telemetry::Seconds)
+                        .ok_or_else(|| invalid_reply("invalid mpv numeric telemetry")),
+                })
+                .await?
+            else {
                 self.reconnect_after_timeout = true;
                 return Ok([Telemetry::Unavailable; 2]);
             };
@@ -519,12 +529,33 @@ impl PlayerSession {
         Ok(sample)
     }
 
-    async fn mpv_property(
+    /// Optional pause telemetry uses the existing ordered IPC stream.
+    pub async fn paused(&mut self, cancel: &CancellationToken) -> Option<bool> {
+        if self.kind != PlayerKind::Mpv {
+            return None;
+        }
+        match self
+            .mpv_property("pause", true, cancel, |data| {
+                Ok(data.and_then(Value::as_bool))
+            })
+            .await
+        {
+            Ok(Some(value)) => value,
+            Ok(None) => {
+                self.reconnect_after_timeout = true;
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    async fn mpv_property<T>(
         &mut self,
         property: &str,
         allow_reconnect: bool,
         cancel: &CancellationToken,
-    ) -> io::Result<Option<Telemetry>> {
+        parse: impl FnOnce(Option<&Value>) -> io::Result<T>,
+    ) -> io::Result<Option<T>> {
         // Take before any await. Cancellation by dropping the future closes
         // the stream rather than leaving a partial reply for the next caller.
         let mut socket = self.socket.take().ok_or_else(ipc_unavailable)?;
@@ -554,17 +585,13 @@ impl PlayerSession {
                 }
                 match reply.get("error").and_then(Value::as_str) {
                     Some("success") => {
-                        return match reply.get("data") {
-                            Some(Value::Null) => Ok(Telemetry::Unavailable),
-                            Some(data) => data
-                                .as_f64()
-                                .filter(|value| value.is_finite() && *value >= 0.0)
-                                .map(Telemetry::Seconds)
-                                .ok_or_else(|| invalid_reply("invalid mpv numeric telemetry")),
-                            None => Err(invalid_reply("mpv reply has no data")),
-                        };
+                        return parse(Some(
+                            reply
+                                .get("data")
+                                .ok_or_else(|| invalid_reply("mpv reply has no data"))?,
+                        ));
                     }
-                    Some("property unavailable") => return Ok(Telemetry::Unavailable),
+                    Some("property unavailable") => return parse(None),
                     _ => return Err(invalid_reply("mpv rejected telemetry request")),
                 }
             }
