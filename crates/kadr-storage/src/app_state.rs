@@ -1,6 +1,8 @@
-use rusqlite::{Connection, TransactionBehavior, params};
+use std::time::Duration;
 
-use crate::{Error, Result, Storage};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+
+use crate::{AppPaths, Error, Result, Storage};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsSection {
@@ -62,6 +64,31 @@ impl WindowBounds {
     }
 }
 
+/// Window content dimensions in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowSize {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl WindowSize {
+    fn is_valid(self) -> bool {
+        [self.width, self.height]
+            .into_iter()
+            .all(|dimension| dimension.is_finite() && dimension > 0.0)
+    }
+
+    fn from_columns(width: Option<f32>, height: Option<f32>) -> Result<Option<Self>> {
+        match (width, height) {
+            (None, None) => Ok(None),
+            (Some(width), Some(height)) if (Self { width, height }).is_valid() => {
+                Ok(Some(Self { width, height }))
+            }
+            _ => Err(Error::CorruptData("main window size")),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EmbeddedPreferences {
     pub volume: u8,
@@ -86,6 +113,7 @@ impl Default for EmbeddedPreferences {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AppState {
     pub sidebar_collapsed: bool,
+    pub main_window_size: Option<WindowSize>,
     pub settings_window_bounds: Option<WindowBounds>,
     pub settings_section: SettingsSection,
     pub embedded: EmbeddedPreferences,
@@ -94,6 +122,7 @@ pub struct AppState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AppStatePatch {
     SidebarCollapsed(bool),
+    MainWindowSize(WindowSize),
     SettingsWindowBounds(Option<WindowBounds>),
     SettingsSection(SettingsSection),
     EmbeddedControls(EmbeddedPreferences),
@@ -101,6 +130,21 @@ pub enum AppStatePatch {
 }
 
 impl Storage {
+    /// Reads the size before opening the window, without creating or migrating a profile.
+    pub fn startup_main_window_size(paths: &AppPaths) -> Result<Option<WindowSize>> {
+        let connection = Connection::open_with_flags(
+            paths.database_path(),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        connection.busy_timeout(Duration::ZERO)?;
+        let (width, height) = connection.query_row(
+            "SELECT main_width, main_height FROM app_state WHERE singleton = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        WindowSize::from_columns(width, height)
+    }
+
     pub fn load_app_state(&self) -> Result<AppState> {
         read_state(&self.connection)
     }
@@ -115,6 +159,15 @@ impl Storage {
                 transaction.execute(
                     "UPDATE settings SET sidebar_collapsed = ?1 WHERE singleton = 1",
                     [collapsed],
+                )?;
+            }
+            AppStatePatch::MainWindowSize(size) => {
+                if !size.is_valid() {
+                    return Err(Error::InvalidInput("main window size"));
+                }
+                transaction.execute(
+                    "UPDATE app_state SET main_width = ?1, main_height = ?2 WHERE singleton = 1",
+                    params![size.width, size.height],
                 )?;
             }
             AppStatePatch::SettingsWindowBounds(bounds) => {
@@ -164,30 +217,34 @@ impl Storage {
 }
 
 fn read_state(connection: &Connection) -> Result<AppState> {
-    let (sidebar, x, y, width, height, section, embedded) = connection.query_row(
-        "SELECT settings.sidebar_collapsed, settings_x, settings_y,
+    let (sidebar, x, y, width, height, section, embedded, main_width, main_height) = connection
+        .query_row(
+            "SELECT settings.sidebar_collapsed, settings_x, settings_y,
                 settings_width, settings_height, settings_section,
-                player_volume, player_muted, player_speed, caption_scale, player_scale
+                player_volume, player_muted, player_speed, caption_scale, player_scale,
+                main_width, main_height
          FROM settings JOIN app_state USING (singleton) WHERE singleton = 1",
-        [],
-        |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, Option<f32>>(1)?,
-                row.get::<_, Option<f32>>(2)?,
-                row.get::<_, Option<f32>>(3)?,
-                row.get::<_, Option<f32>>(4)?,
-                row.get::<_, String>(5)?,
-                EmbeddedPreferences {
-                    volume: row.get(6)?,
-                    muted: row.get(7)?,
-                    speed: row.get(8)?,
-                    caption_scale: row.get(9)?,
-                    scale: row.get(10)?,
-                },
-            ))
-        },
-    )?;
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<f32>>(1)?,
+                    row.get::<_, Option<f32>>(2)?,
+                    row.get::<_, Option<f32>>(3)?,
+                    row.get::<_, Option<f32>>(4)?,
+                    row.get::<_, String>(5)?,
+                    EmbeddedPreferences {
+                        volume: row.get(6)?,
+                        muted: row.get(7)?,
+                        speed: row.get(8)?,
+                        caption_scale: row.get(9)?,
+                        scale: row.get(10)?,
+                    },
+                    row.get(11)?,
+                    row.get(12)?,
+                ))
+            },
+        )?;
     let bounds = match (x, y, width, height) {
         (None, None, None, None) => None,
         (Some(x), Some(y), Some(width), Some(height)) => {
@@ -210,6 +267,7 @@ fn read_state(connection: &Connection) -> Result<AppState> {
             1 => true,
             _ => return Err(Error::CorruptData("sidebar preference")),
         },
+        main_window_size: WindowSize::from_columns(main_width, main_height)?,
         settings_window_bounds: bounds,
         settings_section: SettingsSection::from_key(&section)?,
         embedded,
@@ -268,6 +326,17 @@ pub(crate) fn migrate_remote_section(connection: &Connection) -> Result<()> {
              CHECK(settings_section IN ('playback', 'catalog', 'network', 'cache', 'remote', 'about'));
          UPDATE app_state SET settings_section = previous_section;
          ALTER TABLE app_state DROP COLUMN previous_section;",
+    )?;
+    Ok(())
+}
+
+pub(crate) fn migrate_main_window_size(connection: &Connection) -> Result<()> {
+    connection.execute_batch(
+        "ALTER TABLE app_state ADD COLUMN main_width REAL;
+         ALTER TABLE app_state ADD COLUMN main_height REAL
+            CHECK ((main_width IS NULL AND main_height IS NULL)
+                OR (main_width IS NOT NULL AND main_width > 0
+                    AND main_height IS NOT NULL AND main_height > 0));",
     )?;
     Ok(())
 }

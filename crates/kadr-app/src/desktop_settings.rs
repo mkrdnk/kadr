@@ -12,7 +12,7 @@ use gpui::{
 use kadr_engine::{
     AppState, AppStatePatch, CacheLimit, CacheUsage, Command, DownloadRemoval, Engine,
     PlayerChoice, PlayerPreference, RateLimit, SettingsPatch, SettingsResult, SettingsState,
-    SubtitlePreference, ThemePreference as EngineTheme, UserSettings, WindowBounds,
+    SubtitlePreference, ThemePreference as EngineTheme, UserSettings, WindowBounds, WindowSize,
 };
 use kadr_ui::{
     KadrView, Language, UiStatus,
@@ -108,6 +108,17 @@ impl SettingsController {
         }
         self.app_state_writes.push_back(patch);
         true
+    }
+
+    pub fn current_main_window_size(&self) -> Option<WindowSize> {
+        self.app_state_writes
+            .iter()
+            .rev()
+            .find_map(|patch| match patch {
+                AppStatePatch::MainWindowSize(size) => Some(*size),
+                _ => None,
+            })
+            .or_else(|| self.app_state.and_then(|state| state.main_window_size))
     }
 
     fn current_bounds(&self) -> Option<WindowBounds> {

@@ -458,10 +458,12 @@ fn only_safe_replay_fields_reach_the_database_or_debug_output() {
     );
 }
 
-fn drop_embedded_preferences(connection: &Connection) {
+fn drop_recent_app_state_columns(connection: &Connection) {
     connection
         .execute_batch(
-            "ALTER TABLE app_state DROP COLUMN player_volume;
+            "ALTER TABLE app_state DROP COLUMN main_height;
+         ALTER TABLE app_state DROP COLUMN main_width;
+         ALTER TABLE app_state DROP COLUMN player_volume;
          ALTER TABLE app_state DROP COLUMN player_muted;
          ALTER TABLE app_state DROP COLUMN player_speed;
          ALTER TABLE app_state DROP COLUMN caption_scale;
@@ -503,7 +505,7 @@ fn v15_library_and_settings_survive_and_new_paths_round_trip() {
 
     let old = Connection::open(paths.database_path()).unwrap();
     common::drop_download_schema(&old);
-    drop_embedded_preferences(&old);
+    drop_recent_app_state_columns(&old);
     old.pragma_update(None, "user_version", 15).unwrap();
     drop(old);
     let mut storage = Storage::open_default(&paths).unwrap();
@@ -601,7 +603,7 @@ fn v16_collection_keeps_explicit_entries_and_ready_copies_separate_from_history(
     drop(store);
 
     let raw = Connection::open(&db).unwrap();
-    drop_embedded_preferences(&raw);
+    drop_recent_app_state_columns(&raw);
     raw.execute_batch(
         "DROP TABLE hidden_collection_copies; DROP TABLE added_torrents; PRAGMA user_version = 16;",
     )

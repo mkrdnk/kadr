@@ -4,10 +4,10 @@
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
 use futures_util::StreamExt;
-use gpui::{AnyWindowHandle, App, Context, Entity, PathPromptOptions, WeakEntity};
+use gpui::{AnyWindowHandle, App, Context, Entity, PathPromptOptions, Task, WeakEntity, Window};
 use kadr_engine::{
     AppStatePatch, AsyncState, Command, Engine, Event, Level, PlaybackInput, PlaybackOverrides,
-    PlayerPreference, SettingsState, source::ManualSource,
+    PlayerPreference, SettingsState, WindowSize, source::ManualSource,
 };
 use kadr_ui::{
     DownloadAction, DownloadSourceState, KadrView, PlaybackSource, PlayerChoice, Section,
@@ -41,6 +41,7 @@ pub struct Desktop {
     smoke_ui: bool,
     main: WeakEntity<KadrView>,
     main_window: AnyWindowHandle,
+    main_window_size_save: Option<Task<()>>,
     source_requests: SourceRequests,
     suggested_filename: String,
     media_id: Option<String>,
@@ -592,6 +593,21 @@ impl Desktop {
     pub fn join(&mut self) -> bool {
         self.backend.join()
     }
+
+    fn persist_main_window_size(&mut self, window: &Window) {
+        if self.closed || window.is_fullscreen() || window.is_maximized() {
+            return;
+        }
+        let content = window.viewport_size();
+        let size = WindowSize {
+            width: content.width.into(),
+            height: content.height.into(),
+        };
+        if self.preferences.current_main_window_size() != Some(size) {
+            self.preferences
+                .patch_app_state(AppStatePatch::MainWindowSize(size), &mut self.backend);
+        }
+    }
 }
 
 pub fn open_settings(state: &Rc<RefCell<Desktop>>, cx: &mut App) {
@@ -607,7 +623,7 @@ pub fn open_settings(state: &Rc<RefCell<Desktop>>, cx: &mut App) {
     });
 }
 
-/// Close settings first so its latest native bounds enter the same worker queue as settings edits.
+/// Queue the latest window sizes before waiting for pending settings writes.
 pub fn request_quit(state: Rc<RefCell<Desktop>>, cx: &App) {
     {
         let mut desktop = state.borrow_mut();
@@ -621,6 +637,10 @@ pub fn request_quit(state: Rc<RefCell<Desktop>>, cx: &App) {
         let pending = cx
             .update(|cx| {
                 let mut desktop = state.borrow_mut();
+                desktop.main_window_size_save.take();
+                let _ = desktop.main_window.update(cx, |_, window, _| {
+                    desktop.persist_main_window_size(window);
+                });
                 settings::close(&mut desktop, cx);
                 if desktop.preferences.has_pending_writes() {
                     let (done, pending) = tokio::sync::oneshot::channel();
@@ -645,7 +665,7 @@ pub fn request_quit(state: Rc<RefCell<Desktop>>, cx: &App) {
 
 pub fn attach(
     view: &Entity<KadrView>,
-    main_window: AnyWindowHandle,
+    window: &mut Window,
     poster_policy: PosterPolicy,
     smoke_ui: bool,
     cx: &mut App,
@@ -665,7 +685,8 @@ pub fn attach(
         remote: remote::RemoteController::default(),
         smoke_ui,
         main: view.downgrade(),
-        main_window,
+        main_window: window.window_handle(),
+        main_window_size_save: None,
         source_requests: SourceRequests::default(),
         suggested_filename: String::new(),
         media_id: None,
@@ -682,6 +703,29 @@ pub fn attach(
         source_input_invalid: false,
         next_episode: NextEpisodeTransition::Idle,
     }));
+    let state = Rc::downgrade(&desktop);
+    view.update(cx, |_, cx| {
+        cx.observe_window_bounds(window, move |_, window, cx| {
+            let Some(desktop) = state.upgrade() else {
+                return;
+            };
+            let mut desktop = desktop.borrow_mut();
+            if desktop.closed || desktop.quitting {
+                return;
+            }
+            let state = state.clone();
+            let delay = cx.background_executor().timer(Duration::from_millis(200));
+            desktop.main_window_size_save = Some(window.spawn(cx, async move |cx| {
+                delay.await;
+                if let Some(state) = state.upgrade() {
+                    let _ = cx.update(|window, _| {
+                        state.borrow_mut().persist_main_window_size(window);
+                    });
+                }
+            }));
+        })
+        .detach();
+    });
     let state = desktop.clone();
     cx.subscribe(view, move |view, event, cx| match event {
         UiEvent::PasteSource => {

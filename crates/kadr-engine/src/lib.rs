@@ -49,7 +49,7 @@ pub use kadr_media::embedded::{
 };
 pub use kadr_storage::{
     AppState, AppStatePatch, Language, ResumeAction, SettingsSection, SourcePreferences,
-    TorznabConfig, WindowBounds,
+    TorznabConfig, WindowBounds, WindowSize,
 };
 pub use settings::{
     CacheLimit, PlaybackOverrides, PlayerChoice, SettingsPatch, SettingsResult, SettingsState,
@@ -96,6 +96,13 @@ use tokio_util::sync::CancellationToken;
 pub fn startup_interface_language() -> kadr_storage::Result<Language> {
     let paths = AppPaths::discover()?;
     Ok(platform_settings_file(&paths).startup_language())
+}
+
+pub fn startup_main_window_size() -> Option<WindowSize> {
+    let paths = AppPaths::discover().ok()?;
+    kadr_storage::Storage::startup_main_window_size(&paths)
+        .ok()
+        .flatten()
 }
 
 fn platform_settings_file(paths: &AppPaths) -> SettingsFile {

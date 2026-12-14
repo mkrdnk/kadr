@@ -84,7 +84,9 @@ mod storage;
 pub mod usage_policy;
 mod user_settings;
 
-pub use app_state::{AppState, AppStatePatch, EmbeddedPreferences, SettingsSection, WindowBounds};
+pub use app_state::{
+    AppState, AppStatePatch, EmbeddedPreferences, SettingsSection, WindowBounds, WindowSize,
+};
 pub use downloads::{
     DownloadCleanup, DownloadCleanupKind, DownloadCopy, DownloadFailure, DownloadId, DownloadJob,
     DownloadLocation, DownloadProgress, DownloadStatus, NewDownload,

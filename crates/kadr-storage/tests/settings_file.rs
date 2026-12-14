@@ -5,7 +5,7 @@ use std::{fs, path::PathBuf, sync::Barrier};
 use kadr_storage::{
     AppPaths, AppState, AppStatePatch, CacheLimit, Error, Language, PlayerChoice, PlayerPreference,
     RateLimit, Settings, SettingsFile, SettingsPatch, SettingsSection, SourcePreferences, Storage,
-    SubtitlePreference, ThemePreference, TorznabConfig, UserSettings, WindowBounds,
+    SubtitlePreference, ThemePreference, TorznabConfig, UserSettings, WindowBounds, WindowSize,
 };
 use rusqlite::Connection;
 
@@ -106,7 +106,9 @@ fn migration_preserves_the_previous_section_and_can_store_the_remote_section() {
     drop(store);
     let db = Connection::open(paths.database_path()).unwrap();
     db.execute_batch(
-        "ALTER TABLE app_state RENAME COLUMN settings_section TO next_section;
+        "ALTER TABLE app_state DROP COLUMN main_height;
+         ALTER TABLE app_state DROP COLUMN main_width;
+         ALTER TABLE app_state RENAME COLUMN settings_section TO next_section;
          ALTER TABLE app_state ADD COLUMN settings_section TEXT NOT NULL DEFAULT 'playback'
              CHECK(settings_section IN ('playback', 'catalog', 'network', 'cache', 'about'));
          UPDATE app_state SET settings_section = next_section;
@@ -484,6 +486,22 @@ enabled = true
 fn app_state_survives_toml_recovery_and_does_not_depend_on_legacy_config() {
     let (_root, paths, file) = profile();
     let mut store = Storage::open_default(&paths).unwrap();
+    assert_eq!(Storage::startup_main_window_size(&paths).unwrap(), None);
+    let main_size = WindowSize {
+        width: 1040.5,
+        height: 680.0,
+    };
+    store
+        .patch_app_state(AppStatePatch::MainWindowSize(main_size))
+        .unwrap();
+    assert!(
+        store
+            .patch_app_state(AppStatePatch::MainWindowSize(WindowSize {
+                height: 0.0,
+                ..main_size
+            }))
+            .is_err()
+    );
     let bounds = WindowBounds {
         x: -840.0,
         y: 12.5,
@@ -524,11 +542,16 @@ fn app_state_survives_toml_recovery_and_does_not_depend_on_legacy_config() {
     file.reset(&mut store).unwrap();
     drop(store);
 
+    assert_eq!(
+        Storage::startup_main_window_size(&paths).unwrap(),
+        Some(main_size)
+    );
     let store = Storage::open_default(&paths).unwrap();
     assert_eq!(
         store.load_app_state().unwrap(),
         AppState {
             sidebar_collapsed: true,
+            main_window_size: Some(main_size),
             settings_window_bounds: Some(bounds),
             settings_section: SettingsSection::Network,
             embedded,
