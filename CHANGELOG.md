@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.2.1 — 2026-12-14
+
 ## 0.2.0 — 2026-12-13
 
 - Control the built-in player from a phone on the local network.
