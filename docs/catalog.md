@@ -1,15 +1,56 @@
 # Trakt catalog and source discovery
 
 Trakt is the only provider for new metadata. The source resolver runs on the
-desktop engine worker, not inside Trakt or a separate HTTP service. Requests are user-initiated.
+desktop engine worker, not inside Trakt or a separate HTTP service. Account sync starts only after sign-in.
 The Home screen requests its shelves when the catalog is enabled.
+
+## Optional account sync
+
+Build with the public `KADR_TRAKT_CLIENT_ID` for your [Trakt application](https://developer.trakt.tv/docs/create-an-app).
+Kadr opens the system browser and uses [Authorization Code with PKCE](https://developer.trakt.tv/docs/pkce).
+Each sign-in has its own verifier and state. Only the access and refresh tokens
+are kept in Secret Service on Linux or Keychain on macOS, scoped to the Kadr
+profile. An unavailable or locked vault can prevent sign-in.
+
+* **Development** — register `http://127.0.0.1:47831/trakt/callback` exactly.
+  Kadr listens on loopback only during sign-in, for at most ten minutes.
+* **Production** — host [trakt-callback.html](trakt-callback.html) as a static
+  page on an HTTPS domain you control. Disable query logging and analytics.
+  Set `KADR_TRAKT_REDIRECT_URI` at build time to its exact registered URL,
+  without query parameters or a fragment. After approval, copy the full URL
+  from the browser and choose **Paste link** in Kadr. Kadr reads the clipboard
+  only on this explicit action. Do not share the link.
+
+Open Settings → Catalog → Trakt, enable the online catalog and choose **Sign in
+and merge** or **Import only**. Approve access in the browser. The first option uploads confirmed
+local plays, measured resume positions and watchlist entries. Simply opening a
+file does not count as a play. Import only leaves old local plays off the server.
+Disconnect keeps the current history and progress available offline. Signing
+in with a different Trakt UUID switches history, progress, watchlist, queue and
+cached recommendations. Local favorites and downloaded files stay in the profile.
+
+The [Trakt API](https://trakt.docs.apiary.io/reference/sync) is checked at sign-in,
+startup, manually and every five minutes. Activity timestamps select changed
+collections. Newer playback measurements win. A remote percentage is converted
+to seconds using the supplied episode or movie runtime. A title without a valid
+runtime cannot supply a reliable resume position. Pending manual changes take
+precedence over incoming snapshots. Undoing a watched mark removes all plays
+of that movie or episode. Clearing playback data in Settings is a local operation.
+
+Kadr and external mpv use measured progress. VLC has no reliable position here.
+A stop at 80% or later is provisionally watched. Trakt's response determines the
+final action. Older offline completions are uploaded with their original time.
+Unavailable personalized shelves are omitted. Account limits can delay writes
+and the server may restrict individual features. See
+[Trakt account limits](https://forums.trakt.tv/t/updating-trakt-limits-for-2026/101592).
+Kadr displays provider ratings and has no user rating editor.
 
 ## Metadata
 
 Release candidates embed the public application Client ID from
 `KADR_TRAKT_CLIENT_ID` at build time. For a local build, pass the same variable to
 Cargo. The app sends this ID as `trakt-api-key` only to `https://api.trakt.tv`,
-without OAuth. The ID stays out of URLs, diagnostics and the user profile. The
+without OAuth for public metadata. The ID stays out of URLs, diagnostics and the user profile. The
 catalog switch in «Каталог и источники» controls access. A build without an
 ID still supports manual playback, the local library and Popcorn lookup
 for stored cards with IMDb IDs when the catalog and BitTorrent are enabled.
