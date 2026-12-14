@@ -1697,3 +1697,81 @@ async fn live_catalog() {
     assert_eq!(show.id, found.id);
     assert!(show.episodes.iter().any(|e| e.season == 1 && e.number == 1));
 }
+
+#[tokio::test]
+async fn account_transport_preserves_pagination_auth_errors_and_retry_after() {
+    let mut client = client();
+    for (status, headers, expected) in [
+        (
+            "429 Too Many Requests",
+            "Retry-After: 127",
+            account::Failure::Retry(127),
+        ),
+        ("401 Unauthorized", "", account::Failure::Http(401)),
+        (
+            "302 Found",
+            "Location: https://example.com",
+            account::Failure::Http(302),
+        ),
+    ] {
+        let (url, task) = server(
+            format!("HTTP/1.1 {status}\r\n{headers}\r\nContent-Length: 0\r\n\r\n").into_bytes(),
+        )
+        .await;
+        client.fixture_origin = Some(url);
+        assert_eq!(
+            client
+                .account("sync/history", Some("fixture"), None)
+                .await
+                .err(),
+            Some(expected)
+        );
+        task.await.unwrap();
+    }
+    let(url,task)=server(b"HTTP/1.1 200 OK\r\nX-Pagination-Page-Count: 5\r\nX-Pagination-Item-Count: 415\r\nContent-Length: 2\r\n\r\n[]".to_vec()).await;
+    client.fixture_origin = Some(url);
+    let response = client
+        .account("sync/history", Some("fixture"), None)
+        .await
+        .unwrap();
+    assert_eq!((response.pages, response.total), (5, Some(415)));
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn pkce_token_post_contains_expected_headers_without_bearer() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = client();
+    client.fixture_origin =
+        Some(Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap());
+    let task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buffer = vec![0; 4096];
+        let mut n = 0;
+        while !buffer[..n].ends_with(b"}") {
+            let read = socket.read(&mut buffer[n..]).await.unwrap();
+            assert!(read > 0);
+            n += read;
+        }
+        let request = std::str::from_utf8(&buffer[..n])
+            .unwrap()
+            .to_ascii_lowercase();
+        assert!(request.starts_with("post /oauth/token "));
+        assert!(request.contains("trakt-api-version: 2"));
+        assert!(!request.contains("authorization:"));
+        assert!(request.contains("pkce-fixture"));
+        socket
+            .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    let result = client
+        .account(
+            "oauth/token",
+            None,
+            Some(&json!({"code":"pkce-fixture","code_verifier":"fixture-verifier","grant_type":"authorization_code"})),
+        )
+        .await;
+    task.await.unwrap();
+    assert_eq!(result.err(), Some(account::Failure::Http(400)));
+}
