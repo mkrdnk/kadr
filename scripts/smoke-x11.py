@@ -42,7 +42,7 @@ def stop(process):
             process.wait(timeout=5)
 
 
-def exercise(binary, env, close, logs, screenshot):
+def exercise(binary, env, close, logs, screenshot, *, initial_size=None, new_size=(1000, 720)):
     with open(logs / f"app-{close}.log", "w+") as log:
         app = subprocess.Popen([str(binary)], env=env, stdout=log, stderr=log)
         try:
@@ -57,13 +57,16 @@ def exercise(binary, env, close, logs, screenshot):
                 return found.stdout.splitlines()[0] if found.returncode == 0 else None
 
             window = wait_for(find_window, "visible kadr window")
-            run("xdotool", "windowsize", window, "1000", "720", env=env)
 
-            def resized():
+            def window_size():
                 geometry = run("xdotool", "getwindowgeometry", "--shell", window, env=env)
-                return "WIDTH=1000" in geometry.splitlines() and "HEIGHT=720" in geometry.splitlines()
+                fields = dict(line.split("=", 1) for line in geometry.splitlines())
+                return int(fields["WIDTH"]), int(fields["HEIGHT"])
 
-            wait_for(resized, "window resize", timeout=10)
+            if initial_size is not None:
+                wait_for(lambda: window_size() == initial_size, "restored window size", timeout=10)
+            run("xdotool", "windowsize", window, *(str(value) for value in new_size), env=env)
+            wait_for(lambda: window_size() == new_size, "window resize", timeout=10)
             if screenshot is not None:
                 # Explicit opt-in, captures only this test window.
                 time.sleep(1)
@@ -77,7 +80,8 @@ def exercise(binary, env, close, logs, screenshot):
             if code != 0:
                 log.seek(0)
                 raise RuntimeError(f"App failed after {close} ({code}): {log.read()}")
-            print(f"PASS: native X11 window map, resize, {close}, exit 0 (pixels not asserted)")
+            restored = "restore, " if initial_size is not None else ""
+            print(f"PASS: native X11 window map, {restored}resize, {close}, exit 0 (pixels not asserted)")
         finally:
             stop(app)
 
@@ -208,7 +212,7 @@ def main():
     for key in (
         "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "WAYLAND_DEBUG", "ZED_HEADLESS",
         "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS",
-        "DBUS_STARTER_BUS_TYPE", "AT_SPI_BUS_ADDRESS",
+        "DBUS_STARTER_BUS_TYPE", "AT_SPI_BUS_ADDRESS", "KADR_PROFILE_DIR",
     ):
         env.pop(key, None)
     with tempfile.TemporaryDirectory(prefix="kadr-x11-") as directory:
@@ -251,7 +255,7 @@ def main():
                     exercise_policy(binary, env, logs, "ru", "Политика использования")
                     exercise_policy(binary, env, logs, "en", "Usage Policy")
                 exercise(binary, env, "wm-delete", logs, screenshot)
-                exercise(binary, env, "ctrl-q", logs, None)
+                exercise(binary, env, "ctrl-q", logs, None, initial_size=(1000, 720), new_size=(960, 680))
         except Exception:
             for name in ("xvfb.log", "wm.log"):
                 tail = (logs / name).read_text(errors="replace").splitlines()[-12:]

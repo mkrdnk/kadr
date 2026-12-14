@@ -17,7 +17,7 @@ use gpui::{
     App, AppContext, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions,
     WindowBounds, WindowDecorations, WindowOptions, actions, px, size,
 };
-use kadr_engine::usage_policy;
+use kadr_engine::{WindowSize, usage_policy};
 use kadr_ui::{
     KadrView, Language, MAIN_WINDOW_TITLE, Quit, UiStatus, localized_format,
     usage_policy::{AgreeToUsagePolicy, UsagePolicyView, usage_policy_title},
@@ -123,6 +123,7 @@ fn main() -> ExitCode {
     let smoke_ui = std::env::args_os().any(|argument| argument == "--smoke-ui");
     let policy_accepted = usage_policy::has_accepted().unwrap_or(false);
     let language = kadr_engine::startup_interface_language().unwrap_or_default();
+    let main_window_size = kadr_engine::startup_main_window_size();
     let exit_code = Rc::new(Cell::new(ExitCode::SUCCESS));
     let startup_exit_code = Rc::clone(&exit_code);
     let desktop = RunningDesktop::default();
@@ -168,6 +169,7 @@ fn main() -> ExitCode {
             desktop: running_desktop,
             exit_code: startup_exit_code,
             poster_policy,
+            main_window_size,
             smoke_ui,
         };
         if policy_accepted {
@@ -199,6 +201,7 @@ struct Startup {
     desktop: RunningDesktop,
     exit_code: Rc<Cell<ExitCode>>,
     poster_policy: posters::PosterPolicy,
+    main_window_size: Option<WindowSize>,
     smoke_ui: bool,
 }
 
@@ -263,10 +266,26 @@ impl Startup {
         let language = interface_language(cx);
         let smoke_ui = self.smoke_ui;
         let running_desktop = &self.desktop;
-        let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
+        let min_size = size(px(760.0), px(560.0));
+        let initial_size = self.main_window_size.map_or_else(
+            || size(px(1180.0), px(760.0)),
+            |saved| {
+                let mut saved = size(
+                    px(saved.width).max(min_size.width),
+                    px(saved.height).max(min_size.height),
+                );
+                if let Some(display) = cx.primary_display() {
+                    let display_size = display.bounds().size;
+                    saved.width = saved.width.min(display_size.width.max(min_size.width));
+                    saved.height = saved.height.min(display_size.height.max(min_size.height));
+                }
+                saved
+            },
+        );
+        let bounds = Bounds::centered(None, initial_size, cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(760.0), px(560.0))),
+            window_min_size: Some(min_size),
             ..desktop_window_options(cx, MAIN_WINDOW_TITLE)
         };
 
@@ -281,13 +300,7 @@ impl Startup {
             window
                 .on_next_frame(move |window, cx| sync_initial_backing_scale(window, cx, smoke_ui));
             let view = cx.new(|_| KadrView::with_language(language));
-            match desktop::attach(
-                &view,
-                window.window_handle(),
-                self.poster_policy.clone(),
-                smoke_ui,
-                cx,
-            ) {
+            match desktop::attach(&view, window, self.poster_policy.clone(), smoke_ui, cx) {
                 Ok(desktop) => *running_desktop.borrow_mut() = Some(desktop),
                 Err(_) => view.update(cx, |view, cx| {
                     view.set_status(
