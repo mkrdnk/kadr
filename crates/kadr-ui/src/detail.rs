@@ -81,7 +81,14 @@ pub(super) struct DetailState {
     pub subtitles_off: Option<bool>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CardAction {
+    Watch,
+    Download,
+}
+
 pub(super) struct DetailPreview {
+    pub action: Option<CardAction>,
     pub id: String,
     pub title: String,
     pub error: Option<String>,
@@ -534,6 +541,26 @@ impl KadrView {
         }
     }
 
+    pub(super) fn primary_watch(&self, media: &MediaCard) -> Option<Command> {
+        let episode = self
+            .model
+            .selected_episode
+            .filter(|_| media.kind == MediaKind::Series);
+        if media.kind == MediaKind::Series
+            && episode.is_none_or(|key| !self.has_aired(&media.id, key))
+        {
+            return None;
+        }
+        let progress = self.detail_current_progress(media);
+        if !progress.is_some_and(PlaybackProgress::is_resumable)
+            && (self.watched(&media.id, episode) || progress.is_some_and(|p| p.completed))
+        {
+            Some(Command::WatchDetailFromStart)
+        } else {
+            Some(Command::WatchDetail)
+        }
+    }
+
     fn detail_watch_actions(&self, media: &MediaCard, cx: &mut Context<Self>) -> Stateful<Div> {
         let palette = self.palette;
         let language = self.language();
@@ -541,13 +568,13 @@ impl KadrView {
             .model
             .selected_episode
             .filter(|_| media.kind == MediaKind::Series);
-        let needs_episode = media.kind == MediaKind::Series
-            && episode.is_none_or(|key| !self.has_aired(&media.id, key));
+        let watch = self.primary_watch(media);
+        let needs_episode = watch.is_none();
         let progress = self.detail_current_progress(media);
         let watched = !needs_episode && self.watched(&media.id, episode);
         let resumable = progress.is_some_and(PlaybackProgress::is_resumable);
-        let replay = !resumable && (watched || progress.is_some_and(|p| p.completed));
-        let watch_event = self.detail_watch_event(media, true);
+        let replay = matches!(watch, Some(Command::WatchDetailFromStart));
+        let watch_event = self.detail_watch_event(media, !replay);
         let watch_enabled = !needs_episode && self.model.accepts(&watch_event);
         let label = if self.model.movie_watch_pending && self.ready_detail_download(media).is_none()
         {
@@ -599,11 +626,7 @@ impl KadrView {
                         self.button(
                             "detail-watch",
                             label,
-                            if replay {
-                                Command::WatchDetailFromStart
-                            } else {
-                                Command::WatchDetail
-                            },
+                            watch.unwrap_or(Command::WatchDetail),
                             true,
                             watch_enabled,
                             cx,
@@ -1754,6 +1777,46 @@ mod tests {
             episodes: Vec::new(),
             attribution: crate::UiText::default(),
         }
+    }
+
+    #[test]
+    fn card_watch_restarts_watched_movies_but_prefers_resume() {
+        let mut view = KadrView::new();
+        let card = media();
+        assert!(matches!(
+            view.primary_watch(&card),
+            Some(Command::WatchDetail)
+        ));
+        view.model.watched.insert(card.id.clone(), [None].into());
+        assert!(matches!(
+            view.primary_watch(&card),
+            Some(Command::WatchDetailFromStart)
+        ));
+        view.detail.progress = Some(PlaybackProgress {
+            position: Some(42),
+            ..Default::default()
+        });
+        assert!(matches!(
+            view.primary_watch(&card),
+            Some(Command::WatchDetail)
+        ));
+    }
+
+    #[test]
+    fn card_watch_requires_an_aired_episode() {
+        let mut view = KadrView::new();
+        let mut card = media();
+        card.kind = MediaKind::Series;
+        assert!(view.primary_watch(&card).is_none());
+        view.model.selected_episode = Some((1, 1));
+        view.model.airing_id = card.id.clone();
+        view.model.aired = Some(Default::default());
+        assert!(view.primary_watch(&card).is_none());
+        view.model.aired = Some([(1, 1)].into());
+        assert!(matches!(
+            view.primary_watch(&card),
+            Some(Command::WatchDetail)
+        ));
     }
 
     fn episode(season: u16, number: u16) -> EpisodeRow {

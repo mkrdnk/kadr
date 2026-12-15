@@ -78,9 +78,11 @@ impl KadrView {
                     })
                 };
                 let compact = position.is_some();
+                let can_open = self.accepts(&UiEvent::OpenMedia(media.id.clone()));
                 let mut item = |id: &'static str, label: &'static str, command| {
+                    let enabled = !matches!(command, Command::CardAction(_)) || can_open;
                     if compact {
-                        self.action(id, command, true, cx)
+                        self.action(id, command, enabled, cx)
                             .flex()
                             .items_center()
                             .h(px(30.))
@@ -88,7 +90,7 @@ impl KadrView {
                             .hover(move |style| style.bg(rgb(p.hover)))
                             .child(label)
                     } else {
-                        self.button(id, label, command, false, true, cx)
+                        self.button(id, label, command, false, enabled, cx)
                     }
                 };
                 let panel = if compact {
@@ -112,6 +114,19 @@ impl KadrView {
                     )
                 };
                 let panel = panel
+                    .child(item(
+                        "card-watch",
+                        l.text("Смотреть", "Watch"),
+                        Command::CardAction(detail::CardAction::Watch),
+                    ))
+                    .child(item(
+                        "card-download",
+                        l.text("Скачать", "Download"),
+                        Command::CardAction(detail::CardAction::Download),
+                    ))
+                    .when(compact, |menu| {
+                        menu.child(div().h(px(1.)).mx_2().my_1().bg(rgb(p.border)))
+                    })
                     .child(item(
                         "card-list",
                         if listed {

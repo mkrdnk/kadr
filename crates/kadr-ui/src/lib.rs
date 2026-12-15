@@ -168,6 +168,7 @@ enum Command {
     SetDetailResolution(Option<Option<String>>),
     SetDetailLanguage(Option<Option<String>>),
     SetDetailSubtitlesOff(Option<bool>),
+    CardAction(detail::CardAction),
     WatchDetail,
     WatchDetailFromStart,
     SourceQuality(SourceQuality),
@@ -764,9 +765,38 @@ impl KadrView {
     }
 
     pub fn finish_detail(&mut self, media: MediaCard, cx: &mut Context<Self>) {
-        self.detail_preview = None;
+        let action = self
+            .detail_preview
+            .take()
+            .filter(|preview| preview.id == media.id && preview.error.is_none())
+            .and_then(|preview| preview.action);
         self.set_media_detail(Some(media), cx);
         self.detail_open = true;
+        if let Some(action) = action {
+            // The desktop selects the preferred episode after installing the details.
+            let view = cx.weak_entity();
+            let revision = self.navigation_revision;
+            cx.defer(move |cx| {
+                let _ = view.update(cx, |this, cx| {
+                    if this.navigation_revision != revision || !this.detail_visible() {
+                        return;
+                    }
+                    let command = match action {
+                        detail::CardAction::Watch => this
+                            .model
+                            .media
+                            .as_ref()
+                            .and_then(|m| this.primary_watch(m)),
+                        detail::CardAction::Download => Some(Command::DownloadDialog(
+                            download_source_dialog::DownloadDialogCommand::Open,
+                        )),
+                    };
+                    if let Some(command) = command {
+                        this.run_command(&command, cx);
+                    }
+                });
+            });
+        }
     }
 
     pub fn set_media_favorite(&mut self, favorite: bool, cx: &mut Context<Self>) {
@@ -1321,6 +1351,18 @@ impl KadrView {
                 self.detail.actions_open = false;
                 self.run_download_dialog_command(command, cx);
             }
+            Command::CardAction(action) => {
+                let Some(Popup::Card(media, ..)) = &self.popup else {
+                    return;
+                };
+                let open = UiEvent::OpenMedia(media.id.clone());
+                if self.accepts(&open) {
+                    self.run_command(&Command::Emit(open), cx);
+                    if let Some(preview) = &mut self.detail_preview {
+                        preview.action = Some(*action);
+                    }
+                }
+            }
             Command::WatchDetail | Command::WatchDetailFromStart => {
                 self.detail.actions_open = false;
                 cx.notify();
@@ -1476,6 +1518,7 @@ impl KadrView {
                             _ => None,
                         };
                         let preview = media.map(|media| detail::DetailPreview {
+                            action: None,
                             id: media.id.clone(),
                             title: media.title.clone(),
                             error: None,
