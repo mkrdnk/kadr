@@ -27,9 +27,9 @@ impl Tokens {
     }
     pub fn load(account: &Account, profile: &str) -> Result<Self, Failure> {
         let bytes = vault::load(profile)
-            .map_err(|_| Failure::Invalid)?
+            .map_err(|_| Failure::Vault)?
             .ok_or(Failure::Http(401))?;
-        let token: Self = serde_json::from_slice(&bytes).map_err(|_| Failure::Invalid)?;
+        let token: Self = serde_json::from_slice(&bytes).map_err(|_| Failure::Http(401))?;
         if token.owner != account.owner || token.profile != profile {
             return Err(Failure::Http(401));
         }
@@ -40,7 +40,7 @@ impl Tokens {
             &self.profile,
             &serde_json::to_vec(self).map_err(|_| Failure::Invalid)?,
         )
-        .map_err(|_| Failure::Invalid)
+        .map_err(|_| Failure::Vault)
     }
 }
 
@@ -88,7 +88,7 @@ impl Service {
         self.changed();
         self.status(Status::Idle);
         if let Some(tokens) = tokens {
-            vault::forget(&self.profile).map_err(|_| Failure::Invalid)?;
+            vault::forget(&self.profile).map_err(|_| Failure::Vault)?;
             let _ = self
                 .request(
                     "oauth/revoke",

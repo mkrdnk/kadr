@@ -57,7 +57,17 @@ fn payload(op: &Operation) -> Result<(String, Value), Failure> {
         data["progress"] = json!(op.percent);
         return Ok((format!("scrobble/{}", op.kind), data));
     }
+    if op.kind == "dismiss" {
+        let collection = if kind == MediaKind::Movie {
+            "movies"
+        } else {
+            "shows"
+        };
+        return Ok((format!("recommendations/{collection}/{id}"), Value::Null));
+    }
     let path = match op.kind.as_str() {
+        "rate" if op.percent == 0. => "sync/ratings/remove",
+        "rate" => "sync/ratings",
         "add" => "sync/watchlist",
         "remove" => "sync/watchlist/remove",
         "unwatch" => "sync/history/remove",
@@ -65,6 +75,10 @@ fn payload(op: &Operation) -> Result<(String, Value), Failure> {
         _ => return Err(Failure::Invalid),
     };
     let mut item = json!({"ids":ids});
+    if op.kind == "rate" && op.percent > 0. {
+        item["rating"] = json!(op.percent as u8);
+        item["rated_at"] = json!(time);
+    }
     if let Some(ep) = op.target.episode {
         item["seasons"] = json!([{"number":ep.season,"episodes":[{"number":ep.episode}]}]);
         if op.kind == "watch" {
@@ -81,12 +95,45 @@ fn payload(op: &Operation) -> Result<(String, Value), Failure> {
     Ok((path.into(), data))
 }
 
+// Full pages may carry a cached count. The short final page reports the
+// actual count. Only accept that correction when it accounts for every row.
+fn check_page(
+    first: Option<usize>,
+    current: Option<usize>,
+    last: bool,
+    received: usize,
+) -> Result<(), Failure> {
+    if last {
+        if current.or(first).is_some_and(|count| count != received) {
+            return Err(Failure::PageChanged);
+        }
+    } else if current != first {
+        return Err(Failure::PageChanged);
+    }
+    Ok(())
+}
+
 impl Service {
     async fn pages(
         &mut self,
         path: &str,
         field: &str,
         boundary: Option<(usize, i64)>,
+    ) -> Result<(Vec<Entry>, bool), Failure> {
+        // Pages can be cached independently. Retry once with a different
+        // page size, never combine offsets from two snapshots.
+        match self.read_pages(path, field, boundary, 100).await {
+            Err(Failure::PageChanged) => self.read_pages(path, field, None, 80).await,
+            result => result,
+        }
+    }
+
+    async fn read_pages(
+        &mut self,
+        path: &str,
+        field: &str,
+        boundary: Option<(usize, i64)>,
+        limit: usize,
     ) -> Result<(Vec<Entry>, bool), Failure> {
         let mut rows = Vec::new();
         let extended = if field == "watched_at" {
@@ -96,32 +143,31 @@ impl Service {
         };
         let mut ids = std::collections::HashSet::new();
         let mut total = None;
+        let mut received = 0;
+        let separator = if path.contains('?') { '&' } else { '?' };
         for page in 1..=2000 {
             let reply = self
                 .api(
-                    &format!("{path}?page={page}&limit=100&extended={extended}"),
+                    &format!("{path}{separator}page={page}&limit={limit}&extended={extended}"),
                     None,
                 )
                 .await?;
             let data = reply.data.as_array().ok_or(Failure::Invalid)?;
             if data.is_empty() && page < reply.pages {
-                return Err(Failure::Invalid);
+                return Err(Failure::PageChanged);
             }
             if page == 1 {
                 total = reply.total;
             }
-            if total != reply.total {
-                return Err(Failure::Invalid);
-            }
+            received += data.len();
+            check_page(total, reply.total, page >= reply.pages, received)?;
             for row in data {
                 if let Some(item) = entry(row, field) {
                     if !ids.insert(item.remote) {
-                        return Err(Failure::Invalid);
+                        return Err(Failure::PageChanged);
                     }
                     rows.push(item);
-                } else if field == "watched_at"
-                    && matches!(row["type"].as_str(), Some("episode" | "movie"))
-                {
+                } else if field == "watched_at" {
                     return Err(Failure::Invalid);
                 }
             }
@@ -144,13 +190,51 @@ impl Service {
                 let owner = tokens.owner.clone();
                 if let Some(op) = self.db.trakt_pending(&owner).map_err(db_error)?
                     && matches!(op.kind.as_str(), "start" | "pause")
+                    && now().saturating_sub(op.at) <= 90
+                    && op.attempt.is_none()
                 {
-                    self.push(&owner, op).await?;
+                    Box::pin(self.push(&owner, op)).await?;
                 }
             }
         }
-        Err(Failure::Invalid)
+        Err(Failure::PageChanged)
     }
+    async fn ratings(&mut self) -> Result<Vec<(String, u8, i64)>, Failure> {
+        let mut ratings = Vec::new();
+        for (collection, key) in [("movies", "movie"), ("shows", "show")] {
+            for page in 1..=2000 {
+                let reply = self
+                    .api(
+                        &format!("sync/ratings/{collection}?page={page}&limit=100"),
+                        None,
+                    )
+                    .await?;
+                for row in reply.data.as_array().ok_or(Failure::Invalid)? {
+                    let id = row[key]["ids"]["trakt"]
+                        .as_u64()
+                        .filter(|v| *v > 0)
+                        .ok_or(Failure::Invalid)?;
+                    let score = row["rating"]
+                        .as_u64()
+                        .filter(|n| (1..=10).contains(n))
+                        .ok_or(Failure::Invalid)?;
+                    ratings.push((
+                        format!("trakt:{key}:{id}"),
+                        score as u8,
+                        timestamp(&row["rated_at"]).ok_or(Failure::Invalid)?,
+                    ));
+                }
+                if page >= reply.pages {
+                    break;
+                }
+                if page == 2000 {
+                    return Err(Failure::Invalid);
+                }
+            }
+        }
+        Ok(ratings)
+    }
+
     pub(super) async fn pull(&mut self, a: &Account) -> Result<(), Failure> {
         let activities = self.api("sync/last_activities", None).await?.data;
         if !activities["all"].is_string() {
@@ -164,25 +248,60 @@ impl Service {
                     .any(|key| activities[*key][field] != old[*key][field])
         };
         let mut changes = Changes::default();
-        if changed("watched_at") || changed("unwatched_at") {
+        if a.options[0]
+            && (old["resume_history"] == 1 || changed("watched_at") || changed("unwatched_at"))
+        {
             let boundary = self.db.trakt_history_boundary(&a.owner).map_err(db_error)?;
             let (rows, append) = self
                 .pages("sync/history", "watched_at", Some(boundary))
                 .await?;
+            // Never replace an existing history with a moving snapshot.
+            if !append && boundary.0 > 0 && (rows.len() > 80 || boundary.0 > rows.len()) {
+                let latest = self.api("sync/last_activities", None).await?.data;
+                if ["movies", "episodes"].iter().any(|key| {
+                    ["watched_at", "unwatched_at"]
+                        .iter()
+                        .any(|field| latest[*key][*field] != activities[*key][*field])
+                }) {
+                    return Err(Failure::PageChanged);
+                }
+            }
             changes.history = Some(rows);
             changes.append = append;
         }
-        if changed("paused_at") || changed("watched_at") {
+        if a.options[1]
+            && (old["resume_progress"] == 1 || changed("paused_at") || changed("watched_at"))
+        {
             changes.playback = Some(self.pages("sync/playback", "paused_at", None).await?.0);
         }
-        if changed("watchlisted_at")
-            || changed("watchlist_at")
-            || old["watchlist"] != activities["watchlist"]
+        if a.options[3]
+            && (old["resume_watchlist"] == 1
+                || changed("watchlisted_at")
+                || changed("watchlist_at")
+                || old["watchlist"] != activities["watchlist"])
         {
             changes.list = Some(self.pages("sync/watchlist", "listed_at", None).await?.0);
         }
-        let dirty =
-            changes.history.is_some() || changes.list.is_some() || changes.playback.is_some();
+        // An unavailable ratings endpoint must not block playback or history sync.
+        let mut ratings_current = true;
+        if a.options[4]
+            && (old["resume_ratings"] == 1
+                || changed("rated_at")
+                || changed("unrated_at")
+                || old["kadr_ratings"] != true)
+        {
+            match self.ratings().await {
+                Ok(snapshot) => changes.ratings = Some(snapshot),
+                Err(error @ (Failure::Retry(_) | Failure::Http(401))) => return Err(error),
+                Err(_) => ratings_current = false,
+            }
+        }
+        let mut activities = activities;
+        activities["kadr_ratings"] = json!(ratings_current);
+        let dirty = changes.ratings.is_some()
+            || changes.history.is_some()
+            || changes.list.is_some()
+            || changes.playback.is_some();
         self.db
             .trakt_apply(&a.owner, changes, &activities.to_string(), now())
             .map_err(db_error)?;
@@ -193,6 +312,43 @@ impl Service {
     }
 
     pub(super) async fn push(&mut self, owner: &str, mut op: Operation) -> Result<(), Failure> {
+        if op.kind == "delete_play" {
+            let mut id = self.db.removal_id(op.id).map_err(db_error)?;
+            if id.is_none() {
+                // History POSTs return counts. Only remove an exact match, never a whole title.
+                let (kind, number) =
+                    account::identity(op.target.media_id.as_str()).ok_or(Failure::Invalid)?;
+                let collection = if kind == MediaKind::Movie {
+                    "movies"
+                } else {
+                    "shows"
+                };
+                let start = iso(op.at.saturating_sub(1));
+                let end = iso(op.at.saturating_add(1));
+                let (rows, _) = self
+                    .pages(
+                        &format!(
+                            "sync/history/{collection}/{number}?start_at={start}&end_at={end}"
+                        ),
+                        "watched_at",
+                        None,
+                    )
+                    .await?;
+                id = rows
+                    .iter()
+                    .find(|r| {
+                        r.at == op.at
+                            && r.episode == op.target.episode
+                            && r.media.id == op.target.media_id
+                    })
+                    .map(|r| r.remote);
+            }
+            if let Some(id) = id {
+                self.api("sync/history/remove", Some(&json!({"ids":[id]})))
+                    .await?;
+            }
+            return self.db.trakt_ack(owner, &op, None).map_err(db_error);
+        }
         let mut remote = None;
         let complete = op.kind == "watch" || op.kind == "stop" && op.percent >= 80.;
         if complete {
@@ -268,6 +424,7 @@ impl Service {
                         remote = Some(reply.data["id"].as_i64().unwrap_or(-1));
                     }
                 }
+                Err(Failure::Http(404)) if op.kind == "dismiss" => {}
                 Err(Failure::Http(409)) if op.kind == "stop" => remote = Some(-1),
                 Err(err) => return Err(err),
             }
@@ -279,6 +436,52 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn final_count_can_correct_cached_history_totals_but_not_hide_missing_rows() {
+        for limit in [50, 100] {
+            for page in 1..=3800 / limit {
+                assert!(check_page(Some(3810), Some(3810), false, page * limit).is_ok());
+            }
+            assert!(check_page(Some(3810), Some(3806), true, 3806).is_ok());
+        }
+        assert_eq!(
+            check_page(Some(3810), Some(3806), false, 3700),
+            Err(Failure::PageChanged)
+        );
+        assert!(check_page(Some(3810), Some(3806), true, 3805).is_err());
+        assert!(check_page(Some(3810), Some(3810), true, 3806).is_err());
+        assert!(check_page(Some(0), Some(0), true, 0).is_ok());
+        assert!(check_page(None, None, true, 12).is_ok());
+    }
+    #[test]
+    fn feedback_payload_uses_title_ids_and_original_rating_date() {
+        let mut op = Operation {
+            id: 1,
+            kind: "rate".into(),
+            at: 10,
+            percent: 8.,
+            attempt: None,
+            target: PlaybackTarget {
+                media_id: MediaId::new("trakt:show:56").unwrap(),
+                episode: None,
+            },
+        };
+        let (path, body) = payload(&op).unwrap();
+        assert_eq!(path, "sync/ratings");
+        assert_eq!(
+            body["shows"][0],
+            json!({"ids":{"trakt":56},"rating":8,"rated_at":iso(10)})
+        );
+        op.percent = 0.;
+        let (path, body) = payload(&op).unwrap();
+        assert_eq!(path, "sync/ratings/remove");
+        assert_eq!(body, json!({"shows":[{"ids":{"trakt":56}}]}));
+        op.kind = "dismiss".into();
+        assert_eq!(
+            payload(&op).unwrap(),
+            ("recommendations/shows/56".into(), Value::Null)
+        );
+    }
     #[test]
     fn stable_episode_identity_and_actual_percentage() {
         let op = Operation {

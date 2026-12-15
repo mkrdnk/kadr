@@ -38,7 +38,13 @@ pub(in crate::worker) fn record(
     else {
         return;
     };
-    let Some(duration) = p.duration_seconds else {
+    if !matches!(active.origin, ProgressOrigin::Kadr | ProgressOrigin::Mpv)
+        || !p.position_seconds.is_finite()
+        || p.position_seconds < 0.
+    {
+        return;
+    }
+    let Some(duration) = p.duration_seconds.filter(|d| d.is_finite() && *d > 0.) else {
         return;
     };
     if !matches!(
