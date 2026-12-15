@@ -31,8 +31,9 @@ the application to configure a GPUI HTTP client.
   provider when available. Details and provider diagnostics are expandable.
   Partial failures leave successful rows selectable. Refresh bypasses the
   discovery cache. RuTracker sign-in is masked and shown only when requested.
-- **Open source** (`Ctrl+O` / `⌘O`): a separate dialog for clipboard HTTP(S) or
-  magnet links and the native `.torrent` picker. Private URLs and stream
+- **Open source** (`Ctrl+O` / `⌘O`) accepts clipboard HTTP(S) or magnet
+  links via `Ctrl+V` / `⌘V` and offers the native `.torrent` picker.
+  In a text field, Paste edits only that field. Private URLs and stream
   tokens are not shown. There is no standalone Sources page.
 - **Torrent files**, within Sources: video-file names, byte sizes, recognized
   season/episode and ambiguity indication; file selection and editable numeric

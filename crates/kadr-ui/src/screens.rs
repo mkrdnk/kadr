@@ -74,9 +74,10 @@ impl KadrView {
             let season = inputs.season.read(cx).value().trim().parse::<u16>();
             let number = inputs.episode.read(cx).value().trim().parse::<u16>();
             match (season, number) {
-                (Ok(season), Ok(number)) if number > 0 => {
-                    cx.emit(UiEvent::AssignEpisode { season, number })
-                }
+                (Ok(season), Ok(number)) if number > 0 => self.run_command(
+                    &Command::Emit(UiEvent::AssignEpisode { season, number }),
+                    cx,
+                ),
                 _ => self.set_status(
                     UiStatus::error(crate::UiText::localized(
                         "Введите сезон 0–65535 и эпизод 1–65535.",
@@ -103,20 +104,24 @@ impl KadrView {
                 self.language().text("Выберите файл. Неоднозначную нумерацию можно исправить ниже.", "Choose a file. You can correct ambiguous episode numbering below."),
             ))
             .children(self.model.files.iter().map(|file| {
-                div()
+                let selected = self.model.selected_file == Some(file.index);
+                let event = UiEvent::ChooseTorrentFile(file.index);
+                let enabled = self.model.accepts(&event);
+                self.action(("choose-file", file.index), Command::Emit(event), enabled, cx)
                     .flex()
                     .items_center()
                     .gap_3()
                     .px_3()
                     .py_2()
                     .rounded_md()
-                    .when(self.model.selected_file == Some(file.index), |row| {
-                        row.bg(rgb(palette.selected))
-                    })
+                    .when(selected, |row| row.bg(rgb(palette.selected)))
+                    .when(enabled, |row| row.hover(move |style| {
+                        style.bg(rgb(if selected { palette.selected_hover } else { palette.hover }))
+                    }))
                     .child(icon(
                         "film",
                         18.,
-                        if self.model.selected_file == Some(file.index) {
+                        if selected {
                             palette.accent
                         } else {
                             palette.muted
@@ -157,18 +162,11 @@ impl KadrView {
                             .text_color(rgb(palette.muted))
                             .child(bytes(self.language(), file.size)),
                     )
-                    .child(self.button(
-                        ("choose-file", file.index),
-                        if self.model.selected_file == Some(file.index) {
-                            self.language().text("Выбран", "Selected")
-                        } else {
-                            self.language().text("Выбрать", "Select")
-                        },
-                        Command::Emit(UiEvent::ChooseTorrentFile(file.index)),
-                        self.model.selected_file == Some(file.index),
-                        self.model.accepts(&UiEvent::ChooseTorrentFile(file.index)),
-                        cx,
-                    ))
+                    .child(if selected {
+                        icon("check", 18., palette.accent)
+                    } else {
+                        icon("chevron", 18., palette.muted)
+                    })
             }))
             .when(self.model.selected_file.is_some(), |content| {
                 content.child(
@@ -180,6 +178,12 @@ impl KadrView {
                                 .flex()
                                 .flex_wrap()
                                 .gap_4()
+                                .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+                                    if event.keystroke.key == "enter" && !event.is_held {
+                                        view.submit_episode(cx);
+                                        cx.stop_propagation();
+                                    }
+                                }))
                                 .child(
                                     field(
                                         palette,
@@ -200,7 +204,7 @@ impl KadrView {
                             self.language().text("Применить нумерацию", "Apply episode numbering"),
                             Command::AssignEpisode,
                             false,
-                            true,
+                            self.model.can_assign_episode(),
                             cx,
                         )),
                 )
@@ -774,6 +778,40 @@ fn time(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reselecting_a_file_preserves_manual_numbering() {
+        gpui::Application::headless().run(|cx| {
+            let view = cx.new(|_| KadrView::new());
+            view.update(cx, |view, cx| {
+                view.init_inputs(cx);
+                let files = [1, 2]
+                    .into_iter()
+                    .map(|number| TorrentFileRow {
+                        index: usize::from(number),
+                        name: format!("Episode {number}"),
+                        size: 1024,
+                        season: Some(1),
+                        episode: Some(number),
+                        ambiguous: false,
+                    })
+                    .collect();
+                view.set_torrent_files(files, cx);
+                let select = |index| Command::Emit(UiEvent::ChooseTorrentFile(index));
+                view.run_command(&select(1), cx);
+                let episode = view.inputs.as_ref().unwrap().episode.clone();
+                assert_eq!(episode.read(cx).value(), "1");
+                episode.update(cx, |input, cx| input.set_value("7".into(), cx));
+                view.run_command(&select(1), cx);
+                assert_eq!(episode.read(cx).value(), "7");
+                view.run_command(&select(2), cx);
+                assert_eq!(episode.read(cx).value(), "2");
+            });
+            cx.spawn(async |cx| cx.update(|cx| cx.quit()).unwrap())
+                .detach();
+        });
+    }
 
     #[test]
     fn stored_titles_can_use_popcorn_without_trakt_when_network_is_allowed() {

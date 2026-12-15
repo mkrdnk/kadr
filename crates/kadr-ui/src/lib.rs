@@ -1566,7 +1566,10 @@ impl KadrView {
                         self.set_catalog_episode(Some((*season, *number)), cx);
                         self.remember_selected_episode();
                     }
-                    UiEvent::ChooseTorrentFile(index) => {
+                    // A retry can re-open the file without erasing manual episode edits.
+                    UiEvent::ChooseTorrentFile(index)
+                        if self.model.selected_file != Some(*index) =>
+                    {
                         self.model.selected_file = Some(*index);
                         if let Some(file) =
                             self.model.files.iter().find(|file| file.index == *index)
