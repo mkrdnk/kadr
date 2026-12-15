@@ -21,10 +21,34 @@ profile. An unavailable or locked vault can prevent sign-in.
   from the browser and choose **Paste link** in Kadr. Kadr reads the clipboard
   only on this explicit action. Do not share the link.
 
-Open Settings → Catalog → Trakt, enable the online catalog and choose **Sign in
-and merge** or **Import only**. Approve access in the browser. The first option uploads confirmed
+Open Settings → Catalog → Trakt, enable the online catalog, select **Connect account**
+and choose **Sign in and merge** or **Import only**. Approve access in the browser. The first option uploads confirmed
 local plays, measured resume positions and watchlist entries. Simply opening a
 file does not count as a play. Import only leaves old local plays off the server.
+Choose **Send plays to Trakt** later to queue the remaining local plays for
+the current account with their original dates. This action is available when
+there are plays that have neither synced nor been queued. Kadr recovers old
+movie and episode completions from a known Trakt ID and a completion flag or
+at least 80% measured by Kadr or mpv. It skips unlinked files and VLC launches.
+
+Home loads **Recommended for you** independently of the history import.
+Home shows up to four rows by default. Filter by movie or show, or choose
+**See all** to open the full cached selection.
+Local watched marks hide titles from the selection even before upload.
+Kadr caches the two lists per account and keeps the previous results during
+temporary outages.
+
+Settings lets you control history, playback progress, live scrobbling,
+watchlist, ratings and recommendations separately for this desktop profile.
+Disabling a category suspends its queued writes and remote imports. Re-enabling
+it requests a fresh snapshot. With live scrobbling off, progress sync still uses
+Trakt's pause endpoint, and history sync submits completed plays with their dates.
+Disable both history and progress to keep all playback activity local.
+
+History shows individual plays in pages of 100. Deleting one entry removes
+only that play, using its history ID. Removing the watched mark on a detail page
+or card asks for confirmation before removing every play of the selected targets.
+
 Disconnect keeps the current history and progress available offline. Signing
 in with a different Trakt UUID switches history, progress, watchlist, queue and
 cached recommendations. Local favorites and downloaded files stay in the profile.
@@ -43,7 +67,15 @@ final action. Older offline completions are uploaded with their original time.
 Unavailable personalized shelves are omitted. Account limits can delay writes
 and the server may restrict individual features. See
 [Trakt account limits](https://forums.trakt.tv/t/updating-trakt-limits-for-2026/101592).
-Kadr displays provider ratings and has no user rating editor.
+Choose **Rate** on a movie or show to set a score from 1 to 10 or remove
+your score. Kadr stores personal scores locally. While connected, it queues
+changes and imports Trakt ratings for the active account. **Sign in and merge**
+also queues existing local ratings. Pending edits take priority during import.
+
+A recommendation’s context menu offers **Not interested**. Kadr hides the
+title immediately for this account and queues the dismissal for Trakt.
+The bookmark on a title controls the watchlist. Use **More actions** to add
+the title to your local library independently.
 
 ## Metadata
 
@@ -57,7 +89,8 @@ for stored cards with IMDb IDs when the catalog and BitTorrent are enabled.
 [Release and local build setup](distribution.md#trakt-в-релизных-и-локальных-сборках).
 
 Search and browse include movies and TV shows, not general video uploads.
-The Home shelves use Trakt's trending endpoints. Movie and show catalogs
+Home keeps trending movies and shows below Continue watching, Next episodes
+and personal recommendations. Each empty shelf is omitted. Movie and show catalogs
 request paginated trending or popular feeds, with `genres` and `years`
 applied by Trakt. The fixed ranking endpoints do not document title, release
 date or rating sort direction; kadr does not approximate those by sorting
@@ -72,7 +105,10 @@ upgrade. Home shelves, catalog pages, genres, search results and details can be
 shown from disk while their requests run in the background. A failed refresh
 leaves the cached results visible. The torrent payload cache has its own directory
 and quota.
-Detail ratings are labelled by service. A cancellable, optional
+Cast and related titles come from the public people and related endpoints.
+They load in the background after opening a title and use a daily disk cache.
+Detail ratings are labelled by service. IMDb, Trakt and Rotten Tomatoes appear
+in the main row. Other available ratings are in **More**. A cancellable, optional
 `/{movies|shows}/{id}/ratings?extended=all` request to Trakt supplies external
 scores (including IMDb and TMDB) when available with the embedded Client ID.
 Missing data or a failure of this optional request does not replace the Trakt
