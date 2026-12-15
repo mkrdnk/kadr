@@ -34,13 +34,23 @@ impl KadrView {
             .text_size(px(13.));
         let panel = match self.popup.as_ref()? {
             Popup::Confirm(event) => {
-                let text = if matches!(event.as_ref(), UiEvent::DeletePlay(..)) {
-                    l.text(
+                let text = match event.as_ref() {
+                    UiEvent::DeletePlay(..) => l.text(
                         "Удалить только эту запись из истории? Остальные просмотры сохранятся.",
                         "Delete just this history entry? Other plays will be kept.",
-                    )
-                } else {
-                    l.text("Снять отметку и удалить все повторные просмотры выбранного фильма или эпизодов из истории?","Mark unwatched and delete all plays of the selected movie or episodes from history?")
+                    ),
+                    UiEvent::CardMark { media, .. } if media.kind == MediaKind::Series => l.text(
+                        "Сбросить историю просмотра сериала? Все эпизоды станут непросмотренными. Все записи о просмотрах, включая повторные, будут удалены.",
+                        "Reset watch history for this show? All episodes will be marked unwatched and all plays, including rewatches, will be deleted.",
+                    ),
+                    UiEvent::CardMark { .. } => l.text(
+                        "Сбросить историю просмотра фильма? Фильм станет непросмотренным. Все записи о просмотрах, включая повторные, будут удалены.",
+                        "Reset watch history for this movie? It will be marked unwatched and all plays, including rewatches, will be deleted.",
+                    ),
+                    _ => l.text(
+                        "Снять отметку и удалить все повторные просмотры выбранного фильма или эпизодов из истории?",
+                        "Mark unwatched and delete all plays of the selected movie or episodes from history?",
+                    ),
                 };
                 panel
                     .child(text)
@@ -154,7 +164,7 @@ impl KadrView {
                         .child(item(
                             "card-watched",
                             if watched {
-                                l.text("Снять отметку о просмотре", "Mark unwatched")
+                                l.text("Сбросить историю просмотра", "Reset watch history")
                             } else if media.kind == MediaKind::Series {
                                 l.text("Отметить вышедшие эпизоды", "Mark aired episodes watched")
                             } else {
