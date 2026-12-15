@@ -142,6 +142,7 @@ impl SettingsWindow {
 impl Command {
     pub(super) fn remote_allowed(&self) -> bool {
         match self {
+            Self::ConnectTrakt => false,
             Self::Section(section) => *section != SettingsSection::Remote,
             Self::Cancel => true,
             Self::Custom(edit) | Self::Save(edit) => *edit != EditField::Proxy,

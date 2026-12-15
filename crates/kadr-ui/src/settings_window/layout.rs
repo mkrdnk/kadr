@@ -819,10 +819,15 @@ impl SettingsWindow {
     fn trakt_panel(&self, cx: &mut Context<Self>) -> Div {
         let t = &self.model.trakt;
         let l = self.language();
-        let mut panel = column()
-            .gap_2()
-            .mt_3()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Trakt"));
+        let mut panel = column().gap_2().mt_3().child(
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(crate::icon("trakt", 20., self.palette.text))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Trakt"),
+        );
         if let Some(name) = &t.name {
             let mut row = div().flex().items_center().gap_2();
             if let Some(bytes) = &t.avatar {
@@ -869,9 +874,20 @@ impl SettingsWindow {
             ));
         } else if self.model.values.catalog_enabled && !t.unavailable {
             if t.name.is_some() {
+                if t.options[0] && t.local_plays > 0 {
+                    let n = t.local_plays;
+                    panel=panel.child(body(self.palette,crate::localized_format!(l,
+                        "Просмотров только в Kadr — {n}. Их можно добавить в историю Trakt с исходными датами.",
+                        "{n} plays are only in Kadr. You can add them to Trakt with their original dates.")));
+                    actions.push((
+                        "merge-history",
+                        l.text("Отправить просмотры в Trakt", "Send plays to Trakt"),
+                        SettingsAction::TraktMergeHistory,
+                    ));
+                }
                 actions.push((
                     "sync",
-                    l.text("Синхронизировать", "Sync now"),
+                    l.text("Синхронизировать сейчас", "Sync now"),
                     SettingsAction::TraktSync,
                 ));
                 actions.push((
@@ -879,6 +895,9 @@ impl SettingsWindow {
                     l.text("Войти повторно", "Sign in again"),
                     SettingsAction::TraktLogin(false),
                 ));
+            } else if !self.choose_trakt_import {
+                panel=panel.child(body(self.palette,l.text("Синхронизируйте просмотры, оценки и список просмотра между устройствами. Получайте персональные рекомендации.","Sync history, ratings and your watchlist across devices and get personal recommendations.")))
+                   .child(button_bar().child(self.button("connect-trakt",l.text("Подключить аккаунт","Connect account"),ButtonKind::Action,true,Command::ConnectTrakt,cx)));
             } else {
                 panel=panel.child(body(self.palette,l.text("При первом входе можно отправить историю, прогресс и список «Посмотреть позже» или только загрузить данные Trakt.","On first sign-in, merge local history, progress and watchlist or import Trakt data only.")));
                 actions.push((
@@ -906,7 +925,50 @@ impl SettingsWindow {
                 SettingsAction::TraktDisconnect,
             ));
         }
-        panel.child(self.actions(&actions, cx))
+        let mut panel = panel.child(self.actions(&actions, cx));
+        if t.name.is_some() && !t.authorizing {
+            let labels = [
+                ("history", l.text("История просмотров", "Watch history")),
+                (
+                    "progress",
+                    l.text("Прогресс просмотра", "Playback progress"),
+                ),
+                (
+                    "scrobble",
+                    l.text("Автоматический скробблинг", "Automatic scrobbling"),
+                ),
+                ("watchlist", l.text("Список просмотра", "Watchlist")),
+                ("ratings", l.text("Мои оценки", "My ratings")),
+                (
+                    "personal",
+                    l.text("Персональные рекомендации", "Personal recommendations"),
+                ),
+            ];
+            for (i, (id, label)) in labels.into_iter().enumerate() {
+                let on = t.options[i];
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(body(self.palette, label))
+                        .child(self.button(
+                            id,
+                            if on {
+                                l.text("Включено", "On")
+                            } else {
+                                l.text("Выключено", "Off")
+                            },
+                            ButtonKind::Choice(on),
+                            true,
+                            Command::Action(SettingsAction::TraktOption(i, !on)),
+                            cx,
+                        )),
+                );
+            }
+        }
+        panel
     }
     pub(super) fn actions(
         &self,

@@ -333,6 +333,7 @@ impl KadrView {
             || self.model.preparing
             || self.detail_open
             || self.detail_preview.is_some()
+            || self.recommendations_expanded
             || self.page() != Section::Home
     }
 
@@ -347,6 +348,8 @@ impl KadrView {
             self.run_command(&Command::CloseOverlay, cx);
         } else if self.model.preparing {
             self.run_command(&Command::Emit(UiEvent::Stop), cx);
+        } else if self.popup.is_some() {
+            self.run_command(&Command::Popup(None), cx);
         } else if self.detail.actions_open {
             self.run_command(&Command::ToggleDetailActions, cx);
         } else if self.detail_open && self.detail.season_menu {
@@ -358,6 +361,8 @@ impl KadrView {
             );
         } else if self.detail_open || self.detail_preview.is_some() {
             self.run_command(&Command::BackToResults, cx);
+        } else if self.recommendations_expanded {
+            self.run_command(&Command::ToggleRecommendations, cx);
         } else if self.page() != Section::Home {
             self.run_command(&Command::Navigate(Section::Home), cx);
         } else {
@@ -377,7 +382,9 @@ impl KadrView {
     }
 
     pub(super) fn overlay_spatial_scope(&self) -> &'static str {
-        if self.playback_picker.is_some() {
+        if self.card_dialog_open() {
+            "card-options"
+        } else if self.playback_picker.is_some() {
             "playback-choice"
         } else if self.download_dialog.is_some() {
             "download-sources"
@@ -402,7 +409,7 @@ impl KadrView {
             } else {
                 self.overlay_spatial_scope()
             }
-        } else if self.detail.actions_open {
+        } else if self.detail.actions_open || self.popup.is_some() {
             DETAIL_ACTIONS
         } else if self.detail_open && self.detail.season_menu {
             DETAIL_SEASONS

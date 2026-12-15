@@ -162,9 +162,20 @@ impl Worker {
             return;
         };
         if self.next_episode.is_none() {
-            let Ok(episodes) = self.storage.media_episodes(&active.target.media_id) else {
+            let Ok(mut episodes) = self.storage.media_episodes(&active.target.media_id) else {
                 return;
             };
+            if let Some((id, airings)) = &self.media_airings
+                && id == active.target.media_id.as_str()
+            {
+                let time = now();
+                let aired = airings
+                    .iter()
+                    .filter(|a| a.first_aired_at <= time)
+                    .map(|a| (a.season, a.number))
+                    .collect::<std::collections::HashSet<_>>();
+                episodes.retain(|ep| *ep == current || aired.contains(&(ep.season, ep.episode)));
+            }
             let Some(episode) = next_in_order(&episodes, current) else {
                 return;
             };

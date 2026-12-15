@@ -264,6 +264,18 @@ impl SectionState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiEvent {
+    Rate {
+        id: String,
+        score: u8,
+    },
+    DismissRecommendation(String),
+    CardMark {
+        media: Box<MediaCard>,
+        watchlist: bool,
+        value: bool,
+    },
+    HistoryPage(u32),
+    DeletePlay(String, i64),
     Mark {
         id: String,
         episodes: Option<Vec<(u16, u16)>>,
@@ -689,7 +701,14 @@ pub(crate) struct ShellModel {
     pub status: UiStatus,
     pub watched: std::collections::HashMap<String, std::collections::HashSet<Option<(u16, u16)>>>,
     pub watchlist: Vec<MediaCard>,
+    pub related: Vec<MediaCard>,
+    pub cast: Vec<String>,
+    pub ratings: std::collections::HashMap<String, u8>,
+    pub dismissed: std::collections::HashSet<String>,
+    pub trakt_connected: bool,
     pub recommendations: Vec<MediaCard>,
+    pub airing_id: String,
+    pub aired: Option<std::collections::HashSet<(u16, u16)>>,
     pub upcoming: Vec<(MediaCard, u16, u16)>,
     pub movies: Vec<MediaCard>,
     pub shows: Vec<MediaCard>,
@@ -700,6 +719,9 @@ pub(crate) struct ShellModel {
     pub source_discovery_starting: bool,
     pub movie_watch_pending: bool,
     pub files: Vec<TorrentFileRow>,
+    pub history: Vec<LibraryRow>,
+    pub history_page: u32,
+    pub history_more: bool,
     pub library: Vec<LibraryRow>,
     pub collection: Vec<LibraryRow>,
     pub manual_torrent: bool,
@@ -753,7 +775,14 @@ impl Default for ShellModel {
             )),
             watched: Default::default(),
             watchlist: vec![],
+            related: vec![],
+            cast: vec![],
+            ratings: Default::default(),
+            dismissed: Default::default(),
+            trakt_connected: false,
             recommendations: vec![],
+            airing_id: String::new(),
+            aired: None,
             upcoming: vec![],
             movies: Vec::new(),
             shows: Vec::new(),
@@ -764,6 +793,9 @@ impl Default for ShellModel {
             source_discovery_starting: false,
             movie_watch_pending: false,
             files: Vec::new(),
+            history: vec![],
+            history_page: 0,
+            history_more: false,
             library: Vec::new(),
             collection: Vec::new(),
             manual_torrent: false,
@@ -842,6 +874,7 @@ impl ShellModel {
                 .iter()
                 .chain(&self.shows)
                 .chain(&self.watchlist)
+                .chain(&self.related)
                 .chain(&self.recommendations)
                 .chain(self.upcoming.iter().map(|r| &r.0))
                 .chain(&self.media)
@@ -933,7 +966,12 @@ impl ShellModel {
             }
             UiEvent::Browse => !matches!(self.browse_state, SectionState::Loading(_)),
             UiEvent::OpenLibrary(id) => {
-                self.can_open_resume() && self.library.iter().any(|row| row.id == *id)
+                self.can_open_resume()
+                    && self
+                        .library
+                        .iter()
+                        .chain(&self.history)
+                        .any(|row| row.id == *id)
             }
             UiEvent::OpenCollection(id) => {
                 self.can_open_resume() && self.collection.iter().any(|row| row.id == *id)
@@ -956,7 +994,10 @@ impl ShellModel {
                 }
             }
             UiEvent::SetFavorite { id, .. } => {
-                self.library.iter().any(|row| row.id == *id)
+                self.library
+                    .iter()
+                    .chain(&self.history)
+                    .any(|row| row.id == *id)
                     || self.collection.iter().any(|row| row.id == *id)
             }
             UiEvent::OpenIn(_) => {

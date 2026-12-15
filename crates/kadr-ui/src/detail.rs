@@ -4,7 +4,7 @@ use gpui::{Context, Div, FontWeight, Stateful, div, prelude::*, px, relative, rg
 
 use super::{
     Command, DownloadAction, DownloadId, DownloadState, EpisodeRow, KadrView, Language, MediaCard,
-    MediaKind, Palette, PlayerChoice, SourceRow, UiEvent, icon, navigation::with_tooltip,
+    MediaKind, Palette, PlayerChoice, Popup, SourceRow, UiEvent, icon, navigation::with_tooltip,
     screens::measured_fraction, section_heading, tonal_panel,
 };
 
@@ -227,33 +227,10 @@ impl KadrView {
                         .child(metadata),
                 )
             })
-            .when(!ratings.is_empty(), |copy| {
-                copy.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_4()
-                        .children(ratings.into_iter().map(|rating| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_size(px(15.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(palette.accent))
-                                        .child(rating.value),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(palette.muted))
-                                        .child(rating.provider),
-                                )
-                        })),
-                )
-            })
+            .when(
+                !ratings.is_empty() || media.id.starts_with("trakt:"),
+                |copy| copy.child(self.rating_row(media, ratings, cx)),
+            )
             .when_some(self.detail_current_progress(media), |copy, progress| {
                 copy.when_some(progress.label(self.language()), |copy, label| {
                     copy.child(
@@ -294,21 +271,7 @@ impl KadrView {
             .child(self.detail_watch_actions(media, cx))
             .when(self.detail.options_open, |copy| {
                 copy.child(self.detail_playback_options(narrow, cx))
-            })
-            .when_some(
-                Some(media.attribution.as_str(self.language()).trim())
-                    .filter(|attribution| !attribution.is_empty()),
-                |copy, attribution| {
-                    copy.child(
-                        div()
-                            .max_w(px(750.))
-                            .text_size(px(10.))
-                            .line_height(px(16.))
-                            .text_color(rgb(palette.muted))
-                            .child(attribution.to_owned()),
-                    )
-                },
-            );
+            });
 
         let backdrop = self.backdrop_source(
             &media.id,
@@ -330,8 +293,210 @@ impl KadrView {
             )
             .when(media.kind == MediaKind::Series, |page| {
                 page.child(self.detail_episodes(media, narrow, cx))
+            })
+            .when(!self.model.cast.is_empty(), |page| {
+                page.child(
+                    div()
+                        .mt_6()
+                        .child(section_heading(self.language().text("В ролях", "Cast")))
+                        .child(
+                            div()
+                                .mt_2()
+                                .text_size(px(13.))
+                                .line_height(px(21.))
+                                .text_color(rgb(palette.muted))
+                                .child(self.model.cast.join(" · ")),
+                        ),
+                )
+            })
+            .when(!self.model.related.is_empty(), |page| {
+                let layout = super::cinema::Layout::new(width);
+                let title = if media.kind == MediaKind::Movie {
+                    self.language().text("Похожие фильмы", "Similar movies")
+                } else {
+                    self.language().text("Похожие сериалы", "Similar shows")
+                };
+                page.child(
+                    div().mt_6().child(section_heading(title)).child(
+                        div()
+                            .mt_3()
+                            .grid()
+                            .grid_cols(layout.columns as u16)
+                            .gap(px(14.))
+                            .children(self.model.related.iter().map(|m| {
+                                self.cinema_card(
+                                    m,
+                                    layout.card_width(),
+                                    false,
+                                    UiEvent::OpenMedia(m.id.clone()),
+                                    cx,
+                                )
+                            })),
+                    ),
+                )
             });
         div().relative().w_full().child(backdrop).child(page)
+    }
+
+    pub(super) fn score_choices(
+        &self,
+        panel: Div,
+        media: &MediaCard,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let l = self.language();
+        let score = self.model.ratings.get(&media.id).copied();
+        panel
+            .children((1u8..=10).map(|value| {
+                self.choice(
+                    ("score", value as usize),
+                    value.to_string(),
+                    Command::Emit(UiEvent::Rate {
+                        id: media.id.clone(),
+                        score: value,
+                    }),
+                    score == Some(value),
+                    true,
+                    cx,
+                )
+                .size(px(32.))
+                .px_0()
+            }))
+            .when(score.is_some(), |panel| {
+                panel.child(
+                    self.choice(
+                        "unrate",
+                        l.text("Снять оценку", "Remove rating"),
+                        Command::Emit(UiEvent::Rate {
+                            id: media.id.clone(),
+                            score: 0,
+                        }),
+                        false,
+                        true,
+                        cx,
+                    )
+                    .h(px(32.))
+                    .px_2(),
+                )
+            })
+    }
+
+    fn rating_row(
+        &self,
+        media: &MediaCard,
+        ratings: Vec<DetailRating>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette;
+        let l = self.language();
+        let (main, other) = split_ratings(ratings);
+        let score = self.model.ratings.get(&media.id).copied();
+        let label = score.map_or_else(
+            || l.text("Оценить", "Rate").to_owned(),
+            |n| crate::localized_format!(l, "Моя оценка · {n}/10", "My rating · {n}/10"),
+        );
+        let rating = |r: DetailRating| {
+            div()
+                .flex()
+                .gap_1()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.accent))
+                        .child(r.value),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.muted))
+                        .child(r.provider),
+                )
+        };
+        let n = other.len();
+        let row = div()
+            .flex()
+            .relative()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .children(main.into_iter().map(rating))
+            .when(n > 0, |row| {
+                row.child(
+                    self.choice(
+                        "other-ratings",
+                        crate::localized_format!(l, "Ещё {n}", "More ({n})"),
+                        Command::Popup(Some(Popup::Ratings)),
+                        self.popup == Some(Popup::Ratings),
+                        true,
+                        cx,
+                    )
+                    .h(px(30.))
+                    .px_2()
+                    .text_size(px(12.)),
+                )
+            })
+            .when(media.id.starts_with("trakt:"), |row| {
+                row.child(
+                    self.button(
+                        "my-rating",
+                        label,
+                        Command::Popup(Some(Popup::Rate)),
+                        false,
+                        true,
+                        cx,
+                    )
+                    .h(px(30.))
+                    .px_2()
+                    .text_size(px(12.))
+                    .when(score.is_some(), |b| {
+                        b.bg(rgb(p.selected)).text_color(rgb(p.text))
+                    }),
+                )
+            });
+        let panel = div()
+            .p_2()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .items_center()
+            .rounded_md()
+            .shadow_md()
+            .bg(rgb(p.dialog));
+        let panel = match self.popup {
+            Some(Popup::Ratings) => panel.children(other.into_iter().map(rating)).child(
+                self.choice(
+                    "ratings-close",
+                    l.text("Закрыть", "Close"),
+                    Command::Popup(None),
+                    false,
+                    true,
+                    cx,
+                )
+                .h(px(30.))
+                .px_2(),
+            ),
+            Some(Popup::Rate) => self.score_choices(panel, media, cx),
+            _ => return row,
+        };
+        row.child(gpui::deferred(
+            div()
+                .id("rating-popup")
+                .absolute()
+                .top_full()
+                .left_0()
+                .w_full()
+                .max_w(px(440.))
+                .pt_1()
+                .on_mouse_down_out(
+                    cx.listener(|view, _, _, cx| view.run_command(&Command::Popup(None), cx)),
+                )
+                .child(
+                    self.spatial
+                        .scoped(super::remote_navigation::DETAIL_ACTIONS, panel),
+                ),
+        ))
     }
 
     fn detail_current_progress(&self, media: &MediaCard) -> Option<&PlaybackProgress> {
@@ -376,9 +541,12 @@ impl KadrView {
             .model
             .selected_episode
             .filter(|_| media.kind == MediaKind::Series);
-        let needs_episode = media.kind == MediaKind::Series && episode.is_none();
+        let needs_episode = media.kind == MediaKind::Series
+            && episode.is_none_or(|key| !self.has_aired(&media.id, key));
         let progress = self.detail_current_progress(media);
+        let watched = !needs_episode && self.watched(&media.id, episode);
         let resumable = progress.is_some_and(PlaybackProgress::is_resumable);
+        let replay = !resumable && (watched || progress.is_some_and(|p| p.completed));
         let watch_event = self.detail_watch_event(media, true);
         let watch_enabled = !needs_episode && self.model.accepts(&watch_event);
         let label = if self.model.movie_watch_pending && self.ready_detail_download(media).is_none()
@@ -389,18 +557,24 @@ impl KadrView {
         } else if needs_episode {
             language.text("Выберите эпизод", "Select an episode").into()
         } else {
-            let verb = if progress.is_some_and(|progress| progress.completed) {
+            let verb = if replay {
                 language.text("Смотреть снова", "Watch again")
             } else if resumable {
                 language.text("Продолжить", "Continue")
+            } else if episode.is_some()
+                && self.model.watched.contains_key(&media.id)
+                && episode == self.preferred_episode()
+            {
+                language.text("Следующий эпизод", "Watch next episode")
             } else {
                 language.text("Смотреть", "Watch")
             };
-            match episode {
-                Some((season, number)) => format!("{verb} · S{season:02}E{number:02}"),
-                None => verb.into(),
-            }
+            verb.to_owned()
         };
+        let tooltip = episode.map_or_else(
+            || label.clone(),
+            |(s, e)| format!("{label} · S{s:02}E{e:02}"),
+        );
         let favorite = self.model.media_favorite;
         let more = self.detail.actions_open;
         div()
@@ -421,11 +595,15 @@ impl KadrView {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(
+                    .child(with_tooltip(
                         self.button(
                             "detail-watch",
                             label,
-                            Command::WatchDetail,
+                            if replay {
+                                Command::WatchDetailFromStart
+                            } else {
+                                Command::WatchDetail
+                            },
                             true,
                             watch_enabled,
                             cx,
@@ -442,71 +620,56 @@ impl KadrView {
                             21.,
                             palette.primary_text,
                         )),
-                    )
+                        tooltip,
+                    ))
                     .when(media.id.starts_with("trakt:"), |row| {
                         let listed = self.model.watchlist.iter().any(|m| m.id == media.id);
-                        let watched = self.watched(&media.id, None);
-                        row.child(self.button(
-                            "detail-list",
-                            if listed {
-                                language.text("✓ Посмотреть позже", "✓ Watchlist")
-                            } else {
-                                language.text("+ Посмотреть позже", "+ Watchlist")
-                            },
-                            Command::Emit(UiEvent::Mark {
-                                id: media.id.clone(),
-                                episodes: None,
-                                value: !listed,
-                            }),
-                            false,
-                            true,
-                            cx,
-                        ))
-                        .when(media.kind == MediaKind::Movie, |row| {
-                            row.child(self.button(
-                                "detail-watched",
-                                if watched {
-                                    language.text("✓ Просмотрено", "✓ Watched")
-                                } else {
-                                    language.text("Отметить просмотренным", "Mark watched")
-                                },
-                                Command::Emit(UiEvent::Mark {
-                                    id: media.id.clone(),
-                                    episodes: Some(vec![]),
-                                    value: !watched,
-                                }),
-                                false,
-                                true,
-                                cx,
-                            ))
-                        })
-                    })
-                    .when(!media.id.starts_with("source:") || favorite, |row| {
+                        let list = Command::Emit(UiEvent::Mark {
+                            id: media.id.clone(),
+                            episodes: None,
+                            value: !listed,
+                        });
+                        let mark = Command::Emit(UiEvent::Mark {
+                            id: media.id.clone(),
+                            episodes: Some(episode.into_iter().collect()),
+                            value: !watched,
+                        });
                         row.child(with_tooltip(
+                            self.detail_icon_action("detail-list", list, listed, true, cx)
+                                .child(icon(
+                                    if listed { "bookmark-solid" } else { "bookmark" },
+                                    21.,
+                                    if listed { palette.accent } else { palette.text },
+                                )),
+                            if listed {
+                                language.text("Убрать из списка просмотра", "Remove from watchlist")
+                            } else {
+                                language.text("Добавить в список просмотра", "Add to watchlist")
+                            },
+                        ))
+                        .child(with_tooltip(
                             self.detail_icon_action(
-                                "detail-favorite",
-                                Command::Emit(UiEvent::ToggleFavorite),
-                                favorite,
-                                self.model.accepts(&UiEvent::ToggleFavorite),
+                                "detail-watched",
+                                mark,
+                                watched,
+                                !needs_episode,
                                 cx,
                             )
                             .child(icon(
-                                if favorite {
-                                    "bookmark-solid"
-                                } else {
-                                    "bookmark"
-                                },
+                                "check",
                                 21.,
-                                if favorite {
+                                if watched {
                                     palette.accent
                                 } else {
                                     palette.text
                                 },
                             )),
-                            if favorite {
-                                language.text("Убрать из библиотеки", "Remove from library")
+                            if needs_episode {
+                                language.text("Выберите эпизод", "Select an episode")
+                            } else if watched {
+                                language.text("Снять отметку о просмотре", "Mark unwatched")
                             } else {
-                                language.text("В библиотеку", "Add to library")
+                                language.text("Отметить просмотренным", "Mark watched")
                             },
                         ))
                     })
@@ -552,6 +715,24 @@ impl KadrView {
                             .rounded(px(7.))
                             .bg(rgb(palette.dialog))
                             .shadow_md()
+                            .when(!media.id.starts_with("source:") || favorite, |menu| {
+                                menu.child(self.detail_menu_item(
+                                    "detail-favorite",
+                                    if favorite {
+                                        language.text("Убрать из библиотеки", "Remove from library")
+                                    } else {
+                                        language.text("В библиотеку", "Add to library")
+                                    },
+                                    if favorite {
+                                        "bookmark-solid"
+                                    } else {
+                                        "bookmark"
+                                    },
+                                    Command::Emit(UiEvent::ToggleFavorite),
+                                    self.model.accepts(&UiEvent::ToggleFavorite),
+                                    cx,
+                                ))
+                            })
                             .when(resumable, |menu| {
                                 menu.child(self.detail_menu_item(
                                     "detail-start-over",
@@ -582,7 +763,19 @@ impl KadrView {
                                 Command::TogglePlaybackOptions,
                                 true,
                                 cx,
-                            )),
+                            ))
+                            .when(
+                                !media.attribution.as_str(language).trim().is_empty(),
+                                |menu| {
+                                    menu.child(
+                                        div()
+                                            .p_2()
+                                            .text_size(px(10.))
+                                            .text_color(rgb(palette.muted))
+                                            .child(media.attribution.as_str(language).to_owned()),
+                                    )
+                                },
+                            ),
                     ),
                 )
             })
@@ -913,6 +1106,90 @@ impl KadrView {
         )
     }
 
+    fn aired_keys(&self, media: &MediaCard, season: Option<u16>) -> Vec<(u16, u16)> {
+        media
+            .episodes
+            .iter()
+            .map(|ep| (ep.season, ep.number))
+            .filter(|key| {
+                key.1 > 0
+                    && season.map_or(key.0 > 0, |s| s == key.0)
+                    && self.has_aired(&media.id, *key)
+            })
+            .collect()
+    }
+
+    fn series_progress(
+        &self,
+        media: &MediaCard,
+        season: Option<u16>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let l = self.language();
+        let show = self.aired_keys(media, None);
+        let keys = self.aired_keys(media, season);
+        let count = |keys: &[(u16, u16)]| {
+            keys.iter()
+                .filter(|key| self.watched(&media.id, Some(**key)))
+                .count()
+        };
+        let total = count(&show);
+        let seen = count(&keys);
+        let all = seen == keys.len();
+        let meter = |label: &str, n: usize, len: usize| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .min_w(px(125.))
+                .max_w(px(220.))
+                .flex_1()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(self.palette.muted))
+                        .child(format!("{label} · {n}/{len}")),
+                )
+                .child(progress_bar(self.palette, n as u64, len as u64))
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .when(!show.is_empty(), |row| {
+                row.child(meter(l.text("Сериал", "Show"), total, show.len()))
+            })
+            .when(season.is_some() && !keys.is_empty(), |row| {
+                let targets = keys
+                    .iter()
+                    .copied()
+                    .filter(|key| all || !self.watched(&media.id, Some(*key)))
+                    .collect();
+                row.child(meter(l.text("Сезон", "Season"), seen, keys.len()))
+                    .child(
+                        self.button(
+                            "mark-season",
+                            if all {
+                                l.text("Снять отметки сезона", "Unmark season")
+                            } else {
+                                l.text("Отметить сезон", "Mark season watched")
+                            },
+                            Command::Emit(UiEvent::Mark {
+                                id: media.id.clone(),
+                                episodes: Some(targets),
+                                value: !all,
+                            }),
+                            false,
+                            true,
+                            cx,
+                        )
+                        .h(px(32.))
+                        .text_size(px(12.)),
+                    )
+            })
+    }
+
     fn detail_episodes(&self, media: &MediaCard, narrow: bool, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let selected_season = self.current_detail_season(media);
@@ -939,24 +1216,10 @@ impl KadrView {
                             cx,
                         ).h(px(32.)).text_size(px(12.)))
                     })
-                    .when(media.id.starts_with("trakt:show:")&&!episodes.is_empty(),|header|{
-                        let keys=episodes.iter().map(|e|(e.season,e.number)).collect::<Vec<_>>();
-                        let all=keys.iter().all(|key|self.watched(&media.id,Some(*key)));
-                        let total=media.episodes.iter().filter(|e|e.season>0).count();
-                        let count=media.episodes.iter().filter(|e|e.season>0&&self.watched(&media.id,Some((e.season,e.number)))).count();
-                        let keys=keys.into_iter().filter(|k|all||!self.watched(&media.id,Some(*k))).collect();
-                        header.flex_wrap().child(div().text_size(px(12.)).child(format!("{count} / {total}")))
-                        .child(self.button("mark-season",if all{self.language().text("Снять отметки сезона","Unmark season")}else{self.language().text("Сезон просмотрен","Mark season watched")},Command::Emit(UiEvent::Mark{id:media.id.clone(),episodes:Some(keys),value:!all}),false,true,cx))
-                    })
-                    .when(selected_season.is_some(), |heading| {
-                        heading.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(palette.muted))
-                                .child(episode_count(self.language(), episodes.len())),
-                        )
-                    }),
+                    .flex_wrap()
+                    .when(!media.id.starts_with("trakt:show:"),|heading|heading.child(div().text_size(px(11.)).text_color(rgb(palette.muted)).child(episode_count(self.language(),episodes.len())))),
             )
+            .when(media.id.starts_with("trakt:show:"),|section|section.child(self.series_progress(media,selected_season,cx)))
             .when(self.detail.season_menu, |section| section.child(self.spatial.scoped(super::remote_navigation::DETAIL_SEASONS, self.spatial_scroll(
                 div().id("detail-season-options").max_h(px(168.)).overflow_y_scroll()
                 .flex().flex_wrap().gap_2().children(
@@ -993,7 +1256,16 @@ impl KadrView {
                         let key=(episode.season,episode.number);
                         let watched=self.watched(&media.id,Some(key));
                         div().flex().items_center().gap_2().child(div().flex_1().min_w_0().child(self.detail_episode_row(media, episode, narrow, cx)))
-                        .when(media.id.starts_with("trakt:show:"),|row|row.child(self.button(("mark-episode",(usize::from(key.0)<<16)|usize::from(key.1)),if watched{self.language().text("✓ Просмотрено","✓ Watched")}else{self.language().text("Отметить","Mark watched")},Command::Emit(UiEvent::Mark{id:media.id.clone(),episodes:Some(vec![key]),value:!watched}),false,true,cx)))
+                        .when(media.id.starts_with("trakt:show:") && self.has_aired(&media.id,key),|row|{
+                            let action=Command::Emit(UiEvent::Mark{id:media.id.clone(),episodes:Some(vec![key]),value:!watched});
+                            let button=self.action(("mark-episode",(usize::from(key.0)<<16)|usize::from(key.1)),action,true,cx)
+                                .size(px(34.)).flex().items_center().justify_center()
+                                .hover(move|style|style.bg(rgb(palette.hover)))
+                                .when(watched,|button|button.bg(rgb(palette.selected)))
+                                .when(watched, |b| b.child(icon("check",17.,palette.accent)))
+                                .when(!watched, |b| b.child(div().size(px(14.)).rounded_full().border_1().border_color(rgb(palette.muted))));
+                            row.child(with_tooltip(button,if watched{self.language().text("Снять отметку","Mark unwatched")}else{self.language().text("Отметить просмотренным","Mark watched")}))
+                        })
                     })),
             )
     }
@@ -1011,7 +1283,9 @@ impl KadrView {
             season: episode.season,
             number: episode.number,
         };
-        let enabled = !self.model.playback_active && self.model.accepts(&event);
+        let enabled = !self.model.playback_active
+            && self.model.accepts(&event)
+            && self.has_aired(&media.id, (episode.season, episode.number));
         let downloaded = self
             .ready_download(&media.id, Some((episode.season, episode.number)))
             .is_some();
@@ -1272,6 +1546,18 @@ fn metadata(language: Language, media: &MediaCard) -> String {
     parts.join(" · ")
 }
 
+fn split_ratings(ratings: Vec<DetailRating>) -> (Vec<DetailRating>, Vec<DetailRating>) {
+    let sources = ["IMDb", "Trakt", "Rotten Tomatoes"];
+    let rank = |r: &DetailRating| {
+        sources
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(&r.provider))
+    };
+    let (mut main, other): (Vec<_>, Vec<_>) = ratings.into_iter().partition(|r| rank(r).is_some());
+    main.sort_by_key(rank);
+    (main, other)
+}
+
 fn rating_values(media: &MediaCard) -> Vec<DetailRating> {
     let mut ratings = Vec::new();
     if let Some(rating) = media.rating_tenths.filter(|rating| *rating <= 100) {
@@ -1493,6 +1779,27 @@ mod tests {
         assert_eq!(distinct_original_title(&media), None);
         media.original_title = Some(" ".into());
         assert_eq!(distinct_original_title(&media), None);
+    }
+
+    #[test]
+    fn primary_ratings_keep_audience_variants_in_more() {
+        let ratings = [
+            "Rotten Tomatoes Audience",
+            "Trakt",
+            "Rotten Tomatoes",
+            "IMDb",
+            "TMDB",
+        ]
+        .map(|provider| DetailRating {
+            provider: provider.into(),
+            value: "8".into(),
+        });
+        let (primary, other) = split_ratings(ratings.to_vec());
+        assert_eq!(
+            primary,
+            [ratings[3].clone(), ratings[1].clone(), ratings[2].clone()]
+        );
+        assert_eq!(other, [ratings[0].clone(), ratings[4].clone()]);
     }
 
     #[test]

@@ -98,13 +98,17 @@ impl SettingsController {
         }
         self.trakt = kadr_ui::settings_window::TraktModel {
             name: data.name.clone(),
+            options: data.options,
+            local_plays: data.local_plays,
             avatar: data.avatar.clone(),
             synced: data.synced.clone(),
             authorizing: self.authorize_url.is_some(),
             paste_callback: self.callback.is_some(),
             unavailable: matches!(data.status, Unconfigured),
             status: match data.status {
+                Idle if data.name.is_some() => ("Подключено", "Connected"),
                 Idle => ("", ""),
+                Syncing if data.synced.is_none() => ("Первая синхронизация…", "Initial sync…"),
                 Syncing => ("Синхронизация…", "Syncing…"),
                 Authorize { paste: Some(_), .. } => (
                     "После входа скопируйте адрес страницы из браузера и вставьте его здесь.",
@@ -132,9 +136,33 @@ impl SettingsController {
                     "Достигнут лимит Trakt. Проверьте ограничения аккаунта.",
                     "Trakt limit reached. Check your account limits.",
                 ),
+                Vault => (
+                    "Нет доступа к системному хранилищу секретов. Разблокируйте его и повторите попытку.",
+                    "Cannot access the system keychain. Unlock it and try again.",
+                ),
+                StorageError => (
+                    "Не удалось обновить локальную базу Kadr. Повторим позже.",
+                    "Could not update the local Kadr database. Will retry later.",
+                ),
+                Changed => (
+                    "Данные Trakt изменились во время загрузки. Повторим синхронизацию автоматически.",
+                    "Trakt data changed during download. Sync will retry automatically.",
+                ),
+                ProgressPending => (
+                    "Часть прогресса ещё не отправлена в Trakt. Повторим автоматически.",
+                    "Some playback progress is still pending. Kadr will retry automatically.",
+                ),
+                Pending => (
+                    "Часть изменений ещё не отправлена в Trakt. Повторим автоматически.",
+                    "Some changes are still pending. Kadr will retry automatically.",
+                ),
+                InvalidResponse => (
+                    "Не удалось обработать данные Trakt. Повторим позже.",
+                    "Could not process Trakt data. Will retry later.",
+                ),
                 Error => (
-                    "Ошибка Trakt. Проверьте подключение и доступ к хранилищу секретов.",
-                    "Trakt error. Check connectivity and keychain access.",
+                    "Trakt не выполнил запрос. Повторим позже.",
+                    "Trakt could not complete the request. Will retry later.",
                 ),
                 Unconfigured => (
                     "Вход в Trakt не настроен в этой сборке.",
@@ -771,7 +799,7 @@ fn run_action(desktop: &mut Desktop, action: SettingsAction, cx: &mut App) {
             if let Some(url) = &preferences.authorize_url {
                 cx.open_url(url);
             }
-            completed
+            SettingsStatus::Idle
         }
         SettingsAction::TraktPaste => {
             if let Some(sender) = &preferences.callback
@@ -781,7 +809,7 @@ fn run_action(desktop: &mut Desktop, action: SettingsAction, cx: &mut App) {
                     .filter(|s| s.len() <= 8192 && s.starts_with("https://"))
                 && sender.try_send(text).is_ok()
             {
-                completed
+                SettingsStatus::Idle
             } else {
                 SettingsStatus::Error(
                     crate::interface_language(cx)
@@ -793,19 +821,23 @@ fn run_action(desktop: &mut Desktop, action: SettingsAction, cx: &mut App) {
                 )
             }
         }
-        SettingsAction::TraktLogin(_)
+        SettingsAction::TraktOption(..)
+        | SettingsAction::TraktLogin(_)
         | SettingsAction::TraktCancel
         | SettingsAction::TraktDisconnect
+        | SettingsAction::TraktMergeHistory
         | SettingsAction::TraktSync => {
             use kadr_engine::TraktAction;
             let intent = match action {
+                SettingsAction::TraktOption(i, on) => TraktAction::Option(i, on),
                 SettingsAction::TraktLogin(merge) => TraktAction::Login { merge },
+                SettingsAction::TraktMergeHistory => TraktAction::MergeHistory,
                 SettingsAction::TraktCancel => TraktAction::CancelLogin,
                 SettingsAction::TraktDisconnect => TraktAction::Logout,
                 _ => TraktAction::Sync,
             };
             if desktop.backend.dispatch(Command::Trakt(intent)) {
-                completed
+                SettingsStatus::Idle
             } else {
                 SettingsStatus::Error(unavailable(cx).into())
             }

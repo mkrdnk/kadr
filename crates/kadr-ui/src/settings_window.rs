@@ -35,6 +35,7 @@ fn search_placeholder(language: Language) -> &'static str {
 
 #[derive(Clone)]
 enum Command {
+    ConnectTrakt,
     Change(SettingsChange),
     Action(SettingsAction),
     Remote(SettingsRemoteIntent),
@@ -102,6 +103,7 @@ pub struct SettingsWindow {
     next_download_clear_request: u64,
     custom: HashSet<EditField>,
     confirmation: Option<Confirmation>,
+    choose_trakt_import: bool,
     remote_interfaces_open: bool,
     return_focus: Option<FocusHandle>,
     focus_editor: Option<EditField>,
@@ -134,6 +136,7 @@ impl SettingsWindow {
             next_download_clear_request: 0,
             custom: HashSet::new(),
             confirmation: None,
+            choose_trakt_import: false,
             remote_interfaces_open: false,
             return_focus: None,
             focus_editor: None,
@@ -588,6 +591,10 @@ impl SettingsWindow {
             return;
         }
         match command {
+            Command::ConnectTrakt => {
+                self.choose_trakt_import = !self.choose_trakt_import;
+                cx.notify();
+            }
             Command::Change(change) => self.change(change, window, cx),
             Command::Action(SettingsAction::ClearDownloads) => {
                 if let Some(intent) = self.request_download_clear_preview() {
@@ -601,6 +608,10 @@ impl SettingsWindow {
                 | SettingsAction::Reset(_)
                 | SettingsAction::RecoverConfig => {
                     self.open_confirmation(Confirmation::Action(action), window, cx);
+                }
+                SettingsAction::TraktLogin(_) => {
+                    self.choose_trakt_import = false;
+                    self.emit_action(action, cx);
                 }
                 _ => self.emit_action(action, cx),
             },

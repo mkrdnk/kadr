@@ -1098,6 +1098,42 @@ pub fn attach(
                         cx,
                     );
                 }
+                UiEvent::Rate { id, score } => {
+                    state.dispatch(
+                        Command::Rate {
+                            id: id.clone(),
+                            score: *score,
+                        },
+                        view,
+                        cx,
+                    );
+                }
+                UiEvent::DismissRecommendation(id) => {
+                    state.dispatch(Command::DismissRecommendation(id.clone()), view, cx);
+                }
+                UiEvent::CardMark {
+                    media,
+                    watchlist,
+                    value,
+                } => {
+                    state.dispatch(
+                        Command::CardMark {
+                            id: media.id.clone(),
+                            title: media.title.clone(),
+                            poster: media.poster_url.clone(),
+                            watchlist: *watchlist,
+                            value: *value,
+                        },
+                        view,
+                        cx,
+                    );
+                }
+                UiEvent::HistoryPage(page) => {
+                    state.dispatch(Command::HistoryPage(*page), view, cx);
+                }
+                UiEvent::DeletePlay(id, at) => {
+                    state.dispatch(Command::DeletePlay(id.clone(), *at), view, cx);
+                }
                 UiEvent::Mark {
                     id,
                     episodes,
@@ -1901,7 +1937,15 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             }
             view.set_torrent_files(files.into_iter().map(models::torrent_file).collect(), cx);
         }
+        Event::Extras { id, related, cast } => view.set_extras(
+            &id,
+            related.into_iter().map(models::media_card).collect(),
+            cast,
+            cx,
+        ),
         Event::Marks(marks) => view.set_marks(
+            marks.ratings,
+            marks.dismissed,
             marks.watched,
             marks.list.into_iter().map(models::media_card).collect(),
             cx,
@@ -1909,6 +1953,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
         Event::Trakt(data) => {
             state.preferences.update_trakt(&data, state.active, cx);
             view.set_personal(
+                data.name.is_some(),
                 data.recommendations
                     .into_iter()
                     .map(models::media_card)
@@ -1916,6 +1961,25 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
                 data.next
                     .into_iter()
                     .map(|(m, s, e)| (models::media_card(m), s, e))
+                    .collect(),
+                cx,
+            );
+        }
+        Event::Aired(id, keys) => view.set_aired(id, keys, cx),
+        Event::History { page, more, rows } => {
+            view.set_history(
+                page,
+                more,
+                rows.into_iter()
+                    .map(|(item, played, date)| {
+                        let mut row = models::library_row(item);
+                        row.completed |= played;
+                        row.details = kadr_ui::UiText::from(row.episode.map_or_else(
+                            || date.clone(),
+                            |(s, e)| format!("S{s:02}E{e:02} · {date}"),
+                        ));
+                        row
+                    })
                     .collect(),
                 cx,
             );

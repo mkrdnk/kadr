@@ -252,6 +252,7 @@ enum CatalogAnswer {
     Search(Option<u64>, Result<Vec<Media>, String>),
     Details(Option<u64>, Result<Box<MediaDetails>, String>),
     LibraryDetails(Box<MediaDetails>),
+    MarkSeries(String, Result<Box<MediaDetails>, String>),
     Sources(crate::resolver::ProviderResult),
     DownloadSources(u64, discovery::DownloadSourceAnswer),
 }
@@ -648,7 +649,17 @@ impl Worker {
             self.cancel_episode_preparation(true).await;
         }
         match request.command {
+            Command::CardMark{id,title,poster,watchlist,value}=>self.card_mark(id,title,poster,watchlist,value),
+            Command::HistoryPage(page)=>self.publish_history(page),
+            Command::DeletePlay(id,at)=>{
+                if let Some(target)=parse_library_target(&id) && self.storage.remove_history_entry(&target,at).is_ok(){
+                    self.publish_marks();
+                    self.publish_library();
+                }
+            }
             Command::Trakt(action)=>{let _=self.trakt.send(trakt::Message::Action(action));},
+            Command::Rate{id,score}=>self.feedback(id,Some(score)),
+            Command::DismissRecommendation(id)=>self.feedback(id,None),
             Command::Mark{id,episodes,value}=>self.mark(id,episodes,value),
             Command::Browse => {
                 self.send(Event::BrowseState(AsyncState::Loading));
@@ -1323,6 +1334,14 @@ impl Worker {
                 self.send(Event::CatalogPage { request, result })
             }
             CatalogAnswer::Genres(kind, result) => self.send(Event::CatalogGenres { kind, result }),
+            CatalogAnswer::MarkSeries(owner, result) => {
+                if self.storage.trakt_account().is_ok_and(|a| a.owner == owner) {
+                    match result {
+                        Ok(details) => self.mark_aired(&details),
+                        Err(error) => self.status(Level::Warning, &error),
+                    }
+                }
+            }
             CatalogAnswer::LibraryDetails(details) => {
                 let MediaDetails {
                     media,
@@ -1335,6 +1354,7 @@ impl Worker {
                         .is_some_and(|current| current.id == media.id)
                 {
                     self.media_airings = episode_airings.map(|airings| (media.id.clone(), airings));
+                    self.publish_airings(&media.id);
                     if self.media.as_ref() == Some(&media) {
                         return;
                     }
@@ -1390,6 +1410,8 @@ impl Worker {
                         .and_then(|record| self.storage.library_entry(&record.id).ok().flatten())
                         .is_some_and(|entry| entry.favorite);
                     self.media_airings = episode_airings.map(|airings| (media.id.clone(), airings));
+                    self.publish_airings(&media.id);
+                    self.load_extras(&media.id);
                     self.media = Some(media.clone());
                     self.episode = None;
                     self.episode_explicit = false;
@@ -2278,6 +2300,11 @@ impl Worker {
                     subtitle_pending: None,
                 });
             }
+            // Preserve a measured pause on player failure without declaring a completed play.
+            if let Some(active) = self.active.as_mut() {
+                trakt::scrobble::record(&mut self.storage, active, Some(true), false);
+                active.progress_saved = false;
+            }
             self.close_active("").await;
             self.playback_failed(if torrent_failed {
                 language.text("Торрент остановился с ошибкой. Выберите другой источник.", "The torrent stopped with an error. Choose another source.")
@@ -2810,7 +2837,46 @@ impl Worker {
         }
     }
 
+    fn publish_airings(&self, id: &str) {
+        let aired = self
+            .media_airings
+            .as_ref()
+            .filter(|(key, _)| key == id)
+            .map(|(_, rows)| {
+                let time = now();
+                rows.iter()
+                    .filter(|row| row.first_aired_at <= time)
+                    .map(|row| (row.season, row.number))
+                    .collect()
+            });
+        self.send(Event::Aired(id.to_owned(), aired));
+    }
+
+    fn publish_history(&self, page: u32) {
+        if let Ok(mut entries) = self.storage.history_page(page) {
+            let more = entries.len() > 100;
+            entries.truncate(100);
+            let rows = entries
+                .into_iter()
+                .map(|(entry, play)| {
+                    let date = entry
+                        .opened_at
+                        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+                        .map(|d| d.format("%d.%m.%Y · %H:%M:%S UTC").to_string())
+                        .unwrap_or_default();
+                    (
+                        super::LibraryItem::from_storage(entry, self.settings.language),
+                        play,
+                        date,
+                    )
+                })
+                .collect();
+            self.send(Event::History { page, more, rows });
+        }
+    }
+
     fn publish_library(&self) {
+        self.publish_history(0);
         let language = self.settings.language;
         self.publish_collection();
         match self.storage.library_targets(1000) {
@@ -3122,6 +3188,7 @@ impl Worker {
                     source_page: String::new(),
                 })
             });
+        self.publish_airings(target.media_id.as_str());
         self.episode = target.episode.map(snapshot_episode);
         self.episode_explicit = desktop && self.episode.is_some();
         self.send(Event::MediaSelected {
@@ -3142,11 +3209,12 @@ impl Worker {
             let cancel = cancel.clone();
             let cache = self.metadata.clone();
             let ratings = media.external_ratings.clone();
-            if desktop
-                && item.source.is_none()
-                && saved.is_none()
-                && media.external.imdb_id.is_none()
-            {
+            let missing_imdb = media.external.imdb_id.is_none();
+            if desktop {
+                self.detail_refresh = self.shutdown.child_token();
+                self.load_extras(&id);
+            }
+            if desktop && item.source.is_none() && saved.is_none() && missing_imdb {
                 // Older local snapshots have no external IDs. Restore the IMDb
                 // identity before the controller offers alternative releases.
                 if let Ok(details) = client

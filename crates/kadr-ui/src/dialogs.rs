@@ -10,6 +10,140 @@ const SESSION_DETAILS_HEIGHT: f32 = 190.;
 pub(super) const NEXT_EPISODE_HEIGHT: f32 = 44.;
 
 impl KadrView {
+    pub(super) fn card_dialog_open(&self) -> bool {
+        matches!(
+            self.popup,
+            Some(Popup::Card(..) | Popup::CardRating(_) | Popup::Confirm(_))
+        )
+    }
+
+    fn card_dialog(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let p = self.palette;
+        let l = self.language();
+        let panel = div()
+            .max_w_full()
+            .w(px(340.))
+            .flex()
+            .flex_col()
+            .p_4()
+            .gap_2()
+            .rounded_md()
+            .shadow_md()
+            .bg(rgb(p.dialog))
+            .text_color(rgb(p.text))
+            .text_size(px(13.));
+        let panel = match self.popup.as_ref()? {
+            Popup::Confirm(event) => {
+                let text = if matches!(event.as_ref(), UiEvent::DeletePlay(..)) {
+                    l.text(
+                        "Удалить только эту запись из истории? Остальные просмотры сохранятся.",
+                        "Delete just this history entry? Other plays will be kept.",
+                    )
+                } else {
+                    l.text("Снять отметку и удалить все повторные просмотры выбранного фильма или эпизодов из истории?","Mark unwatched and delete all plays of the selected movie or episodes from history?")
+                };
+                panel
+                    .child(text)
+                    .when(self.model.trakt_connected, |panel| {
+                        panel.child(body(
+                            p,
+                            l.text(
+                                "При синхронизации истории записи будут удалены и в Trakt.",
+                                "History sync will also remove these entries from Trakt.",
+                            ),
+                        ))
+                    })
+                    .child(self.button(
+                        "confirm-history",
+                        l.text("Удалить", "Delete"),
+                        Command::ConfirmRemoval,
+                        false,
+                        true,
+                        cx,
+                    ))
+            }
+            Popup::CardRating(media) => panel.child(media.title.clone()).child(self.score_choices(
+                div().flex().flex_wrap().gap_2(),
+                media,
+                cx,
+            )),
+            Popup::Card(media, personal) => {
+                let listed = self.model.watchlist.iter().any(|m| m.id == media.id);
+                let watched = self.model.watched.contains_key(&media.id);
+                let mark = |watchlist, value| {
+                    Command::Emit(UiEvent::CardMark {
+                        media: media.clone(),
+                        watchlist,
+                        value,
+                    })
+                };
+                panel
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(media.title.clone()),
+                    )
+                    .child(self.button(
+                        "card-list",
+                        if listed {
+                            l.text("Убрать из списка просмотра", "Remove from watchlist")
+                        } else {
+                            l.text("Посмотреть позже", "Add to watchlist")
+                        },
+                        mark(true, !listed),
+                        false,
+                        true,
+                        cx,
+                    ))
+                    .child(self.button(
+                        "card-watched",
+                        if watched {
+                            l.text("Снять отметку о просмотре", "Mark unwatched")
+                        } else if media.kind == MediaKind::Series {
+                            l.text("Отметить вышедшие эпизоды", "Mark aired episodes watched")
+                        } else {
+                            l.text("Отметить просмотренным", "Mark watched")
+                        },
+                        mark(false, !watched),
+                        false,
+                        true,
+                        cx,
+                    ))
+                    .child(self.button(
+                        "card-rate",
+                        if self.model.ratings.contains_key(&media.id) {
+                            l.text("Изменить оценку", "Change rating")
+                        } else {
+                            l.text("Оценить", "Rate")
+                        },
+                        Command::Popup(Some(Popup::CardRating(media.clone()))),
+                        false,
+                        true,
+                        cx,
+                    ))
+                    .when(*personal, |panel| {
+                        panel.child(self.button(
+                            "dismiss-recommendation",
+                            l.text("Не интересно", "Not interested"),
+                            Command::Emit(UiEvent::DismissRecommendation(media.id.clone())),
+                            false,
+                            true,
+                            cx,
+                        ))
+                    })
+            }
+            _ => return None,
+        };
+        Some(panel.child(self.button(
+            "close-card",
+            l.text("Отмена", "Cancel"),
+            Command::CloseOverlay,
+            false,
+            true,
+            cx,
+        )))
+    }
+
     pub(super) fn overlay(
         &self,
         width: f32,
@@ -18,6 +152,9 @@ impl KadrView {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let height = (height - clearance).max(0.);
+        if let Some(dialog) = self.card_dialog(cx) {
+            return Some(self.modal_layer(clearance, dialog, cx));
+        }
         if let Some(picker) = &self.playback_picker {
             return Some(self.modal_layer(
                 clearance,

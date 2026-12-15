@@ -41,6 +41,10 @@ impl AssetSource for IconAssets {
             "kadr/branding/dark/mark.svg" => return Ok(Some(brand_asset(MARK, Palette::DARK))),
             "kadr/branding/light/logo.svg" => return Ok(Some(brand_asset(LOGO, Palette::LIGHT))),
             "kadr/branding/light/mark.svg" => return Ok(Some(brand_asset(MARK, Palette::LIGHT))),
+            // Monochrome Trakt mark from https://developer.trakt.tv/favicon.svg
+            "kadr/trakt.svg" => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 61 61" fill="none" stroke="black" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"><path d="M56 38.95A27.5 27.5 0 1 1 36.19 3.2M16.93 27.11L35.82 42.96M29.92 34.75L53.89 6.17M56.69 18.31L42.49 35.24M26.88 22.41L23.36 19.45"/></svg>"#
+            }
             "kadr/home.svg" => glyph!("m3 10 9-7 9 7M5 9v11h14V9M9 20v-6h6v6"),
             "kadr/film.svg" => glyph!(
                 "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM7 4v16m10-16v16M3 9h4m10 0h4M3 15h4m10 0h4"

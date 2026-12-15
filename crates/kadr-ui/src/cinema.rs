@@ -6,20 +6,134 @@ use gpui::{
 };
 
 use super::{
-    Command, DownloadState, KadrView, Language, MediaCard, MediaKind, Palette, ResumeAction,
+    Command, DownloadState, KadrView, Language, MediaCard, MediaKind, Palette, Popup, ResumeAction,
     ResumeRow, Section, SectionState, UiEvent, body, cards::poster_title, icon, section_heading,
     tonal_panel,
 };
 
 pub(super) const RESUME_CARD_WIDTH: f32 = 144.;
+const RECOMMENDATION_ROWS: usize = 4;
 
 impl KadrView {
+    fn personal_filters(&self, cx: &mut Context<Self>) -> Div {
+        let l = self.language();
+        div().mt_1().flex().flex_wrap().gap_1().children(
+            [
+                ("personal-all", l.text("Все", "All"), None),
+                (
+                    "personal-movies",
+                    l.text("Фильмы", "Movies"),
+                    Some(MediaKind::Movie),
+                ),
+                (
+                    "personal-shows",
+                    l.text("Сериалы", "TV Shows"),
+                    Some(MediaKind::Series),
+                ),
+            ]
+            .into_iter()
+            .map(|(id, label, kind)| {
+                self.choice(
+                    id,
+                    label,
+                    Command::RecommendationKind(kind),
+                    self.recommendation_kind == kind,
+                    true,
+                    cx,
+                )
+                .h(px(28.))
+                .px_2()
+                .text_size(px(12.))
+            }),
+        )
+    }
+
+    pub(super) fn check_popup(&mut self) {
+        if self.recommendations_expanded && self.personal_cards().0.is_empty() {
+            self.recommendations_expanded = false;
+            self.recommendation_kind = None;
+        }
+        if let Some(Popup::Card(media, true)) = &self.popup
+            && !self.personal_cards().0.iter().any(|m| m.id == media.id)
+        {
+            self.popup = None;
+        }
+    }
+
+    fn card_menu(
+        &self,
+        tile: Stateful<Div>,
+        media: &MediaCard,
+        personal: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        let command = Command::Popup(Some(Popup::Card(Box::new(media.clone()), personal)));
+        let click = command.clone();
+        let trigger = self
+            .action(
+                (ElementId::from("card-options"), media.id.clone()),
+                command,
+                true,
+                cx,
+            )
+            .absolute()
+            .block_mouse_except_scroll()
+            .top_2()
+            .right_2()
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(p.dialog))
+            .hover(move |style| style.bg(rgb(p.hover)))
+            .child(icon("ellipsis", 18., p.text));
+        tile.on_mouse_down(
+            gpui::MouseButton::Right,
+            cx.listener(move |view, _, _, cx| view.run_command(&click, cx)),
+        )
+        .child(super::navigation::with_tooltip(
+            trigger,
+            self.language()
+                .text("Дополнительные действия", "More actions"),
+        ))
+    }
+
+    fn personal_cards(&self) -> (Vec<&MediaCard>, bool) {
+        let mut cards: Vec<_> = self
+            .model
+            .recommendations
+            .iter()
+            .filter(|m| {
+                !self.model.watched.contains_key(&m.id) && !self.model.dismissed.contains(&m.id)
+            })
+            .collect();
+        let mixed = cards.iter().any(|m| m.kind == MediaKind::Movie)
+            && cards.iter().any(|m| m.kind == MediaKind::Series);
+        if mixed && let Some(kind) = self.recommendation_kind {
+            cards.retain(|m| m.kind == kind);
+        }
+        (cards, mixed)
+    }
+
     pub(super) fn home(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let layout = Layout::new(width);
         let resume = &self.model.resume;
         let mut home = page(palette, layout);
-        if self.catalog_enabled()
+        let full = self.recommendations_expanded && self.catalog_enabled();
+        if full {
+            home = home.child(div().flex().child(self.button(
+                "back-personal",
+                self.language().text("‹ Главная", "‹ Home"),
+                Command::ToggleRecommendations,
+                false,
+                true,
+                cx,
+            )));
+        }
+        if !full
+            && self.catalog_enabled()
             && self.modal_from.is_none()
             && !self.search.quick_open
             && let Some(inputs) = &self.inputs
@@ -52,11 +166,13 @@ impl KadrView {
             );
         }
         let home = home
-            .when_some(resume.first(), |home, row| {
+            .when_some(resume.first().filter(|_| !full), |home, row| {
                 home.child(self.cinema_hero(layout.inner, row, cx))
             })
-            .when_some(self.resume_undo(cx), |home, undo| home.child(undo))
-            .when(resume.len() > 1, |home| {
+            .when_some(self.resume_undo(cx).filter(|_| !full), |home, undo| {
+                home.child(undo)
+            })
+            .when(!full && resume.len() > 1, |home| {
                 home.child(self.resume_rail(&resume[1..], layout.inner, cx))
             });
         if !self.catalog_enabled() {
@@ -71,19 +187,10 @@ impl KadrView {
             .filter(|(m, s, e)| {
                 !resume.iter().any(|r| r.media_id == m.id) && !self.watched(&m.id, Some((*s, *e)))
             })
-            .map(|(m, s, e)| {
-                let mut card = m.clone();
-                card.title = format!("{} · S{s:02}E{e:02}", m.title);
-                card
-            })
+            .map(|(m, _, _)| m)
             .collect::<Vec<_>>();
-        let recommendations = self
-            .model
-            .recommendations
-            .iter()
-            .filter(|m| !self.model.watched.contains_key(&m.id))
-            .cloned()
-            .collect::<Vec<_>>();
+        let (recommendations, mixed) = self.personal_cards();
+        let language = self.language();
         let mut home = home;
         for (key, title, cards) in [
             (
@@ -98,30 +205,86 @@ impl KadrView {
                 recommendations,
             ),
         ] {
-            if !cards.is_empty() {
+            let personal = key == "personal";
+            if !cards.is_empty() && (!full || personal) {
+                let expand = personal && self.recommendations_expanded;
+                let rows = if personal { RECOMMENDATION_ROWS } else { 1 };
+                let preview = rows * layout.columns;
+                let more = personal && !full;
+                let limit = if expand { cards.len() } else { preview };
                 home = home.child(
                     div()
                         .id(key)
                         .mt(px(27.))
-                        .child(section_heading(title))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .justify_between()
+                                .items_center()
+                                .gap_2()
+                                .child(section_heading(title))
+                                .when(more, |header| {
+                                    header.child(self.button(
+                                        "personal-more",
+                                        language.text("Все ›", "See all ›"),
+                                        Command::ToggleRecommendations,
+                                        false,
+                                        true,
+                                        cx,
+                                    ))
+                                }),
+                        )
+                        .when(personal && mixed, |shelf| {
+                            shelf.child(self.personal_filters(cx))
+                        })
                         .child(
                             div()
                                 .mt_3()
                                 .grid()
                                 .grid_cols(layout.columns as u16)
                                 .gap(px(14.))
-                                .children(cards.iter().take(layout.columns).map(|media| {
-                                    self.cinema_card(
+                                .children(cards.into_iter().take(limit).map(|media| {
+                                    self.catalog_tile(
                                         media,
                                         layout.card_width(),
                                         true,
                                         UiEvent::OpenMedia(media.id.clone()),
+                                        personal,
                                         cx,
                                     )
+                                    .when(!personal, |card| {
+                                        let Some((_, s, e)) = self
+                                            .model
+                                            .upcoming
+                                            .iter()
+                                            .find(|(m, _, _)| m.id == media.id)
+                                        else {
+                                            return card;
+                                        };
+                                        let mut label = format!("S{s:02}E{e:02}");
+                                        if let Some(ep) = media.episodes.iter().find(|row| {
+                                            (row.season, row.number) == (*s, *e)
+                                                && !row.title.is_empty()
+                                        }) {
+                                            label.push_str(" · ");
+                                            label.push_str(&ep.title);
+                                        }
+                                        card.child(
+                                            div()
+                                                .mt_1()
+                                                .text_size(px(11.))
+                                                .text_color(rgb(palette.muted))
+                                                .child(label),
+                                        )
+                                    })
                                 })),
                         ),
                 );
             }
+        }
+        if full {
+            return home;
         }
         home.when(!self.model.movies.is_empty(), |home| {
             home.child(self.cinema_row(
@@ -631,28 +794,91 @@ impl KadrView {
         event: UiEvent,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        self.catalog_tile(media, width, show_kind, event, false, cx)
+    }
+
+    fn catalog_tile(
+        &self,
+        media: &MediaCard,
+        width: f32,
+        show_kind: bool,
+        event: UiEvent,
+        personal: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let palette = self.palette;
-        let enabled = self.accepts(&event);
-        self.poster_action(
-            (ElementId::from("cinema-card"), media.id.clone()),
-            Command::Emit(event),
-            enabled,
-            cx,
-        )
-        .child(self.cinema_poster(media, width))
-        .child(poster_title(media.title.clone()).mt_2())
-        .when_some(
-            card_metadata(self.language(), media, show_kind),
-            |card, metadata| {
-                card.child(
-                    div()
-                        .mt_1()
-                        .text_size(px(10.))
-                        .text_color(rgb(palette.muted))
-                        .child(metadata),
-                )
-            },
-        )
+        let watched = media.kind == MediaKind::Movie && self.watched(&media.id, None);
+        let listed = self.model.watchlist.iter().any(|m| m.id == media.id);
+        let progress = self
+            .model
+            .resume
+            .iter()
+            .find(|r| r.media_id == media.id)
+            .and_then(|r| match r.action {
+                ResumeAction::Continue { position, duration } => {
+                    super::screens::measured_fraction(Some(position), duration)
+                }
+                _ => None,
+            });
+        let card = self
+            .poster_action(
+                (ElementId::from("cinema-card"), media.id.clone()),
+                Command::Emit(event.clone()),
+                self.accepts(&event),
+                cx,
+            )
+            .child(
+                self.cinema_poster(media, width)
+                    .relative()
+                    .when(watched || listed, |poster| {
+                        poster.child(
+                            div()
+                                .absolute()
+                                .top_2()
+                                .left_2()
+                                .flex()
+                                .gap_1()
+                                .rounded_md()
+                                .bg(rgba(0x000000cc))
+                                .p_1()
+                                .when(watched, |badge| badge.child(icon("check", 15., 0xffffff)))
+                                .when(listed, |badge| {
+                                    badge.child(icon("bookmark-solid", 15., 0xffffff))
+                                }),
+                        )
+                    })
+                    .when_some(progress, |poster, value| {
+                        poster.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .h(px(3.))
+                                .w(gpui::relative(value))
+                                .bg(rgb(palette.accent)),
+                        )
+                    }),
+            )
+            .child(poster_title(media.title.clone()).mt_2())
+            .when_some(
+                card_metadata(self.language(), media, show_kind),
+                |card, metadata| {
+                    card.child(
+                        div()
+                            .mt_1()
+                            .text_size(px(10.))
+                            .text_color(rgb(palette.muted))
+                            .child(metadata),
+                    )
+                },
+            );
+        div()
+            .id((ElementId::from("tile"), media.id.clone()))
+            .relative()
+            .child(card)
+            .when(media.id.starts_with("trakt:"), |tile| {
+                self.card_menu(tile, media, personal, cx)
+            })
     }
 
     pub(super) fn cinema_poster(&self, media: &MediaCard, width: f32) -> Div {
@@ -897,6 +1123,46 @@ mod tests {
             episodes: vec![],
             attribution: crate::UiText::default(),
         }
+    }
+
+    #[test]
+    fn personal_filter_hides_watched_and_keeps_remaining_category_visible() {
+        let mut view = KadrView::new();
+        let mut show = media("show", None, None);
+        show.kind = MediaKind::Series;
+        view.model.recommendations = vec![media("movie", None, None), show];
+        view.popup = Some(Popup::Card(
+            Box::new(view.model.recommendations[1].clone()),
+            true,
+        ));
+        view.model.dismissed.insert("show".into());
+        view.check_popup();
+        assert!(view.popup.is_none());
+        assert_eq!(view.personal_cards().0.len(), 1);
+        view.model.dismissed.clear();
+        view.recommendation_kind = Some(MediaKind::Movie);
+        let (cards, mixed) = view.personal_cards();
+        assert!(mixed);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].id, "movie");
+        view.model
+            .watched
+            .entry("movie".into())
+            .or_default()
+            .insert(None);
+        let (cards, mixed) = view.personal_cards();
+        assert!(!mixed);
+        assert_eq!(cards[0].id, "show");
+        view.model
+            .watched
+            .entry("show".into())
+            .or_default()
+            .insert(Some((1, 1)));
+        assert!(view.personal_cards().0.is_empty());
+        view.recommendations_expanded = true;
+        view.check_popup();
+        assert!(!view.recommendations_expanded);
+        assert!(view.recommendation_kind.is_none());
     }
 
     #[test]

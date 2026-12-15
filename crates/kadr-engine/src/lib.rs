@@ -200,6 +200,17 @@ pub struct OpenedMedia {
 pub enum Event {
     Trakt(Box<TraktView>),
     Marks(Marks),
+    Aired(String, Option<Vec<(u16, u16)>>),
+    History {
+        page: u32,
+        more: bool,
+        rows: Vec<(LibraryItem, bool, String)>,
+    },
+    Extras {
+        id: String,
+        related: Vec<kadr_core::catalog::Media>,
+        cast: Vec<String>,
+    },
     Ready {
         settings: Settings,
         cache: Option<CacheUsage>,
@@ -358,6 +369,20 @@ pub fn player_available(player: PlayerPreference) -> bool {
 
 pub enum Command {
     Trakt(TraktAction),
+    HistoryPage(u32),
+    DeletePlay(String, i64),
+    Rate {
+        id: String,
+        score: u8,
+    },
+    DismissRecommendation(String),
+    CardMark {
+        id: String,
+        title: String,
+        poster: Option<String>,
+        watchlist: bool,
+        value: bool,
+    },
     Mark {
         id: String,
         episodes: Option<Vec<(u16, u16)>>,

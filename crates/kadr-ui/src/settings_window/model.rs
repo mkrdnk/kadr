@@ -143,6 +143,8 @@ pub struct SettingsModel {
 
 #[derive(Default, Clone, PartialEq, Eq)]
 pub struct TraktModel {
+    pub options: [bool; 6],
+    pub local_plays: u32,
     pub name: Option<String>,
     pub avatar: Option<std::sync::Arc<Vec<u8>>>,
     pub synced: Option<String>,
@@ -344,10 +346,12 @@ pub enum SettingsProvider {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsAction {
+    TraktOption(usize, bool),
     TraktLogin(bool),
     TraktDisconnect,
     TraktCancel,
     TraktSync,
+    TraktMergeHistory,
     TraktActivate,
     TraktPaste,
     Reset(SettingsSection),
