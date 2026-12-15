@@ -324,7 +324,7 @@ fn real_resume_shelf_hidden_across_ticks_and_restart_then_offers_next_episode() 
                 target: target.clone(),
                 source_id: descriptor.source_id().unwrap(),
                 position_seconds: 15.0,
-                duration_seconds: Some(24.0),
+                duration_seconds: Some(f64::from(VIDEO_SECONDS)),
                 updated_at: 1,
                 completed: false,
                 origin: ProgressOrigin::Mpv,
@@ -371,6 +371,15 @@ fn real_resume_shelf_hidden_across_ticks_and_restart_then_offers_next_episode() 
         matches!(event, Event::ResumeItems(rows) if rows.first().is_some_and(|row|
             row.id == library_id(&target) && matches!(row.action, ResumeAction::Continue { .. })))
     });
+    measured(&storage, &target, 18.0);
+    seek_owned_mpv(f64::from(VIDEO_SECONDS) - 55.0);
+    eventually(WAIT, "last minute completes history before EOF", || {
+        storage
+            .load_progress(&target)
+            .unwrap()
+            .is_some_and(|p| p.completed && p.position_seconds < f64::from(VIDEO_SECONDS) - 40.0)
+    });
+    seek_owned_mpv(f64::from(VIDEO_SECONDS) - 0.5);
     let next_is_visible = |event: &Event| {
         matches!(event, Event::ResumeItems(rows) if rows.first().is_some_and(|row|
             row.episode == Some(LibraryEpisode { season: next.season, number: next.episode })

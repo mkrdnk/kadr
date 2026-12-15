@@ -207,6 +207,22 @@ impl Active {
     }
 }
 
+// Completion in history must not signal EOF or interrupt playback.
+fn in_last_minute(position: f64, duration: Option<f64>) -> bool {
+    position > 0.0 && duration.is_some_and(|end| (0.0..=60.0).contains(&(end - position)))
+}
+
+#[test]
+fn last_minute_requires_measured_progress_and_includes_exactly_sixty_seconds() {
+    assert!(!in_last_minute(539.99, Some(600.0)));
+    assert!(in_last_minute(540.0, Some(600.0)));
+    assert!(in_last_minute(599.5, Some(600.0)));
+    assert!(in_last_minute(600.0, Some(600.0)));
+    assert!(!in_last_minute(601.0, Some(600.0)));
+    assert!(!in_last_minute(540.0, None));
+    assert!(!in_last_minute(0.0, Some(45.0)));
+}
+
 fn persist_progress(
     storage: &mut Storage,
     active: &mut Active,
@@ -221,7 +237,7 @@ fn persist_progress(
             position_seconds: position,
             duration_seconds: duration.filter(|duration| *duration > 0.0 && *duration >= position),
             updated_at: now(),
-            completed,
+            completed: completed || in_last_minute(position, duration),
             origin: active.origin,
         })
         .or_else(|| {
