@@ -45,6 +45,12 @@ it requests a fresh snapshot. With live scrobbling off, progress sync still uses
 Trakt's pause endpoint, and history sync submits completed plays with their dates.
 Disable both history and progress to keep all playback activity local.
 
+Right-click a started title, including the Continue Watching banner, and choose
+**Drop title** to remove it from the home shelf. **Undo** restores the title.
+Kadr keeps your local position and watch history. For a connected account,
+history sync updates Trakt’s dropped shows, and progress sync removes a dropped
+movie’s paused playback entry. Starting the title again restores it.
+
 History shows individual plays in pages of 100. Deleting one entry removes
 only that play, using its history ID. Removing the watched mark on a detail page
 or card asks for confirmation before removing every play of the selected targets.
