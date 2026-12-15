@@ -1835,30 +1835,28 @@ async fn public_client_refresh_and_single_play_removal() {
 }
 
 #[tokio::test]
-async fn recommendation_dismissal_sends_authenticated_delete() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut client = client();
-    client.fixture_origin =
-        Some(Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap());
-    let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut bytes = [0; 4096];
-        let n = socket.read(&mut bytes).await.unwrap();
-        let request = String::from_utf8_lossy(&bytes[..n]).to_lowercase();
-        assert!(request.starts_with("delete /recommendations/movies/42 "));
-        assert!(request.contains("authorization: bearer fixture"));
-        socket
-            .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
-            .await
-            .unwrap();
-    });
-    let result = client
-        .account(
-            "recommendations/movies/42",
-            Some("fixture"),
-            Some(&serde_json::Value::Null),
-        )
-        .await;
-    server.await.unwrap();
-    assert!(result.unwrap().data.is_null());
+async fn recommendations_and_playback_use_authenticated_delete() {
+    for path in ["recommendations/movies/42", "sync/playback/9876543210"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = client();
+        client.fixture_origin =
+            Some(Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = [0; 4096];
+            let n = socket.read(&mut bytes).await.unwrap();
+            let request = String::from_utf8_lossy(&bytes[..n]).to_lowercase();
+            assert!(request.starts_with(&format!("delete /{path} ")));
+            assert!(request.contains("authorization: bearer fixture"));
+            socket
+                .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        let result = client
+            .account(path, Some("fixture"), Some(&serde_json::Value::Null))
+            .await;
+        server.await.unwrap();
+        assert!(result.unwrap().data.is_null());
+    }
 }

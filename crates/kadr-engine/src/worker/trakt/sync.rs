@@ -68,6 +68,8 @@ fn payload(op: &Operation) -> Result<(String, Value), Failure> {
     let path = match op.kind.as_str() {
         "rate" if op.percent == 0. => "sync/ratings/remove",
         "rate" => "sync/ratings",
+        "drop" if kind == MediaKind::Series => "users/hidden/dropped",
+        "undrop" if kind == MediaKind::Series => "users/hidden/dropped/remove",
         "add" => "sync/watchlist",
         "remove" => "sync/watchlist/remove",
         "unwatch" => "sync/history/remove",
@@ -312,6 +314,32 @@ impl Service {
     }
 
     pub(super) async fn push(&mut self, owner: &str, mut op: Operation) -> Result<(), Failure> {
+        if op.kind == "clear_playback" {
+            // Playback IDs are unrelated to title and history IDs. Read the
+            // complete snapshot before deleting to avoid shifting page offsets.
+            let (rows, _) = self
+                .pages("sync/playback/movies", "paused_at", None)
+                .await?;
+            for row in rows.into_iter().filter(|row| {
+                row.media.id == op.target.media_id && row.at <= op.at && row.remote > 0
+            }) {
+                if !self
+                    .db
+                    .trakt_attempt(owner, op.id, now())
+                    .map_err(db_error)?
+                {
+                    return Ok(());
+                }
+                match self
+                    .api(&format!("sync/playback/{}", row.remote), Some(&Value::Null))
+                    .await
+                {
+                    Ok(_) | Err(Failure::Http(404)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            return self.db.trakt_ack(owner, &op, None).map_err(db_error);
+        }
         if op.kind == "delete_play" {
             let mut id = self.db.removal_id(op.id).map_err(db_error)?;
             if id.is_none() {
@@ -429,6 +457,26 @@ impl Service {
                 Err(err) => return Err(err),
             }
         }
+        if matches!(op.kind.as_str(), "drop" | "undrop") {
+            let account = self.db.trakt_account().map_err(db_error)?;
+            if account.owner != owner || !account.connected {
+                return Ok(());
+            }
+            let mut feed: feed::Feed = serde_json::from_str(&account.feed).unwrap_or_default();
+            if op.kind == "drop" {
+                feed.dropped_shows
+                    .insert(op.target.media_id.as_str().to_owned());
+            } else {
+                feed.dropped_shows.remove(op.target.media_id.as_str());
+            }
+            self.db
+                .trakt_cache(
+                    owner,
+                    &serde_json::to_string(&feed).map_err(|_| Failure::Invalid)?,
+                    account.fetched,
+                )
+                .map_err(db_error)?;
+        }
         self.db.trakt_ack(owner, &op, remote).map_err(db_error)
     }
 }
@@ -476,6 +524,16 @@ mod tests {
         let (path, body) = payload(&op).unwrap();
         assert_eq!(path, "sync/ratings/remove");
         assert_eq!(body, json!({"shows":[{"ids":{"trakt":56}}]}));
+        for (kind, path) in [
+            ("drop", "users/hidden/dropped"),
+            ("undrop", "users/hidden/dropped/remove"),
+        ] {
+            op.kind = kind.into();
+            assert_eq!(
+                payload(&op).unwrap(),
+                (path.into(), json!({"shows":[{"ids":{"trakt":56}}]}))
+            );
+        }
         op.kind = "dismiss".into();
         assert_eq!(
             payload(&op).unwrap(),

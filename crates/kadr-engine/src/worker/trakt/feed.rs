@@ -67,10 +67,12 @@ impl Service {
                 if reply.total.is_some_and(|total| total != dropped.len()) {
                     return Ok(());
                 }
+                self.db
+                    .trakt_dropped(&account.owner, &feed.dropped_shows, &dropped)
+                    .map_err(db_error)?;
+                self.changed();
                 feed.dropped_shows = dropped;
                 feed.dropped_at = now();
-                feed.next
-                    .retain(|(m, _, _)| !feed.dropped_shows.contains(&m.id));
                 account.feed = serde_json::to_string(&feed).map_err(|_| Failure::Invalid)?;
                 self.db
                     .trakt_cache(&account.owner, &account.feed, account.fetched)

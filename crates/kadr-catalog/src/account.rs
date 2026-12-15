@@ -45,7 +45,10 @@ impl Client {
             Some(Value::Null)
                 if token.is_some()
                     && (path.starts_with("recommendations/movies/")
-                        || path.starts_with("recommendations/shows/")) =>
+                        || path.starts_with("recommendations/shows/")
+                        || path
+                            .strip_prefix("sync/playback/")
+                            .is_some_and(|id| id.parse::<u64>().is_ok_and(|id| id > 0))) =>
             {
                 self.http.delete(url)
             }

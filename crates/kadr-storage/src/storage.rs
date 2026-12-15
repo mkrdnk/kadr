@@ -261,10 +261,7 @@ impl Storage {
             link_source_row(&transaction, target, source_id, false, None)?;
         }
         if explicit_launch && media_changed != 0 {
-            transaction.execute(
-                "DELETE FROM resume_hidden WHERE media_id = ?1",
-                [target.media_id.as_str()],
-            )?;
+            crate::resume::change_hidden(&transaction, target.media_id.as_str(), false, false)?;
         }
         transaction.commit()?;
         Ok(())

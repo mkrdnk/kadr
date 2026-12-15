@@ -507,3 +507,95 @@ fn unsubmitted_play_can_be_removed_without_a_network_delete() {
     db.remove_history_entry(&movie(), 40).unwrap();
     assert!(db.trakt_pending("a").unwrap().is_none());
 }
+
+#[test]
+fn dropping_a_movie_replaces_pending_progress_and_can_be_undone_after_sync() {
+    let (dir, mut db) = open();
+    db.trakt_connect("a", "A", "", false).unwrap();
+    db.trakt_apply(
+        "a",
+        Changes {
+            playback: Some(vec![entry(80, Some((25., 100.)))]),
+            ..Default::default()
+        },
+        "{}",
+        90,
+    )
+    .unwrap();
+    db.trakt_change(&[movie()], "pause", 90, 25.).unwrap();
+    let id = movie().media_id;
+    db.set_resume_hidden(&id, true).unwrap();
+    db.set_resume_hidden(&id, true).unwrap();
+    assert!(db.resume_items(1).unwrap().is_empty());
+    drop(db);
+    let mut db = Storage::open(&dir.path().join("kadr.db")).unwrap();
+    db.trakt_option(1, false).unwrap();
+    assert!(db.trakt_pending("a").unwrap().is_none());
+    db.trakt_option(1, true).unwrap();
+    let op = db.trakt_pending("a").unwrap().unwrap();
+    assert_eq!(op.kind, "clear_playback");
+    db.trakt_ack("a", &op, None).unwrap();
+    assert!(db.trakt_pending("a").unwrap().is_none());
+    db.trakt_apply(
+        "a",
+        Changes {
+            playback: Some(vec![]),
+            ..Default::default()
+        },
+        "{}",
+        110,
+    )
+    .unwrap();
+    db.set_resume_hidden(&id, false).unwrap();
+    assert_eq!(db.resume_items(1).unwrap()[0].target, movie());
+    let op = db.trakt_pending("a").unwrap().unwrap();
+    assert_eq!((op.kind.as_str(), op.percent), ("pause", 25.));
+    assert!(db.trakt_marks().unwrap().watched.is_empty());
+}
+
+#[test]
+fn a_new_movie_session_on_another_device_restores_dropped_progress() {
+    let (_dir, mut db) = open();
+    db.trakt_connect("a", "A", "", false).unwrap();
+    let snapshot = |at| Changes {
+        playback: Some(vec![entry(at, Some((25., 100.)))]),
+        ..Default::default()
+    };
+    db.trakt_apply("a", snapshot(80), "{}", 90).unwrap();
+    db.set_resume_hidden(&movie().media_id, true).unwrap();
+    let op = db.trakt_pending("a").unwrap().unwrap();
+    db.trakt_apply("a", snapshot(81), "{}", 100).unwrap();
+    assert!(db.resume_items(1).unwrap().is_empty());
+    db.trakt_ack("a", &op, None).unwrap();
+    db.trakt_apply("a", snapshot(op.at + 1), "{}", op.at + 2)
+        .unwrap();
+    assert_eq!(db.resume_items(1).unwrap()[0].target, movie());
+}
+
+#[test]
+fn show_drop_is_account_scoped_and_local_changes_win_until_acknowledged() {
+    let (_dir, mut db) = open();
+    let id = MediaId::new("trakt:show:56").unwrap();
+    let shows = [id.as_str().to_owned()].into();
+    let empty = Default::default();
+    db.trakt_connect("a", "A", "", false).unwrap();
+    db.set_resume_hidden(&id, true).unwrap();
+    db.trakt_dropped("a", &shows, &empty).unwrap();
+    assert_eq!(db.hidden_titles().unwrap(), shows);
+    assert_eq!(db.trakt_pending("a").unwrap().unwrap().kind, "drop");
+    db.trakt_connect("b", "B", "", false).unwrap();
+    assert!(db.hidden_titles().unwrap().is_empty());
+    assert!(db.trakt_pending("b").unwrap().is_none());
+    db.trakt_connect("a", "A", "", false).unwrap();
+    db.set_resume_hidden(&id, false).unwrap();
+    db.trakt_dropped("a", &empty, &shows).unwrap();
+    assert!(db.hidden_titles().unwrap().is_empty());
+    let op = db.trakt_pending("a").unwrap().unwrap();
+    assert_eq!(op.kind, "undrop");
+    db.trakt_ack("a", &op, None).unwrap();
+    db.trakt_dropped("a", &empty, &shows).unwrap();
+    assert_eq!(db.hidden_titles().unwrap(), shows);
+    db.trakt_dropped("a", &shows, &empty).unwrap();
+    assert!(db.hidden_titles().unwrap().is_empty());
+    assert!(db.trakt_pending("a").unwrap().is_none());
+}

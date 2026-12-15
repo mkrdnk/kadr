@@ -25,6 +25,7 @@ pub(crate) fn migrate(c: &Connection) -> Result<()> {
 }
 
 const ENABLED_OPERATION: &str = "CASE kind
+   WHEN 'clear_playback' THEN progress
    WHEN 'rate' THEN ratings WHEN 'dismiss' THEN recommendations
    WHEN 'add' THEN watchlist WHEN 'remove' THEN watchlist
    WHEN 'start' THEN progress AND scrobble WHEN 'pause' THEN progress
@@ -302,7 +303,8 @@ impl Storage {
                     SELECT ?,media_id,season,episode,'pause',updated_at,position_seconds*100/duration_seconds
                     FROM playback_progress WHERE ((media_id LIKE 'trakt:movie:%' AND season=-1)
                       OR (media_id LIKE 'trakt:show:%' AND season>=0))
-                      AND origin IN ('kadr','mpv') AND NOT completed AND duration_seconds>0 AND position_seconds>0",[owner])?;
+                      AND origin IN ('kadr','mpv') AND NOT completed AND duration_seconds>0 AND position_seconds>0
+                      AND NOT EXISTS(SELECT 1 FROM resume_hidden h WHERE h.media_id=playback_progress.media_id)",[owner])?;
                 tx.execute(
                     "INSERT INTO trakt_queue(owner,media_id,season,episode,kind,at,percent)
                     SELECT owner,media_id,-1,-1,'add',unixepoch(),0 FROM watchlist WHERE owner=?",
@@ -422,7 +424,14 @@ impl Storage {
                 "remove" => {
                     tx.execute("DELETE FROM watchlist WHERE owner=(SELECT owner FROM trakt_session) AND media_id=?",[m])?;
                 }
-                "start" | "pause" | "stop" => {}
+                "start" | "pause" | "stop" => {
+                    if tx
+                        .prepare_cached("SELECT 1 FROM resume_hidden WHERE media_id=?")?
+                        .exists([m])?
+                    {
+                        continue;
+                    }
+                }
                 _ => return Err(Error::InvalidInput("Trakt action")),
             }
             let superseded = match kind {
@@ -532,6 +541,41 @@ impl Storage {
         tx.commit()?;
         Ok(())
     }
+    /// Only remove hides previously reported by this account. A queued
+    /// local decision wins over an older remote snapshot.
+    pub fn trakt_dropped(
+        &mut self,
+        owner: &str,
+        previous: &HashSet<String>,
+        current: &HashSet<String>,
+    ) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !tx
+            .prepare("SELECT 1 FROM trakt_session WHERE owner=? AND connected")?
+            .exists([owner])?
+        {
+            return Ok(());
+        }
+        for id in current.iter().chain(previous.difference(current)) {
+            if !id.starts_with("trakt:show:") || tx.prepare_cached("SELECT 1 FROM trakt_queue WHERE owner=? AND media_id=? AND kind IN ('drop','undrop')")?.exists(params![owner,id])? {
+                continue;
+            }
+            if current.contains(id) {
+                tx.prepare_cached("INSERT OR IGNORE INTO library(media_id,favorite) VALUES(?,0)")?
+                    .execute([id])?;
+                tx.prepare_cached("INSERT OR IGNORE INTO resume_hidden VALUES(?)")?
+                    .execute([id])?;
+            } else {
+                tx.prepare_cached("DELETE FROM resume_hidden WHERE media_id=?")?
+                    .execute([id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn trakt_cache(&self, owner: &str, feed: &str, at: i64) -> Result<()> {
         self.connection.execute(
             "UPDATE trakt_accounts SET feed=?,fetched=? WHERE owner=?",
@@ -579,7 +623,9 @@ impl Storage {
         }
         if changes.playback.is_some() {
             tx.execute(
-                "DELETE FROM playback_progress WHERE source_id='trakt:progress'",
+                "DELETE FROM playback_progress WHERE source_id='trakt:progress'
+                AND NOT EXISTS(SELECT 1 FROM resume_hidden h WHERE h.media_id=playback_progress.media_id)
+                AND NOT EXISTS(SELECT 1 FROM trakt_queue q JOIN trakt_session USING(owner) WHERE q.media_id=playback_progress.media_id AND kind='pause')",
                 [],
             )?;
         }
@@ -610,6 +656,14 @@ impl Storage {
                     }
                     _ => {
                         if let Some((pos, dur)) = item.progress {
+                            // A new remote movie session can resume a dropped title.
+                            // Ignore stale snapshots until the queued clear is resolved.
+                            if m.starts_with("trakt:movie:") {
+                                tx.prepare_cached("DELETE FROM resume_hidden WHERE media_id=?1
+                                    AND EXISTS(SELECT 1 FROM playback_progress WHERE media_id=?1 AND updated_at<?2)
+                                    AND NOT EXISTS(SELECT 1 FROM trakt_queue WHERE owner=?3 AND media_id=?1 AND kind='clear_playback' AND at>=?2)")?
+                                    .execute(params![m,item.at,owner])?;
+                            }
                             tx.prepare_cached("INSERT INTO playback_progress(media_id,season,episode,source_id,position_seconds,duration_seconds,updated_at,completed,origin)
  SELECT ?1,?2,?3,'trakt:progress',?4,?5,?6,0,'kadr' WHERE NOT EXISTS(SELECT 1 FROM plays WHERE owner=?7 AND media_id=?1 AND season=?2 AND episode=?3 AND at>=?6)
  ON CONFLICT(media_id,season,episode) DO UPDATE SET position_seconds=?4,duration_seconds=?5,updated_at=?6,completed=0,source_id='trakt:progress',file_id=NULL WHERE updated_at<?6")?.execute(params![m,s,e,pos,dur,item.at,owner])?;
