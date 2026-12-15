@@ -124,7 +124,9 @@ Clipboard shortcuts are Cmd on macOS, Ctrl on Linux. Source paste remains a
 separate controller action, so arbitrary magnet or `.torrent` input can be
 validated without echoing a private source URI.
 
-Tab/Shift-Tab traverse inputs and enabled buttons; Enter/Space activate buttons.
+Tab/Shift-Tab traverse inputs and enabled buttons. Enter activates the focused
+button. Space does the same outside the expanded player. In the expanded
+player, Space always toggles playback, even with focus on a control.
 The root only establishes focus once, preserving focused input across renders.
 Search text, user-configured cache paths, media titles and public metadata are
 intentional display content. Source previews, errors, transfer stage/save

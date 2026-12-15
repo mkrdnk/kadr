@@ -1895,7 +1895,8 @@ impl Render for KadrView {
             self.search_shortcut_subscription = Some(self.observe_search_shortcut(window, cx));
             self.observe_form_inputs(window, cx);
             self.spatial_focus_subscription = Some(cx.on_focus_lost(window, |view, window, cx| {
-                if view.spatial.is_active() {
+                // Auto-hiding player controls can remove the focused button.
+                if view.player_expanded() || view.spatial.is_active() {
                     let focus = if view.player_expanded() {
                         view.player_focus.as_ref()
                     } else if view.modal_active() {
