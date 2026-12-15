@@ -1954,6 +1954,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
             state.preferences.update_trakt(&data, state.active, cx);
             view.set_personal(
                 data.name.is_some(),
+                data.dropped_shows,
                 data.recommendations
                     .into_iter()
                     .map(models::media_card)

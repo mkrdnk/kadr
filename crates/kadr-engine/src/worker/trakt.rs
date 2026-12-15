@@ -49,6 +49,7 @@ pub struct View {
     pub avatar: Option<Arc<Vec<u8>>>,
     pub synced: Option<String>,
     pub local_plays: u32,
+    pub dropped_shows: std::collections::HashSet<String>,
     pub recommendations: Vec<Media>,
     pub next: Vec<(Media, u16, u16)>,
 }
@@ -156,6 +157,7 @@ impl Service {
             } else {
                 0
             },
+            dropped_shows: feed.dropped_shows,
             recommendations: if a.options[5] {
                 feed.recommendations
             } else {
@@ -268,8 +270,16 @@ impl Service {
                     if self.avatar.is_none() && !a.avatar.is_empty() {
                         self.avatar = self.client.avatar(&a.avatar).await.map(Arc::new);
                     }
-                    let current = self.db.trakt_account().map_err(db_error)?;
-                    if refresh || a.activities != current.activities {
+                    let mut current = self.db.trakt_account().map_err(db_error)?;
+                    let changed = a.activities != current.activities;
+                    if a.options[0] {
+                        self.refresh_dropped(
+                            &mut current,
+                            matches!(action, Some(Action::Sync | Action::Login { .. })) || changed,
+                        )
+                        .await?;
+                    }
+                    if refresh || changed {
                         if a.options[5] && !refresh {
                             self.recommendations(&current).await?;
                         }
@@ -352,6 +362,7 @@ fn stored_media(db: &Storage, id: &str) -> Option<Media> {
         attribution: r.attribution,
         kind: account::identity(id)?.0,
         external: Default::default(),
+        aired_episodes: None,
         rating_tenths: None,
         runtime_minutes: None,
         genres: vec![],

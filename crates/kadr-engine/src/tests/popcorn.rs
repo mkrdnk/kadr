@@ -25,6 +25,7 @@ fn movie() -> Media {
             imdb_id: Some(IMDB.into()),
             ..Default::default()
         },
+        aired_episodes: None,
         rating_tenths: None,
         runtime_minutes: None,
         genres: Vec::new(),

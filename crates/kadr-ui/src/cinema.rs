@@ -53,7 +53,7 @@ impl KadrView {
             self.recommendations_expanded = false;
             self.recommendation_kind = None;
         }
-        if let Some(Popup::Card(media, true)) = &self.popup
+        if let Some(Popup::Card(media, true, _)) = &self.popup
             && !self.personal_cards().0.iter().any(|m| m.id == media.id)
         {
             self.popup = None;
@@ -67,36 +67,51 @@ impl KadrView {
         personal: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let p = self.palette;
-        let command = Command::Popup(Some(Popup::Card(Box::new(media.clone()), personal)));
-        let click = command.clone();
-        let trigger = self
-            .action(
-                (ElementId::from("card-options"), media.id.clone()),
-                command,
-                true,
-                cx,
+        let pointer = Box::new(media.clone());
+        let menu = Command::Popup(Some(Popup::Card(pointer.clone(), personal, None)));
+        let keyboard = menu.clone();
+        let tile = tile
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    view.run_command(
+                        &Command::Popup(Some(Popup::Card(
+                            pointer.clone(),
+                            personal,
+                            Some(event.position),
+                        ))),
+                        cx,
+                    );
+                }),
             )
-            .absolute()
-            .block_mouse_except_scroll()
-            .top_2()
-            .right_2()
-            .size(px(28.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(p.dialog))
-            .hover(move |style| style.bg(rgb(p.hover)))
-            .child(icon("ellipsis", 18., p.text));
-        tile.on_mouse_down(
-            gpui::MouseButton::Right,
-            cx.listener(move |view, _, _, cx| view.run_command(&click, cx)),
-        )
-        .child(super::navigation::with_tooltip(
-            trigger,
-            self.language()
-                .text("Дополнительные действия", "More actions"),
-        ))
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                let key = &event.keystroke;
+                if !event.is_held
+                    && (key.key == "menu" || (key.key == "f10" && key.modifiers.shift))
+                {
+                    cx.stop_propagation();
+                    view.run_command(&keyboard, cx);
+                }
+            }));
+        // A paired directional controller has no secondary click.
+        let options = ElementId::from((ElementId::from("card-options"), media.id.clone()));
+        let card = ElementId::from((ElementId::from("cinema-card"), media.id.clone()));
+        tile.when(self.spatial.remote_focus_on(&card, &options), |tile| {
+            tile.child(
+                self.button(
+                    options,
+                    self.language().text("Меню", "Menu"),
+                    menu,
+                    false,
+                    true,
+                    cx,
+                )
+                .absolute()
+                .top_2()
+                .right_2(),
+            )
+        })
     }
 
     fn personal_cards(&self) -> (Vec<&MediaCard>, bool) {
@@ -797,6 +812,30 @@ impl KadrView {
         self.catalog_tile(media, width, show_kind, event, false, cx)
     }
 
+    fn poster_watched(&self, media: &MediaCard) -> bool {
+        if media.kind == MediaKind::Movie {
+            return self.watched(&media.id, None);
+        }
+        let Some(seen) = self.model.watched.get(&media.id) else {
+            return false;
+        };
+        if self.model.airing_id == media.id
+            && let Some(aired) = &self.model.aired
+        {
+            let mut regular = aired.iter().filter(|(s, e)| *s > 0 && *e > 0).peekable();
+            return regular.peek().is_some() && regular.all(|key| seen.contains(&Some(*key)));
+        }
+        media.aired_episodes.is_some_and(|total| {
+            total > 0
+                && seen
+                    .iter()
+                    .flatten()
+                    .filter(|(s, e)| *s > 0 && *e > 0)
+                    .count()
+                    == total as usize
+        })
+    }
+
     fn catalog_tile(
         &self,
         media: &MediaCard,
@@ -807,7 +846,8 @@ impl KadrView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let palette = self.palette;
-        let watched = media.kind == MediaKind::Movie && self.watched(&media.id, None);
+        let watched = self.poster_watched(media);
+        let dimmed = watched || self.model.dropped_shows.contains(&media.id);
         let listed = self.model.watchlist.iter().any(|m| m.id == media.id);
         let progress = self
             .model
@@ -830,6 +870,9 @@ impl KadrView {
             .child(
                 self.cinema_poster(media, width)
                     .relative()
+                    .when(dimmed, |poster| {
+                        poster.child(div().absolute().inset_0().rounded_md().bg(rgba(0x00000073)))
+                    })
                     .when(watched || listed, |poster| {
                         poster.child(
                             div()
@@ -1112,6 +1155,7 @@ mod tests {
             original_title: None,
             year,
             rating_tenths,
+            aired_episodes: None,
             external_ratings: vec![],
             runtime_minutes: None,
             genres: vec![],
@@ -1126,6 +1170,34 @@ mod tests {
     }
 
     #[test]
+    fn poster_completion_requires_every_regular_episode() {
+        let mut view = KadrView::new();
+        let mut card = media("show", None, None);
+        card.kind = MediaKind::Series;
+        view.model
+            .watched
+            .insert(card.id.clone(), [Some((0, 1)), Some((1, 1))].into());
+        assert!(!view.poster_watched(&card));
+        card.aired_episodes = Some(2);
+        assert!(!view.poster_watched(&card));
+        view.model
+            .watched
+            .get_mut(&card.id)
+            .unwrap()
+            .insert(Some((1, 2)));
+        assert!(view.poster_watched(&card));
+        view.model.airing_id = card.id.clone();
+        view.model.aired = Some([(1, 1), (1, 3)].into());
+        assert!(!view.poster_watched(&card));
+        view.model.aired = Some([(0, 2), (1, 1), (1, 2)].into());
+        assert!(view.poster_watched(&card));
+        let movie = media("movie", None, None);
+        assert!(!view.poster_watched(&movie));
+        view.model.watched.insert(movie.id.clone(), [None].into());
+        assert!(view.poster_watched(&movie));
+    }
+
+    #[test]
     fn personal_filter_hides_watched_and_keeps_remaining_category_visible() {
         let mut view = KadrView::new();
         let mut show = media("show", None, None);
@@ -1134,6 +1206,7 @@ mod tests {
         view.popup = Some(Popup::Card(
             Box::new(view.model.recommendations[1].clone()),
             true,
+            None,
         ));
         view.model.dismissed.insert("show".into());
         view.check_popup();

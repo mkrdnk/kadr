@@ -1744,6 +1744,7 @@ mod tests {
             description: None,
             poster_url: None,
             backdrop_url: None,
+            aired_episodes: None,
             rating_tenths: None,
             runtime_minutes: None,
             genres: Vec::new(),

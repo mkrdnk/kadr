@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Default)]
 pub(super) struct Feed {
+    #[serde(default)]
+    pub dropped_shows: std::collections::HashSet<String>,
+    #[serde(default)]
+    dropped_at: i64,
     pub recommendations: Vec<Media>,
     pub next: Vec<(Media, u16, u16)>,
 }
@@ -33,6 +37,50 @@ fn mix(movies: Vec<Media>, shows: Vec<Media>) -> Vec<Media> {
 }
 
 impl Service {
+    pub(super) async fn refresh_dropped(
+        &mut self,
+        account: &mut Account,
+        force: bool,
+    ) -> Result<(), Failure> {
+        let mut feed: Feed = serde_json::from_str(&account.feed).unwrap_or_default();
+        if !force && now() - feed.dropped_at < 3600 {
+            return Ok(());
+        }
+        let mut dropped = std::collections::HashSet::new();
+        for page in 1..=2000 {
+            let path = format!("users/hidden/dropped?page={page}&limit=100");
+            let reply = match self.api(&path, None).await {
+                Ok(reply) => reply,
+                Err(error @ (Failure::Retry(_) | Failure::Http(401))) => return Err(error),
+                Err(_) => return Ok(()),
+            };
+            let Some(rows) = reply.data.as_array() else {
+                return Ok(());
+            };
+            for row in rows {
+                let Some(id) = row["show"]["ids"]["trakt"].as_u64().filter(|n| *n > 0) else {
+                    return Ok(());
+                };
+                dropped.insert(format!("trakt:show:{id}"));
+            }
+            if page >= reply.pages {
+                if reply.total.is_some_and(|total| total != dropped.len()) {
+                    return Ok(());
+                }
+                feed.dropped_shows = dropped;
+                feed.dropped_at = now();
+                feed.next
+                    .retain(|(m, _, _)| !feed.dropped_shows.contains(&m.id));
+                account.feed = serde_json::to_string(&feed).map_err(|_| Failure::Invalid)?;
+                self.db
+                    .trakt_cache(&account.owner, &account.feed, account.fetched)
+                    .map_err(db_error)?;
+                break;
+            }
+        }
+        Ok(())
+    }
+
     async fn recommended(
         &mut self,
         kind: MediaKind,
@@ -109,6 +157,9 @@ impl Service {
         feed.next.clear();
         let watched = self.db.trakt_marks().map_err(db_error)?.watched;
         for id in self.db.trakt_started().map_err(db_error)? {
+            if feed.dropped_shows.contains(&id) {
+                continue;
+            }
             if feed.next.len() >= 12 {
                 break;
             }

@@ -146,6 +146,7 @@ pub(super) fn media_card(media: Media) -> MediaCard {
         poster_url: media.poster_url,
         backdrop_url: media.backdrop_url,
         rating_tenths: media.rating_tenths,
+        aired_episodes: media.aired_episodes,
         external_ratings: media
             .external_ratings
             .into_iter()
@@ -867,6 +868,7 @@ mod tests {
             original_title: None,
             year: None,
             description: "Описание".into(),
+            aired_episodes: None,
             rating_tenths: None,
             runtime_minutes: None,
             genres: vec![],

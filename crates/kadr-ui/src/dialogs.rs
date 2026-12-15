@@ -67,7 +67,7 @@ impl KadrView {
                 media,
                 cx,
             )),
-            Popup::Card(media, personal) => {
+            Popup::Card(media, personal, position) => {
                 let listed = self.model.watchlist.iter().any(|m| m.id == media.id);
                 let watched = self.model.watched.contains_key(&media.id);
                 let mark = |watchlist, value| {
@@ -77,13 +77,42 @@ impl KadrView {
                         value,
                     })
                 };
-                panel
-                    .child(
+                let compact = position.is_some();
+                let mut item = |id: &'static str, label: &'static str, command| {
+                    if compact {
+                        self.action(id, command, true, cx)
+                            .flex()
+                            .items_center()
+                            .h(px(30.))
+                            .px_3()
+                            .hover(move |style| style.bg(rgb(p.hover)))
+                            .child(label)
+                    } else {
+                        self.button(id, label, command, false, true, cx)
+                    }
+                };
+                let panel = if compact {
+                    div()
+                        .w(px(272.))
+                        .flex()
+                        .flex_col()
+                        .p_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .shadow_lg()
+                        .bg(rgb(p.dialog))
+                        .text_color(rgb(p.text))
+                        .text_size(px(13.))
+                } else {
+                    panel.child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(media.title.clone()),
                     )
-                    .child(self.button(
+                };
+                let panel = panel
+                    .child(item(
                         "card-list",
                         if listed {
                             l.text("Убрать из списка просмотра", "Remove from watchlist")
@@ -91,11 +120,8 @@ impl KadrView {
                             l.text("Посмотреть позже", "Add to watchlist")
                         },
                         mark(true, !listed),
-                        false,
-                        true,
-                        cx,
                     ))
-                    .child(self.button(
+                    .child(item(
                         "card-watched",
                         if watched {
                             l.text("Снять отметку о просмотре", "Mark unwatched")
@@ -105,11 +131,8 @@ impl KadrView {
                             l.text("Отметить просмотренным", "Mark watched")
                         },
                         mark(false, !watched),
-                        false,
-                        true,
-                        cx,
                     ))
-                    .child(self.button(
+                    .child(item(
                         "card-rate",
                         if self.model.ratings.contains_key(&media.id) {
                             l.text("Изменить оценку", "Change rating")
@@ -117,20 +140,18 @@ impl KadrView {
                             l.text("Оценить", "Rate")
                         },
                         Command::Popup(Some(Popup::CardRating(media.clone()))),
-                        false,
-                        true,
-                        cx,
                     ))
                     .when(*personal, |panel| {
-                        panel.child(self.button(
+                        panel.child(item(
                             "dismiss-recommendation",
                             l.text("Не интересно", "Not interested"),
                             Command::Emit(UiEvent::DismissRecommendation(media.id.clone())),
-                            false,
-                            true,
-                            cx,
                         ))
-                    })
+                    });
+                if compact {
+                    return Some(panel);
+                }
+                panel
             }
             _ => return None,
         };
@@ -153,6 +174,33 @@ impl KadrView {
     ) -> Option<Div> {
         let height = (height - clearance).max(0.);
         if let Some(dialog) = self.card_dialog(cx) {
+            if let Some(Popup::Card(_, _, Some(point))) = &self.popup {
+                let menu = dialog
+                    .occlude()
+                    .when_some(self.modal_focus.handle(), |d, focus| {
+                        d.track_focus(focus).tab_group().tab_stop(false)
+                    });
+                return Some(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .occlude()
+                                .on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.run_command(&Command::CloseOverlay, cx);
+                                })),
+                        )
+                        .child(
+                            gpui::anchored()
+                                .position(*point)
+                                .child(self.spatial.scoped(self.overlay_spatial_scope(), menu)),
+                        ),
+                );
+            }
             return Some(self.modal_layer(clearance, dialog, cx));
         }
         if let Some(picker) = &self.playback_picker {

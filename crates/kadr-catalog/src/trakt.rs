@@ -379,6 +379,9 @@ pub(super) fn media(data: &Value, kind: MediaKind) -> Option<Media> {
             .as_u64()
             .filter(|year| (1800..2200).contains(year))
             .map(|year| year as u16),
+        aired_episodes: data["aired_episodes"]
+            .as_u64()
+            .and_then(|n| n.try_into().ok()),
         rating_tenths: rating,
         runtime_minutes: runtime(&data["runtime"]),
         genres: genres(&data["genres"]),

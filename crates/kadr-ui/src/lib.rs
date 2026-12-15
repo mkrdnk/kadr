@@ -135,7 +135,7 @@ impl EventEmitter<UiEvent> for KadrView {}
 
 #[derive(Clone, PartialEq)]
 enum Popup {
-    Card(Box<MediaCard>, bool),
+    Card(Box<MediaCard>, bool, Option<gpui::Point<gpui::Pixels>>),
     CardRating(Box<MediaCard>),
     Confirm(Box<UiEvent>),
     Ratings,
@@ -999,6 +999,7 @@ impl KadrView {
     pub fn set_personal(
         &mut self,
         trakt_connected: bool,
+        dropped_shows: std::collections::HashSet<String>,
         recommendations: Vec<MediaCard>,
         upcoming: Vec<(MediaCard, u16, u16)>,
         cx: &mut Context<Self>,
@@ -1011,6 +1012,7 @@ impl KadrView {
             self.popup = None;
         }
         self.model.trakt_connected = trakt_connected;
+        self.model.dropped_shows = dropped_shows;
         self.model.recommendations = recommendations;
         self.check_popup();
         self.model.upcoming = upcoming;
@@ -2640,6 +2642,7 @@ mod shell_tests {
             description: None,
             poster_url: None,
             backdrop_url: None,
+            aired_episodes: None,
             rating_tenths: None,
             runtime_minutes: None,
             certification: None,
@@ -2764,6 +2767,7 @@ mod shell_tests {
             description: None,
             poster_url: None,
             backdrop_url: None,
+            aired_episodes: None,
             rating_tenths: None,
             runtime_minutes: None,
             certification: None,
