@@ -616,17 +616,43 @@ pub enum ResumeAction {
 }
 
 impl ResumeRow {
+    pub(super) fn is_trakt_title(&self) -> bool {
+        self.media_id.starts_with("trakt:movie:") || self.media_id.starts_with("trakt:show:")
+    }
+
+    pub(super) fn kind(&self) -> MediaKind {
+        if self.episode.is_some() {
+            MediaKind::Series
+        } else {
+            MediaKind::Movie
+        }
+    }
+
+    pub(super) fn card(&self) -> MediaCard {
+        MediaCard {
+            id: self.media_id.clone(),
+            title: self.title.clone(),
+            poster_url: self.poster_url.clone(),
+            kind: self.kind(),
+            original_title: None,
+            year: None,
+            description: None,
+            backdrop_url: None,
+            rating_tenths: None,
+            aired_episodes: None,
+            external_ratings: Vec::new(),
+            runtime_minutes: None,
+            genres: Vec::new(),
+            certification: None,
+            episodes: Vec::new(),
+            attribution: UiText::default(),
+        }
+    }
+
     pub(crate) fn open_event(&self) -> UiEvent {
         match self.action {
             ResumeAction::Continue { .. } => UiEvent::ResumeLibrary(self.id.clone()),
             ResumeAction::NextEpisode => UiEvent::OpenNextEpisode(self.id.clone()),
-        }
-    }
-
-    pub(crate) fn hide_event(&self) -> UiEvent {
-        UiEvent::SetResumeHidden {
-            media_id: self.media_id.clone(),
-            hidden: true,
         }
     }
 }
@@ -706,7 +732,7 @@ pub(crate) struct ShellModel {
     pub cast: Vec<String>,
     pub ratings: std::collections::HashMap<String, u8>,
     pub dismissed: std::collections::HashSet<String>,
-    pub dropped_shows: std::collections::HashSet<String>,
+    pub hidden_titles: std::collections::HashSet<String>,
     pub trakt_connected: bool,
     pub recommendations: Vec<MediaCard>,
     pub airing_id: String,
@@ -781,7 +807,7 @@ impl Default for ShellModel {
             cast: vec![],
             ratings: Default::default(),
             dismissed: Default::default(),
-            dropped_shows: Default::default(),
+            hidden_titles: Default::default(),
             trakt_connected: false,
             recommendations: vec![],
             airing_id: String::new(),
@@ -869,20 +895,39 @@ impl ShellModel {
             })
     }
 
+    pub(super) fn can_drop(&self, id: &str) -> bool {
+        !self.hidden_titles.contains(id)
+            && (self.resume.iter().any(|r| r.media_id == id)
+                || self.upcoming.iter().any(|(m, _, _)| m.id == id)
+                || self
+                    .watched
+                    .get(id)
+                    .is_some_and(|entries| entries.iter().any(Option::is_some)))
+    }
+
+    pub(super) fn media_title(&self, id: &str) -> Option<&str> {
+        self.movies
+            .iter()
+            .chain(&self.shows)
+            .chain(&self.watchlist)
+            .chain(&self.related)
+            .chain(&self.recommendations)
+            .chain(self.upcoming.iter().map(|r| &r.0))
+            .chain(&self.media)
+            .find(|media| media.id == id)
+            .map(|media| media.title.as_str())
+            .or_else(|| {
+                self.resume
+                    .iter()
+                    .find(|row| row.media_id == id && row.is_trakt_title())
+                    .map(|row| row.title.as_str())
+            })
+    }
+
     pub(super) fn can_open_media(&self, id: &str, in_catalog: impl FnOnce() -> bool) -> bool {
         (!self.playback_active || self.embedded)
             && !self.preparing
-            && (self
-                .movies
-                .iter()
-                .chain(&self.shows)
-                .chain(&self.watchlist)
-                .chain(&self.related)
-                .chain(&self.recommendations)
-                .chain(self.upcoming.iter().map(|r| &r.0))
-                .chain(&self.media)
-                .any(|media| media.id == id)
-                || in_catalog())
+            && (self.media_title(id).is_some() || in_catalog())
     }
 
     /// Check again when handling a click/key event, not only when rendering.
@@ -989,11 +1034,13 @@ impl ShellModel {
             }
             UiEvent::SetResumeHidden { media_id, hidden } => {
                 if *hidden {
-                    self.resume.iter().any(|row| row.media_id == *media_id)
+                    self.can_drop(media_id)
                 } else {
-                    self.resume_undo
-                        .as_ref()
-                        .is_some_and(|(id, _)| id == media_id)
+                    self.hidden_titles.contains(media_id)
+                        || self
+                            .resume_undo
+                            .as_ref()
+                            .is_some_and(|(id, _)| id == media_id)
                 }
             }
             UiEvent::SetFavorite { id, .. } => {
@@ -1232,7 +1279,10 @@ mod tests {
             action: ResumeAction::NextEpisode,
         };
         let open = next.open_event();
-        let hide = next.hide_event();
+        let hide = UiEvent::SetResumeHidden {
+            media_id: next.media_id.clone(),
+            hidden: true,
+        };
         let undo = UiEvent::SetResumeHidden {
             media_id: next.media_id.clone(),
             hidden: false,

@@ -113,56 +113,83 @@ impl KadrView {
                             .child(media.title.clone()),
                     )
                 };
-                let panel = panel
-                    .child(item(
-                        "card-watch",
-                        l.text("Смотреть", "Watch"),
-                        Command::CardAction(detail::CardAction::Watch),
-                    ))
-                    .child(item(
-                        "card-download",
-                        l.text("Скачать", "Download"),
-                        Command::CardAction(detail::CardAction::Download),
-                    ))
-                    .when(compact, |menu| {
-                        menu.child(div().h(px(1.)).mx_2().my_1().bg(rgb(p.border)))
+                let hidden = self.model.hidden_titles.contains(&media.id);
+                let drop_action = || {
+                    Command::Emit(UiEvent::SetResumeHidden {
+                        media_id: media.id.clone(),
+                        hidden: !hidden,
                     })
-                    .child(item(
-                        "card-list",
-                        if listed {
-                            l.text("Убрать из списка просмотра", "Remove from watchlist")
-                        } else {
-                            l.text("Посмотреть позже", "Add to watchlist")
-                        },
-                        mark(true, !listed),
-                    ))
-                    .child(item(
-                        "card-watched",
-                        if watched {
-                            l.text("Снять отметку о просмотре", "Mark unwatched")
-                        } else if media.kind == MediaKind::Series {
-                            l.text("Отметить вышедшие эпизоды", "Mark aired episodes watched")
-                        } else {
-                            l.text("Отметить просмотренным", "Mark watched")
-                        },
-                        mark(false, !watched),
-                    ))
-                    .child(item(
-                        "card-rate",
-                        if self.model.ratings.contains_key(&media.id) {
-                            l.text("Изменить оценку", "Change rating")
-                        } else {
-                            l.text("Оценить", "Rate")
-                        },
-                        Command::Popup(Some(Popup::CardRating(media.clone()))),
-                    ))
-                    .when(*personal, |panel| {
-                        panel.child(item(
-                            "dismiss-recommendation",
-                            l.text("Не интересно", "Not interested"),
-                            Command::Emit(UiEvent::DismissRecommendation(media.id.clone())),
+                };
+                let drop_label = if hidden {
+                    l.text("Вернуть к просмотру", "Resume watching")
+                } else {
+                    l.text("Бросить просмотр", "Drop title")
+                };
+                let panel = if !media.id.starts_with("trakt:") {
+                    panel.child(item("card-drop", drop_label, drop_action()))
+                } else {
+                    panel
+                        .child(item(
+                            "card-watch",
+                            l.text("Смотреть", "Watch"),
+                            Command::CardAction(detail::CardAction::Watch),
                         ))
-                    });
+                        .child(item(
+                            "card-download",
+                            l.text("Скачать", "Download"),
+                            Command::CardAction(detail::CardAction::Download),
+                        ))
+                        .when(compact, |menu| {
+                            menu.child(div().h(px(1.)).mx_2().my_1().bg(rgb(p.border)))
+                        })
+                        .child(item(
+                            "card-list",
+                            if listed {
+                                l.text("Убрать из списка просмотра", "Remove from watchlist")
+                            } else {
+                                l.text("Посмотреть позже", "Add to watchlist")
+                            },
+                            mark(true, !listed),
+                        ))
+                        .child(item(
+                            "card-watched",
+                            if watched {
+                                l.text("Снять отметку о просмотре", "Mark unwatched")
+                            } else if media.kind == MediaKind::Series {
+                                l.text("Отметить вышедшие эпизоды", "Mark aired episodes watched")
+                            } else {
+                                l.text("Отметить просмотренным", "Mark watched")
+                            },
+                            mark(false, !watched),
+                        ))
+                        .when(
+                            hidden
+                                || (self.model.can_drop(&media.id)
+                                    && (!self.poster_watched(media)
+                                        || self
+                                            .model
+                                            .resume
+                                            .iter()
+                                            .any(|row| row.media_id == media.id))),
+                            |menu| menu.child(item("card-drop", drop_label, drop_action())),
+                        )
+                        .child(item(
+                            "card-rate",
+                            if self.model.ratings.contains_key(&media.id) {
+                                l.text("Изменить оценку", "Change rating")
+                            } else {
+                                l.text("Оценить", "Rate")
+                            },
+                            Command::Popup(Some(Popup::CardRating(media.clone()))),
+                        ))
+                        .when(*personal, |panel| {
+                            panel.child(item(
+                                "dismiss-recommendation",
+                                l.text("Не интересно", "Not interested"),
+                                Command::Emit(UiEvent::DismissRecommendation(media.id.clone())),
+                            ))
+                        })
+                };
                 if compact {
                     return Some(panel);
                 }

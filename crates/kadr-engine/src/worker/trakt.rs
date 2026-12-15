@@ -49,7 +49,6 @@ pub struct View {
     pub avatar: Option<Arc<Vec<u8>>>,
     pub synced: Option<String>,
     pub local_plays: u32,
-    pub dropped_shows: std::collections::HashSet<String>,
     pub recommendations: Vec<Media>,
     pub next: Vec<(Media, u16, u16)>,
 }
@@ -157,7 +156,6 @@ impl Service {
             } else {
                 0
             },
-            dropped_shows: feed.dropped_shows,
             recommendations: if a.options[5] {
                 feed.recommendations
             } else {

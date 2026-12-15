@@ -110,7 +110,7 @@ pub struct KadrView {
     remembered_episodes: std::collections::HashMap<String, (u16, u16)>,
     search: search::Search,
     resume_scroll: ScrollHandle,
-    resume_focus: std::collections::HashMap<String, (FocusHandle, FocusHandle)>,
+    resume_focus: std::collections::HashMap<String, FocusHandle>,
     resume_focused: Option<usize>,
     resume_undo_focus: Option<FocusHandle>,
     focus_resume_undo: bool,
@@ -1029,7 +1029,6 @@ impl KadrView {
     pub fn set_personal(
         &mut self,
         trakt_connected: bool,
-        dropped_shows: std::collections::HashSet<String>,
         recommendations: Vec<MediaCard>,
         upcoming: Vec<(MediaCard, u16, u16)>,
         cx: &mut Context<Self>,
@@ -1042,7 +1041,6 @@ impl KadrView {
             self.popup = None;
         }
         self.model.trakt_connected = trakt_connected;
-        self.model.dropped_shows = dropped_shows;
         self.model.recommendations = recommendations;
         self.check_popup();
         self.model.upcoming = upcoming;
@@ -1089,13 +1087,10 @@ impl KadrView {
     pub fn set_resume_items(&mut self, rows: Vec<ResumeRow>, cx: &mut Context<Self>) {
         let mut focus = std::mem::take(&mut self.resume_focus);
         for row in &rows {
-            let handles = focus.remove(&row.media_id).unwrap_or_else(|| {
-                (
-                    cx.focus_handle().tab_stop(true),
-                    cx.focus_handle().tab_stop(true),
-                )
-            });
-            self.resume_focus.insert(row.media_id.clone(), handles);
+            let handle = focus
+                .remove(&row.media_id)
+                .unwrap_or_else(|| cx.focus_handle().tab_stop(true));
+            self.resume_focus.insert(row.media_id.clone(), handle);
         }
         if self
             .model
@@ -1109,15 +1104,41 @@ impl KadrView {
         cx.notify();
     }
 
+    pub fn set_hidden_titles(
+        &mut self,
+        hidden: std::collections::HashSet<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .model
+            .resume_undo
+            .as_ref()
+            .is_some_and(|(id, _)| !hidden.contains(id))
+        {
+            self.model.resume_undo = None;
+        }
+        self.model.hidden_titles = hidden;
+        self.check_popup();
+        cx.notify();
+    }
+
     pub fn set_resume_hidden(&mut self, media_id: String, hidden: bool, cx: &mut Context<Self>) {
         if hidden {
-            if let Some(row) = self
+            if let Some(title) = self
                 .model
                 .resume
                 .iter()
                 .find(|row| row.media_id == media_id)
+                .map(|row| row.title.as_str())
+                .or_else(|| self.model.media_title(&media_id))
+                .or_else(|| {
+                    self.catalogs
+                        .media(&media_id)
+                        .or_else(|| self.search.media(&media_id))
+                        .map(|m| m.title.as_str())
+                })
             {
-                self.model.resume_undo = Some((media_id, row.title.clone()));
+                self.model.resume_undo = Some((media_id, title.to_owned()));
                 self.resume_undo_focus
                     .get_or_insert_with(|| cx.focus_handle().tab_stop(true));
                 self.focus_resume_undo = true;
@@ -1495,32 +1516,25 @@ impl KadrView {
                     | UiEvent::ResumeLibrary(_)
                     | UiEvent::OpenNextEpisode(_) => {
                         self.dismiss_download_dialog(cx);
-                        let media = match event {
+                        let preview = match event {
                             UiEvent::OpenMedia(id) => self
                                 .search
                                 .media(id)
+                                .map(|media| media.title.as_str())
+                                .or_else(|| self.model.media_title(id))
                                 .or_else(|| {
-                                    self.model
-                                        .movies
-                                        .iter()
-                                        .chain(&self.model.shows)
-                                        .chain(&self.model.watchlist)
-                                        .chain(&self.model.related)
-                                        .chain(&self.model.recommendations)
-                                        .chain(self.model.upcoming.iter().map(|r| &r.0))
-                                        .chain(&self.model.media)
-                                        .find(|media| media.id == *id)
+                                    self.catalogs.media(id).map(|media| media.title.as_str())
                                 })
-                                .or_else(|| self.catalogs.media(id)),
-                            UiEvent::OpenDownloadedMedia(id) => {
-                                self.download_title(id).map(|title| &title.media)
-                            }
+                                .map(|title| (id, title)),
+                            UiEvent::OpenDownloadedMedia(id) => self
+                                .download_title(id)
+                                .map(|title| (&title.media.id, title.media.title.as_str())),
                             _ => None,
-                        };
-                        let preview = media.map(|media| detail::DetailPreview {
+                        }
+                        .map(|(id, title)| detail::DetailPreview {
                             action: None,
-                            id: media.id.clone(),
-                            title: media.title.clone(),
+                            id: id.clone(),
+                            title: title.to_owned(),
                             error: None,
                             downloaded: matches!(event, UiEvent::OpenDownloadedMedia(_)),
                         });
@@ -1766,14 +1780,9 @@ impl KadrView {
                 );
                 let existing_focus = match &id {
                     ElementId::NamedChild(role, media_id) => match role.as_ref() {
-                        ElementId::Name(role) if role.as_ref() == "resume-card" => self
-                            .resume_focus
-                            .get(media_id.as_ref())
-                            .map(|(play, _)| play),
-                        ElementId::Name(role) if role.as_ref() == "resume-hide" => self
-                            .resume_focus
-                            .get(media_id.as_ref())
-                            .map(|(_, hide)| hide),
+                        ElementId::Name(role) if role.as_ref() == "resume-card" => {
+                            self.resume_focus.get(media_id.as_ref())
+                        }
                         _ => None,
                     },
                     ElementId::Name(name) if name.as_ref() == "resume-undo" => {

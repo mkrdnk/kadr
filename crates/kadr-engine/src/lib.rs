@@ -310,6 +310,7 @@ pub enum Event {
     Library(Vec<LibraryItem>),
     Collection(Vec<CollectionItem>),
     ResumeItems(Vec<ResumeItem>),
+    HiddenTitles(std::collections::HashSet<String>),
     ResumeHidden {
         media_id: String,
         hidden: bool,

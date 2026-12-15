@@ -2899,6 +2899,9 @@ impl Worker {
 
     fn publish_resume(&self) {
         let language = self.settings.language;
+        if let Ok(hidden) = self.storage.hidden_titles() {
+            self.send(Event::HiddenTitles(hidden));
+        }
         match self.storage.resume_items(1000) {
             Ok(items) => self.send(Event::ResumeItems(
                 items
