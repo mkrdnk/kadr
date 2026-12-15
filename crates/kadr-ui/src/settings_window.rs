@@ -298,7 +298,7 @@ impl SettingsWindow {
             crate::input::init(cx);
             cx.set_global(InputBindings);
         }
-        let search = cx.new(|cx| TextInput::new("", search_placeholder(self.language()), cx));
+        let search = cx.new(|cx| TextInput::search(search_placeholder(self.language()), cx));
         let search_listener = cx.observe(&search, |view, input, cx| {
             let value = input.read(cx).value();
             if view.query != value {
@@ -689,6 +689,11 @@ impl SettingsWindow {
                 self.dispatch(Command::Cancel, window, cx);
             }
             "escape" if self.close_remote_interfaces(window, cx) => {}
+            "escape" if !self.query.is_empty() => {
+                self.spatial.clear(window);
+                self.select_section(self.section, cx);
+                cx.focus_view(&self.controls().search, window);
+            }
             "escape" => cx.emit(SettingsIntent::Close),
             "tab" if self.confirmation.is_some() => {
                 self.spatial.clear(window);

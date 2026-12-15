@@ -579,16 +579,9 @@ impl KadrView {
                 return;
             }
             "escape" if !event.is_held => {
-                if player.menu.take().is_some() {
-                    if let Some(trigger) = player
-                        .menu_trigger
-                        .take()
-                        .or_else(|| self.player_focus.clone())
-                    {
-                        window.focus(&trigger);
-                    }
-                } else if player.scrub.take().is_none() && window.is_fullscreen() {
-                    self.fullscreen_player(window, cx);
+                // Escape unwinds controls like Back, but never stops playback.
+                if player.menu.is_some() || player.scrub.is_some() || window.is_fullscreen() {
+                    self.back_from_player(window, cx);
                 }
                 cx.stop_propagation();
                 return;

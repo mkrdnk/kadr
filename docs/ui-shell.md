@@ -16,8 +16,11 @@ the application to configure a GPUI HTTP client.
   share hover and keyboard styling with search and library. On startup the
   desktop can request shelves when Trakt is available and the catalog is
   enabled. The sidebar can collapse to icons with tooltips.
-- **Search overlay** (`Ctrl+K` / `⌘K`): explicit Enter/button submission, poster
-  results, Arrow key selection and Escape to close. Detail view shows
+- **Search** (`Ctrl+K` / `⌘K`) opens quick search or focuses the existing
+  results field. Suggestions update as you type. Down selects a suggestion
+  and Up from the first one returns to the query. Enter opens the selection
+  or shows all results. Escape closes the overlay or returns from a title
+  to the results. Detail view shows
   available title, year, rating, description, attribution, favorite control
   and series season/episode selection.
 - **Details**: shared film/show metadata, labelled ratings and source
@@ -113,7 +116,9 @@ Shift, Home/End, grapheme-aware arrows/delete, Select all, Cut/Copy/Paste,
 horizontal caret scrolling and native IME marked text. Internal byte offsets
 are converted at the platform UTF-16 boundary; surrogate pairs cannot produce
 invalid UTF-8 slicing. IME selection is relative to the replacement text.
-Enter during marked composition does not submit Search.
+Double-click selects a word and triple-click selects the whole field.
+Enter and Escape stay with the IME during composition. Escape in settings
+clears an active search before closing the window.
 Clipboard shortcuts are Cmd on macOS, Ctrl on Linux. Source paste remains a
 separate controller action, so arbitrary magnet or `.torrent` input can be
 validated without echoing a private source URI.

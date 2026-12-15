@@ -18,9 +18,9 @@ impl Inputs {
 
     pub fn new(language: Language, cx: &mut Context<KadrView>) -> Self {
         Self {
-            home_search: cx.new(|cx| TextInput::new("", Self::search_placeholder(language), cx)),
-            quick_search: cx.new(|cx| TextInput::new("", Self::search_placeholder(language), cx)),
-            page_search: cx.new(|cx| TextInput::new("", Self::search_placeholder(language), cx)),
+            home_search: cx.new(|cx| TextInput::search(Self::search_placeholder(language), cx)),
+            quick_search: cx.new(|cx| TextInput::search(Self::search_placeholder(language), cx)),
+            page_search: cx.new(|cx| TextInput::search(Self::search_placeholder(language), cx)),
             season: cx.new(|cx| TextInput::new("", language.text("Сезон", "Season"), cx)),
             episode: cx.new(|cx| TextInput::new("", language.text("Эпизод", "Episode"), cx)),
         }
@@ -207,7 +207,8 @@ impl KadrView {
             })
     }
 
-    pub(super) fn library(&mut self, section: Section, cx: &mut Context<Self>) -> Div {
+    pub(super) fn library(&mut self, section: Section, width: f32, cx: &mut Context<Self>) -> Div {
+        let layout = cinema::Layout::new(width);
         let rows: Vec<_> = if section == Section::History {
             self.model
                 .history
@@ -243,6 +244,8 @@ impl KadrView {
                         .size_full()
                         .overflow_y_scroll()
                         .child(utility_page(
+                            self.palette,
+                            layout,
                             self.language(),
                             section,
                             self.empty_library(section, cx),
@@ -267,10 +270,10 @@ impl KadrView {
                     let row = if index == 0 {
                         column()
                             .child(page_title(section.title(this.language())))
-                            .pt(px(28.))
+                            .pt(px(29.))
                             .pb(px(20.))
                     } else if let Some(&row) = rows.get(index - 1) {
-                        this.library_row(section, row, cx).mb_3()
+                        this.library_row(section, row, layout.inner, cx).mb_3()
                     } else {
                         let offset = index - 1 - rows.len();
                         if offset < list_count
@@ -287,14 +290,29 @@ impl KadrView {
                                         .flex()
                                         .gap_3()
                                         .items_center()
-                                        .child(this.button(
-                                            ("watchlist-open", offset),
-                                            media.title.clone(),
-                                            Command::Emit(UiEvent::OpenMedia(media.id.clone())),
-                                            false,
-                                            this.catalog_enabled(),
-                                            cx,
-                                        ))
+                                        .child(
+                                            this.page_tooltip(
+                                                this.action(
+                                                    ("watchlist-open", offset),
+                                                    Command::Emit(UiEvent::OpenMedia(
+                                                        media.id.clone(),
+                                                    )),
+                                                    this.catalog_enabled(),
+                                                    cx,
+                                                )
+                                                .flex_1()
+                                                .min_w_0()
+                                                .px_3()
+                                                .py_2()
+                                                .bg(rgb(this.palette.elevated))
+                                                .when(this.catalog_enabled(), |button| {
+                                                    let hover = this.palette.hover;
+                                                    button.hover(move |style| style.bg(rgb(hover)))
+                                                })
+                                                .child(div().truncate().child(media.title.clone())),
+                                                media.title.clone(),
+                                            ),
+                                        )
                                         .child(this.button(
                                             ("watchlist-remove", offset),
                                             this.language().text("Убрать", "Remove"),
@@ -318,10 +336,12 @@ impl KadrView {
                             "library-list",
                             &scroll_for_row,
                             index,
-                            super::scroll_list_item(row, index, &scroll_for_row, cx)
-                                .max_w(px(1400.))
-                                .mx_auto()
-                                .px(px(30.)),
+                            super::scroll_list_item(
+                                cinema::page(this.palette, layout).pt_0().pb_0().child(row),
+                                index,
+                                &scroll_for_row,
+                                cx,
+                            ),
                         )
                         .into_any_element()
                 })
@@ -335,29 +355,45 @@ impl KadrView {
         if !matches!(self.model.states[section.index()], SectionState::Empty(_)) {
             return self.state_card(section, cx);
         }
+        self.empty_collection(section, cx)
+    }
+
+    pub(super) fn empty_collection(&self, section: Section, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
-        let history = section == Section::History;
-        let (heading, message) = if history {
-            (
-                self.language().text("История пока пуста", "No history yet"),
-                self.language().text("Здесь появятся успешно открытые источники. Само открытие не подтверждает просмотр.", "Sources you open successfully will appear here. Opening a source doesn’t confirm playback."),
-            )
-        } else {
-            (
-                self.language().text("Библиотека пока пуста", "Your library is empty"),
-                self.language().text("Добавьте фильм или сериал из каталога, сохраните свой торрент с названием или скачайте видео.", "Add a movie or show from the catalog, save and name your own torrent, or download a video."),
-            )
+        let l = self.language();
+        let catalog = self.catalog_enabled();
+        let (symbol, heading, message) = match section {
+            Section::History => (
+                "clock",
+                l.text("История пока пуста", "No history yet"),
+                l.text("Здесь появятся источники, которые вы открыли, даже если просмотр ещё не начался.", "Sources appear here when you open them, even before playback starts."),
+            ),
+            Section::Library => (
+                "bookmark",
+                l.text("Библиотека пока пуста", "Your library is empty"),
+                if catalog {
+                    l.text("Добавьте фильм или сериал из каталога или сохраните свой торрент под выбранным названием.", "Add a movie or show from the catalog, or save a torrent under a name you choose.")
+                } else {
+                    l.text("Откройте .torrent или magnet-ссылку, укажите название и нажмите «Добавить в библиотеку».", "Open a .torrent file or magnet link, enter a title and select Add to library.")
+                },
+            ),
+            Section::Transfers => (
+                "download",
+                l.text("Загрузок пока нет", "No downloads yet"),
+                if catalog {
+                    l.text("Нажмите «Скачать» в карточке фильма или сериала, чтобы смотреть без сети.", "Select Download on a movie or TV show page to watch offline.")
+                } else {
+                    l.text("Откройте .torrent или magnet-ссылку, выберите видео и нажмите «Скачать».", "Open a .torrent file or magnet link, choose a video and select Download.")
+                },
+            ),
+            _ => unreachable!("only collection pages have an empty state"),
         };
         column()
             .items_center()
             .justify_center()
-            .py(px(80.))
+            .py(px(48.))
             .gap_3()
-            .child(icon(
-                if history { "clock" } else { "bookmark" },
-                28.,
-                palette.muted,
-            ))
+            .child(icon(symbol, 28., palette.muted))
             .child(
                 div()
                     .text_lg()
@@ -373,16 +409,32 @@ impl KadrView {
                     .text_center()
                     .child(message),
             )
-            .when(self.catalog_enabled(), |content| {
-                content.child(div().pt_3().child(self.button(
-                    "library-browse",
-                    self.language().text("Открыть каталог", "Open catalog"),
-                    Command::OpenSearch,
-                    true,
-                    true,
-                    cx,
-                )))
-            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap_2()
+                    .pt_2()
+                    .when(catalog, |actions| {
+                        actions.child(self.button(
+                            "library-browse",
+                            l.text("Поиск по каталогу", "Search catalog"),
+                            Command::OpenSearch,
+                            true,
+                            true,
+                            cx,
+                        ))
+                    })
+                    .child(self.button(
+                        "collection-open-source",
+                        l.text("Открыть источник…", "Open Source…"),
+                        Command::OpenSource,
+                        !catalog,
+                        true,
+                        cx,
+                    )),
+            )
     }
 
     fn library_footer(&self, section: Section, cx: &mut Context<Self>) -> Div {
@@ -433,7 +485,13 @@ impl KadrView {
             })
     }
 
-    fn library_row(&self, section: Section, index: usize, cx: &mut Context<Self>) -> Div {
+    fn library_row(
+        &self,
+        section: Section,
+        index: usize,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let palette = self.palette;
         let (row, open) = if section == Section::History {
             let row = &self.model.history[index];
@@ -457,7 +515,11 @@ impl KadrView {
                 .child(self.poster_image(
                     &row.media_id,
                     row.poster_url.as_deref(),
-                    MediaKind::Movie,
+                    if row.episode.is_some() || row.media_id.starts_with("trakt:show:") {
+                        MediaKind::Series
+                    } else {
+                        MediaKind::Movie
+                    },
                     76.,
                 ))
                 .child(
@@ -525,16 +587,11 @@ impl KadrView {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .pl(px(92.))
+                    .when(width >= 480., |actions| actions.pl(px(92.)))
                     .pt_1()
                     .child(self.button(
                         ("open-library", index),
-                        if row.can_resume() {
-                            self.language()
-                                .text("Продолжить / открыть", "Continue / Open")
-                        } else {
-                            self.language().text("Открыть", "Open")
-                        },
+                        self.language().text("Открыть", "Open"),
                         Command::Emit(open),
                         true,
                         self.model.can_open_resume(),

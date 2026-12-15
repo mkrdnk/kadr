@@ -1291,7 +1291,7 @@ impl KadrView {
                 cx.notify();
             }
             Command::HomeSearch => self.submit_home_search(cx),
-            Command::OpenSearch => self.open_search(cx),
+            Command::OpenSearch => self.search_shortcut(cx),
             Command::Navigate(section) => {
                 self.show_section(*section, cx);
                 if self.catalog_enabled()
@@ -1975,8 +1975,8 @@ impl Render for KadrView {
                 Section::Movies | Section::Shows => {
                     self.render_catalog_page(section, content_width, cx)
                 }
-                Section::Library | Section::History => self.library(section, cx),
-                Section::Transfers => self.downloads_page(cx),
+                Section::Library | Section::History => self.library(section, content_width, cx),
+                Section::Transfers => self.downloads_page(content_width, cx),
             }
         };
         let status_color = match self.model.status.level {
@@ -2037,34 +2037,21 @@ impl Render for KadrView {
                 if key == "tab" && modal_active {
                     this.modal_focus
                         .cycle(event.keystroke.modifiers.shift, window, cx);
-                } else if key == "escape" && modal_active {
-                    if !this.dismiss_player_dropdown(cx) {
-                        this.run_command(&Command::CloseOverlay, cx);
+                } else if key == "escape" {
+                    if !event.is_held && !this.navigation_back(window, cx) {
+                        return;
                     }
                 } else if this.download_removal.is_some() || this.download_dialog.is_some() {
                     if !this.spatial_key(event, window, cx) {
                         return;
                     }
-                } else if !this.model.preparing
+                } else if !modal_active
+                    && !this.model.preparing
                     && key == "o"
                     && event.keystroke.modifiers.secondary()
                     && !event.is_held
                 {
                     this.run_command(&Command::OpenSource, cx);
-                } else if key == "escape" && this.popup.is_some() {
-                    this.run_command(&Command::Popup(None), cx);
-                } else if key == "escape"
-                    && this.recommendations_expanded
-                    && !this.detail_open
-                    && this.detail_preview.is_none()
-                {
-                    this.run_command(&Command::ToggleRecommendations, cx);
-                } else if key == "escape" && this.detail.actions_open {
-                    this.run_command(&Command::ToggleDetailActions, cx);
-                } else if key == "escape" && this.model.preparing {
-                    this.run_command(&Command::Emit(UiEvent::Stop), cx);
-                } else if key == "escape" && this.detail.season_menu {
-                    this.run_command(&Command::ToggleDetailSeasons, cx);
                 } else if this.search.quick_open
                     && (!this.spatial.is_active() || this.shell_text_focused(window, cx))
                 {
@@ -2091,7 +2078,7 @@ impl Render for KadrView {
                 div()
                     .size_full()
                     .flex()
-                    .child(self.navigation(width, collapsed, cx))
+                    .child(self.spatial_scroll(self.navigation(width, collapsed, cx)))
                     .child(
                         div()
                             .flex()
@@ -2185,14 +2172,17 @@ fn catalog_kind(section: Section) -> Option<MediaKind> {
     }
 }
 
-fn utility_page(language: Language, section: Section, content: Div) -> Div {
-    column()
+fn utility_page(
+    palette: Palette,
+    layout: cinema::Layout,
+    language: Language,
+    section: Section,
+    content: Div,
+) -> Div {
+    cinema::page(palette, layout)
+        .flex()
+        .flex_col()
         .gap(px(20.))
-        .max_w(px(1400.))
-        .mx_auto()
-        .px(px(30.))
-        .pt(px(28.))
-        .pb(px(48.))
         .child(page_title(section.title(language)))
         .child(content)
 }

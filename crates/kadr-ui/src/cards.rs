@@ -104,7 +104,8 @@ pub(super) fn poster_title(title: impl Into<SharedString>) -> Div {
     div()
         .min_w_0()
         .w_full()
-        .truncate()
+        .line_clamp(1)
+        .text_ellipsis()
         .text_size(px(12.))
         .child(title.into())
 }
@@ -269,7 +270,7 @@ mod tests {
                 assert_eq!(view.page(), Section::Transfers);
                 assert!(!view.catalog_enabled());
                 assert!(view.accepts(&UiEvent::Download(DownloadAction::Play(id))));
-                let _screen = view.downloads_page(cx);
+                let _screen = view.downloads_page(800., cx);
 
                 view.set_local_artwork(
                     media_id.into(),

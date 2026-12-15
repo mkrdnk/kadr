@@ -15,6 +15,20 @@ use crate::{
 };
 
 impl KadrView {
+    // A keyboard shortcut can cover a hovered control without a mouse move.
+    // Remove its tooltip builder so GPUI also drops the cached tooltip.
+    pub(super) fn page_tooltip(
+        &self,
+        button: Stateful<Div>,
+        label: impl Into<SharedString>,
+    ) -> Stateful<Div> {
+        if self.modal_active() {
+            button
+        } else {
+            with_tooltip(button, label)
+        }
+    }
+
     pub(super) fn navigation(
         &self,
         width: f32,
@@ -24,12 +38,19 @@ impl KadrView {
         let palette = self.palette;
         let page = self.page();
         let catalog_enabled = self.catalog_enabled();
+        let searching = page == Section::Search || self.search.quick_open;
+        let search_color = if searching {
+            palette.accent
+        } else {
+            palette.muted
+        };
         div()
             // GPUI caches tooltip views under their element IDs.
             .id(self.language().text("sidebar-ru", "sidebar-en"))
             .flex()
             .flex_col()
             .flex_shrink_0()
+            .overflow_y_scroll()
             .w(px(sidebar_width(width, collapsed)))
             .px(px(if collapsed { 8. } else { 12. }))
             .pt(px(16.))
@@ -37,41 +58,54 @@ impl KadrView {
             .bg(rgb(palette.sidebar))
             .child(self.navigation_header(collapsed, sidebar_is_automatic(width), cx))
             .when(catalog_enabled, |sidebar| {
-                sidebar.child(with_tooltip(
-                    self.action("open-search", Command::OpenSearch, true, cx)
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .h(px(36.))
-                        .px(px(if collapsed { 0. } else { 8. }))
-                        .mb(px(14.))
-                        .bg(rgb(palette.elevated))
-                        .text_color(rgb(palette.muted))
-                        .text_size(px(12.))
-                        .when(collapsed, |item| item.justify_center())
-                        .child(icon("search", 17., palette.muted))
-                        .when(!collapsed, |item| {
-                            item.child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(self.language().text("Поиск", "Search")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .text_color(rgb(palette.muted))
-                                    .child(shortcut("K")),
-                            )
-                        })
-                        .hover(move |item| item.bg(rgb(palette.hover))),
-                    crate::localized_format!(
-                        self.language(),
-                        "Поиск · {}",
-                        "Search · {}",
-                        shortcut("K")
+                sidebar.child(
+                    self.page_tooltip(
+                        self.action("open-search", Command::OpenSearch, true, cx)
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .flex_shrink_0()
+                            .h(px(36.))
+                            .px(px(if collapsed { 0. } else { 8. }))
+                            .mb(px(14.))
+                            .bg(rgb(if searching {
+                                palette.selected
+                            } else {
+                                palette.elevated
+                            }))
+                            .text_color(rgb(search_color))
+                            .text_size(px(12.))
+                            .when(collapsed, |item| item.justify_center())
+                            .child(icon("search", 17., search_color))
+                            .when(!collapsed, |item| {
+                                item.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(self.language().text("Поиск", "Search")),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(rgb(palette.muted))
+                                        .child(shortcut("K")),
+                                )
+                            })
+                            .hover(move |item| {
+                                item.bg(rgb(if searching {
+                                    palette.selected_hover
+                                } else {
+                                    palette.hover
+                                }))
+                            }),
+                        crate::localized_format!(
+                            self.language(),
+                            "Поиск · {}",
+                            "Search · {}",
+                            shortcut("K")
+                        ),
                     ),
-                ))
+                )
             })
             .children(
                 [Section::Home, Section::Movies, Section::Shows]
@@ -117,36 +151,39 @@ impl KadrView {
                 },
             )
             .child(div().flex_1().min_h(px(20.)))
-            .child(with_tooltip(
-                self.action("open-source", Command::OpenSource, true, cx)
-                    .flex()
-                    .items_center()
-                    .gap(px(9.))
-                    .h(px(36.))
-                    .my(px(1.))
-                    .px(px(if collapsed { 0. } else { 8. }))
-                    .text_size(px(11.))
-                    .text_color(rgb(palette.muted))
-                    .when(collapsed, |item| item.justify_center())
-                    .child(icon("link", 17., palette.muted))
-                    .when(!collapsed, |item| {
-                        item.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(self.language().text("Открыть источник…", "Open Source…")),
-                        )
-                    })
-                    .hover(move |item| item.bg(rgb(palette.hover)).text_color(rgb(palette.text))),
-                crate::localized_format!(
-                    self.language(),
-                    "Открыть источник… · {}",
-                    "Open Source… · {}",
-                    shortcut("O")
+            .child(
+                self.page_tooltip(
+                    self.action("open-source", Command::OpenSource, true, cx)
+                        .flex()
+                        .items_center()
+                        .gap(px(9.))
+                        .flex_shrink_0()
+                        .h(px(36.))
+                        .my(px(1.))
+                        .px(px(if collapsed { 0. } else { 8. }))
+                        .text_size(px(12.))
+                        .text_color(rgb(palette.muted))
+                        .when(collapsed, |item| item.justify_center())
+                        .child(icon("link", 17., palette.muted))
+                        .when(!collapsed, |item| {
+                            item.child(
+                                div().flex_1().min_w_0().truncate().child(
+                                    self.language().text("Открыть источник…", "Open Source…"),
+                                ),
+                            )
+                        })
+                        .hover(move |item| {
+                            item.bg(rgb(palette.hover)).text_color(rgb(palette.text))
+                        }),
+                    crate::localized_format!(
+                        self.language(),
+                        "Открыть источник… · {}",
+                        "Open Source… · {}",
+                        shortcut("O")
+                    ),
                 ),
-            ))
-            .child(with_tooltip(
+            )
+            .child(self.page_tooltip(
                 self.navigation_button(
                     self.action(
                         "nav-settings",
@@ -177,39 +214,44 @@ impl KadrView {
             .justify_between()
             .when(automatic, |header| header.justify_center())
             .when(stack_controls, |header| header.flex_col())
+            .flex_shrink_0()
             .h(px(if stack_controls { 54. } else { 38. }))
             .mb(px(if stack_controls { 0. } else { 16. }))
-            .child(with_tooltip(
-                self.action("brand", Command::Navigate(Section::Home), true, cx)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_shrink_0()
-                    .h(px(if stack_controls { 24. } else { 34. }))
-                    .when(collapsed, |button| button.w(px(44.)).overflow_hidden())
-                    .when(!collapsed, |button| button.px(px(3.)))
-                    .child(sidebar_brand(collapsed, palette)),
-                Section::Home.title(self.language()),
-            ))
-            .when(!automatic, |header| {
-                header.child(with_tooltip(
-                    self.action("toggle-sidebar", Command::ToggleSidebar, true, cx)
+            .child(
+                self.page_tooltip(
+                    self.action("brand", Command::Navigate(Section::Home), true, cx)
                         .flex()
                         .items_center()
                         .justify_center()
-                        .w(px(34.))
-                        .h(px(if stack_controls { 28. } else { 34. }))
                         .flex_shrink_0()
-                        .hover(move |style| style.bg(rgb(palette.hover)))
-                        .child(icon("panel-left", 18., palette.muted)),
-                    if collapsed {
-                        self.language()
-                            .text("Развернуть боковую панель", "Expand sidebar")
-                    } else {
-                        self.language()
-                            .text("Свернуть боковую панель", "Collapse sidebar")
-                    },
-                ))
+                        .h(px(if stack_controls { 24. } else { 34. }))
+                        .when(collapsed, |button| button.w(px(44.)).overflow_hidden())
+                        .when(!collapsed, |button| button.px(px(3.)))
+                        .child(sidebar_brand(collapsed, palette)),
+                    Section::Home.title(self.language()),
+                ),
+            )
+            .when(!automatic, |header| {
+                header.child(
+                    self.page_tooltip(
+                        self.action("toggle-sidebar", Command::ToggleSidebar, true, cx)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(34.))
+                            .h(px(if stack_controls { 28. } else { 34. }))
+                            .flex_shrink_0()
+                            .hover(move |style| style.bg(rgb(palette.hover)))
+                            .child(icon("panel-left", 18., palette.muted)),
+                        if collapsed {
+                            self.language()
+                                .text("Развернуть боковую панель", "Expand sidebar")
+                        } else {
+                            self.language()
+                                .text("Свернуть боковую панель", "Collapse sidebar")
+                        },
+                    ),
+                )
             })
     }
 
@@ -220,7 +262,7 @@ impl KadrView {
         collapsed: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        with_tooltip(
+        self.page_tooltip(
             self.navigation_button(
                 self.action(section.id(), Command::Navigate(section), true, cx),
                 section.title(self.language()),
@@ -250,6 +292,7 @@ impl KadrView {
             .flex()
             .items_center()
             .gap(px(9.))
+            .flex_shrink_0()
             .h(px(36.))
             .my(px(1.))
             .px(px(if collapsed { 0. } else { 8. }))
@@ -327,7 +370,7 @@ fn navigation_icon(section: Section) -> &'static str {
     }
 }
 
-fn shortcut(key: &str) -> String {
+pub(super) fn shortcut(key: &str) -> String {
     format!(
         "{} {key}",
         if cfg!(target_os = "macos") {
@@ -355,6 +398,7 @@ impl Render for NavigationTooltip {
             .border_1()
             .border_color(rgb(palette.border))
             .bg(rgb(palette.elevated))
+            .max_w(px(320.))
             .shadow_md()
             .text_size(px(12.))
             .text_color(rgb(palette.text))
