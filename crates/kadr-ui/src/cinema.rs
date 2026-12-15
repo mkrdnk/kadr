@@ -11,7 +11,6 @@ use super::{
     tonal_panel,
 };
 
-pub(super) const RESUME_CARD_WIDTH: f32 = 144.;
 const RECOMMENDATION_ROWS: usize = 4;
 
 impl KadrView {
@@ -180,123 +179,82 @@ impl KadrView {
                     })),
             );
         }
-        let home = home
-            .when_some(resume.first().filter(|_| !full), |home, row| {
-                home.child(self.cinema_hero(layout.inner, row, cx))
-            })
-            .when_some(self.resume_undo(cx).filter(|_| !full), |home, undo| {
-                home.child(undo)
-            })
-            .when(!full && resume.len() > 1, |home| {
-                home.child(self.resume_rail(&resume[1..], layout.inner, cx))
-            });
+        let home = home.when(!full, |home| {
+            let mut home = home;
+            if let Some(latest) = resume.first() {
+                home = home.child(self.cinema_hero(layout.inner, latest, cx));
+            }
+            home = home.children(self.resume_undo(cx));
+            let remaining = resume.get(1..).unwrap_or_default();
+            let next = if self.catalog_enabled() {
+                self.remaining_episodes()
+            } else {
+                Vec::new()
+            };
+            if remaining.is_empty() && next.is_empty() {
+                home
+            } else {
+                home.child(self.resume_rail(remaining, next, layout, cx))
+            }
+        });
         if !self.catalog_enabled() {
             return home
                 .child(self.local_home_actions(cx))
                 .children(self.home_downloads(layout, cx));
         }
-        let next = self
-            .model
-            .upcoming
-            .iter()
-            .filter(|(m, s, e)| {
-                !resume.iter().any(|r| r.media_id == m.id) && !self.watched(&m.id, Some((*s, *e)))
-            })
-            .map(|(m, _, _)| m)
-            .collect::<Vec<_>>();
-        let (recommendations, mixed) = self.personal_cards();
+        let (cards, mixed) = self.personal_cards();
         let language = self.language();
         let mut home = home;
-        for (key, title, cards) in [
-            (
-                "next-episodes",
-                self.language().text("Следующие эпизоды", "Next episodes"),
-                next,
-            ),
-            (
-                "personal",
-                self.language()
-                    .text("Рекомендации для вас", "Recommended for you"),
-                recommendations,
-            ),
-        ] {
-            let personal = key == "personal";
-            if !cards.is_empty() && (!full || personal) {
-                let expand = personal && self.recommendations_expanded;
-                let rows = if personal { RECOMMENDATION_ROWS } else { 1 };
-                let preview = rows * layout.columns;
-                let more = personal && !full;
-                let limit = if expand { cards.len() } else { preview };
-                home = home.child(
-                    div()
-                        .id(key)
-                        .mt(px(27.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .justify_between()
-                                .items_center()
-                                .gap_2()
-                                .child(section_heading(title))
-                                .when(more, |header| {
-                                    header.child(self.button(
-                                        "personal-more",
-                                        language.text("Все ›", "See all ›"),
-                                        Command::ToggleRecommendations,
-                                        false,
-                                        true,
-                                        cx,
-                                    ))
-                                }),
-                        )
-                        .when(personal && mixed, |shelf| {
-                            shelf.child(self.personal_filters(cx))
-                        })
-                        .child(
-                            div()
-                                .mt_3()
-                                .grid()
-                                .grid_cols(layout.columns as u16)
-                                .gap(px(14.))
-                                .children(cards.into_iter().take(limit).map(|media| {
-                                    self.catalog_tile(
-                                        media,
-                                        layout.card_width(),
-                                        true,
-                                        UiEvent::OpenMedia(media.id.clone()),
-                                        personal,
-                                        cx,
-                                    )
-                                    .when(!personal, |card| {
-                                        let Some((_, s, e)) = self
-                                            .model
-                                            .upcoming
-                                            .iter()
-                                            .find(|(m, _, _)| m.id == media.id)
-                                        else {
-                                            return card;
-                                        };
-                                        let mut label = format!("S{s:02}E{e:02}");
-                                        if let Some(ep) = media.episodes.iter().find(|row| {
-                                            (row.season, row.number) == (*s, *e)
-                                                && !row.title.is_empty()
-                                        }) {
-                                            label.push_str(" · ");
-                                            label.push_str(&ep.title);
-                                        }
-                                        card.child(
-                                            div()
-                                                .mt_1()
-                                                .text_size(px(11.))
-                                                .text_color(rgb(palette.muted))
-                                                .child(label),
-                                        )
-                                    })
-                                })),
-                        ),
-                );
-            }
+        if !cards.is_empty() {
+            let limit = if full {
+                cards.len()
+            } else {
+                RECOMMENDATION_ROWS * layout.columns
+            };
+            home = home.child(
+                div()
+                    .id("personal")
+                    .mt(px(27.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_between()
+                            .items_center()
+                            .gap_2()
+                            .child(section_heading(
+                                language.text("Рекомендации для вас", "Recommended for you"),
+                            ))
+                            .when(!full, |header| {
+                                header.child(self.button(
+                                    "personal-more",
+                                    language.text("Все ›", "See all ›"),
+                                    Command::ToggleRecommendations,
+                                    false,
+                                    true,
+                                    cx,
+                                ))
+                            }),
+                    )
+                    .when(mixed, |shelf| shelf.child(self.personal_filters(cx)))
+                    .child(
+                        div()
+                            .mt_3()
+                            .grid()
+                            .grid_cols(layout.columns as u16)
+                            .gap(px(14.))
+                            .children(cards.into_iter().take(limit).map(|media| {
+                                self.catalog_tile(
+                                    media,
+                                    layout.card_width(),
+                                    true,
+                                    UiEvent::OpenMedia(media.id.clone()),
+                                    true,
+                                    cx,
+                                )
+                            })),
+                    ),
+            );
         }
         if full {
             return home;
@@ -568,34 +526,76 @@ impl KadrView {
         self.resume_focused = focused;
     }
 
-    fn resume_rail(&self, rows: &[ResumeRow], width: f32, cx: &mut Context<Self>) -> Div {
-        let card_width = RESUME_CARD_WIDTH.min(width);
-        let overflows = rows.len() as f32 * (card_width + 12.) - 12. > width;
+    fn remaining_episodes(&self) -> Vec<&(MediaCard, u16, u16)> {
+        let mut seen: std::collections::HashSet<_> = self
+            .model
+            .resume
+            .iter()
+            .map(|r| r.media_id.as_str())
+            .collect();
+        self.model
+            .upcoming
+            .iter()
+            .filter(|(media, s, e)| {
+                !self.watched(&media.id, Some((*s, *e))) && seen.insert(media.id.as_str())
+            })
+            .collect()
+    }
+
+    fn resume_rail(
+        &self,
+        rows: &[ResumeRow],
+        next: Vec<&(MediaCard, u16, u16)>,
+        layout: Layout,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let card_width = layout.card_width();
+        let overflows = rows.len() + next.len() > layout.columns;
+        let heading = self.model.resume.is_empty();
+        let palette = self.palette;
         div()
-            .mt_4()
-            .when(overflows, |rail| {
+            .mt(px(if heading { 27. } else { 16. }))
+            .when(heading || overflows, |rail| {
                 rail.child(
                     div()
                         .flex()
+                        .flex_wrap()
+                        .items_center()
                         .justify_end()
                         .gap_2()
-                        .mb_2()
-                        .child(self.choice(
-                            "resume-scroll-left",
-                            self.language().text("Левее", "Scroll left"),
-                            Command::ScrollResume(-1),
-                            false,
-                            true,
-                            cx,
-                        ))
-                        .child(self.choice(
-                            "resume-scroll-right",
-                            self.language().text("Правее", "Scroll right"),
-                            Command::ScrollResume(1),
-                            false,
-                            true,
-                            cx,
-                        )),
+                        .mb_3()
+                        .when(heading, |header| {
+                            header.child(
+                                section_heading(
+                                    self.language()
+                                        .text("Продолжить просмотр", "Continue watching"),
+                                )
+                                .mr_auto(),
+                            )
+                        })
+                        .when(overflows, |header| {
+                            header.child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(self.choice(
+                                        "resume-scroll-left",
+                                        self.language().text("Левее", "Scroll left"),
+                                        Command::ScrollResume(-1),
+                                        false,
+                                        true,
+                                        cx,
+                                    ))
+                                    .child(self.choice(
+                                        "resume-scroll-right",
+                                        self.language().text("Правее", "Scroll right"),
+                                        Command::ScrollResume(1),
+                                        false,
+                                        true,
+                                        cx,
+                                    )),
+                            )
+                        }),
                 )
             })
             .child(
@@ -606,7 +606,7 @@ impl KadrView {
                         .min_w_0()
                         .flex()
                         .items_start()
-                        .gap_3()
+                        .gap(px(14.))
                         .overflow_x_scroll()
                         .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                             let direction = match event.keystroke.key.as_str() {
@@ -617,7 +617,34 @@ impl KadrView {
                             cx.stop_propagation();
                             this.run_command(&Command::ScrollResume(direction), cx);
                         }))
-                        .children(rows.iter().map(|row| self.resume_card(row, card_width, cx))),
+                        .children(rows.iter().map(|row| self.resume_card(row, card_width, cx)))
+                        .children(next.into_iter().map(|(media, s, e)| {
+                            let card = self
+                                .catalog_tile(
+                                    media,
+                                    (card_width - 2.).max(1.),
+                                    false,
+                                    UiEvent::OpenMedia(media.id.clone()),
+                                    false,
+                                    cx,
+                                )
+                                .w(px(card_width))
+                                .flex_shrink_0();
+                            let mut label = format!("S{s:02}E{e:02}");
+                            if let Some(ep) = media.episodes.iter().find(|row| {
+                                (row.season, row.number) == (*s, *e) && !row.title.is_empty()
+                            }) {
+                                label.push_str(" · ");
+                                label.push_str(&ep.title);
+                            }
+                            card.child(
+                                div()
+                                    .mt_1()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(palette.muted))
+                                    .child(label),
+                            )
+                        })),
                     &self.resume_scroll,
                 ),
             )
@@ -655,12 +682,14 @@ impl KadrView {
                 .when_some(focus.filter(|_| enabled), |card, (play, _)| {
                     card.track_focus(play)
                 })
-                .child(self.poster_image(
-                    &row.media_id,
-                    row.poster_url.as_deref(),
-                    kind,
-                    poster_width,
-                ))
+                .child(
+                    self.poster_image(&row.media_id, row.poster_url.as_deref(), kind, poster_width)
+                        .relative()
+                        .when_some(measured_progress(row), |poster, (position, duration)| {
+                            poster
+                                .child(poster_progress(palette, position as f32 / duration as f32))
+                        }),
+                )
                 // Give GPUI's ellipsis measurement the poster width during intrinsic layout.
                 .child(poster_title(row.title.clone()).w(px(poster_width)).mt_2())
                 .when_some(row.episode, |card, episode| {
@@ -891,15 +920,7 @@ impl KadrView {
                         )
                     })
                     .when_some(progress, |poster, value| {
-                        poster.child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left_0()
-                                .h(px(3.))
-                                .w(gpui::relative(value))
-                                .bg(rgb(palette.accent)),
-                        )
+                        poster.child(poster_progress(palette, value))
                     }),
             )
             .child(poster_title(media.title.clone()).mt_2())
@@ -1051,6 +1072,16 @@ fn card_metadata(language: Language, media: &MediaCard, show_kind: bool) -> Opti
     }
 }
 
+fn poster_progress(palette: Palette, fraction: f32) -> Div {
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .h(px(3.))
+        .w(gpui::relative(fraction))
+        .bg(rgb(palette.accent))
+}
+
 fn measured_progress(row: &ResumeRow) -> Option<(u64, u64)> {
     match row.action {
         ResumeAction::Continue {
@@ -1195,6 +1226,30 @@ mod tests {
         assert!(!view.poster_watched(&movie));
         view.model.watched.insert(movie.id.clone(), [None].into());
         assert!(view.poster_watched(&movie));
+    }
+
+    #[test]
+    fn continue_watching_excludes_the_banner_other_resumes_and_duplicate_episodes() {
+        let mut view = KadrView::new();
+        let action = ResumeAction::Continue {
+            position: 30,
+            duration: Some(60),
+        };
+        view.model.resume = vec![row("banner", action), row("partial", action)];
+        view.model.upcoming = ["banner", "partial", "watched", "next", "next"]
+            .into_iter()
+            .map(|id| {
+                let mut show = media(id, None, None);
+                show.kind = MediaKind::Series;
+                (show, 1, 2)
+            })
+            .collect();
+        view.model
+            .watched
+            .insert("watched".into(), [Some((1, 2))].into());
+        let next = view.remaining_episodes();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].0.id, "next");
     }
 
     #[test]

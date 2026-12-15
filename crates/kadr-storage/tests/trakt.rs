@@ -266,6 +266,37 @@ fn measured(target: PlaybackTarget, position: f64, origin: ProgressOrigin) -> Pl
 }
 
 #[test]
+fn continue_watching_orders_local_episodes_and_trakt_movies_together() {
+    let (_dir, mut db) = open();
+    db.trakt_connect("a", "A", "", false).unwrap();
+    let episode = PlaybackTarget {
+        media_id: MediaId::new("trakt:show:56").unwrap(),
+        episode: Some(EpisodeKey::new(2, 3).unwrap()),
+    };
+    db.save_progress(&measured(episode.clone(), 32., ProgressOrigin::Kadr))
+        .unwrap();
+    for (at, expected) in [(110, [episode.clone(), movie()]), (130, [movie(), episode])] {
+        db.trakt_apply(
+            "a",
+            Changes {
+                playback: Some(vec![entry(at, Some((40., 100.)))]),
+                ..Default::default()
+            },
+            "{}",
+            at,
+        )
+        .unwrap();
+        let targets = db
+            .resume_items(10)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.target)
+            .collect::<Vec<_>>();
+        assert_eq!(targets, expected);
+    }
+}
+
+#[test]
 fn first_merge_sends_a_single_play_instead_of_a_stale_pause() {
     let (_dir, mut db) = open();
     db.save_progress(&measured(movie(), 85., ProgressOrigin::Mpv))
