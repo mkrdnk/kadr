@@ -170,7 +170,7 @@ impl KadrView {
                         self.language().text("Найти", "Find"),
                         Command::HomeSearch,
                         true,
-                        true,
+                        !inputs.home_search.read(cx).value().trim().is_empty(),
                         cx,
                     ))
                     .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
@@ -936,7 +936,7 @@ impl KadrView {
         div()
             .id((ElementId::from("tile"), media.id.clone()))
             .relative()
-            .child(card)
+            .child(self.page_tooltip(card, media.title.clone()))
             .when(media.id.starts_with("trakt:"), |tile| {
                 self.card_menu(
                     tile,
@@ -1000,7 +1000,7 @@ impl KadrView {
 pub(super) struct Layout {
     width: f32,
     padding: f32,
-    inner: f32,
+    pub(super) inner: f32,
     pub(super) columns: usize,
 }
 

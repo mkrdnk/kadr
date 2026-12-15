@@ -196,6 +196,7 @@ pub(super) struct Player {
     scrub: Option<f64>,
     timeline_hover: Option<f64>,
     click: Option<gpui::Task<()>>,
+    space_down: bool,
     feedback: Option<(Instant, String)>,
     last_subtitle: Option<i64>,
     caption_position: u8,
@@ -264,6 +265,7 @@ impl KadrView {
             scrub: None,
             timeline_hover: None,
             click: None,
+            space_down: false,
             feedback: None,
             last_subtitle: None,
             caption_position: 100,
@@ -363,6 +365,7 @@ impl KadrView {
     fn collapse_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(player) = &mut self.player {
             player.expanded = false;
+            player.space_down = false;
             player.menu = None;
             player.click = None;
             player.autoplay = None;
@@ -522,12 +525,15 @@ impl KadrView {
         if event.keystroke.modifiers.modified() {
             return;
         }
-        if key == "space"
-            && self
-                .player_focus
-                .as_ref()
-                .is_some_and(|focus| !focus.is_focused(window))
-        {
+        if key == "space" {
+            cx.stop_propagation();
+            // X11 may report repeated key-downs without setting is_held.
+            if !event.is_held && !player.space_down {
+                player.space_down = true;
+                // A pending single click would toggle playback again after CLICK_DELAY.
+                player.click = None;
+                self.perform_player_action(PlayerAction::TogglePause, cx);
+            }
             return;
         }
         if let Some(menu) = player.menu {
@@ -548,7 +554,7 @@ impl KadrView {
         }
         let state = &player.state;
         let action = match key {
-            "space" | "k" if !event.is_held => PlayerAction::TogglePause,
+            "k" if !event.is_held => PlayerAction::TogglePause,
             "left" if state.seekable => PlayerAction::SeekRelative(-5),
             "right" if state.seekable => PlayerAction::SeekRelative(5),
             "j" if state.seekable => PlayerAction::SeekRelative(-10),
@@ -579,16 +585,9 @@ impl KadrView {
                 return;
             }
             "escape" if !event.is_held => {
-                if player.menu.take().is_some() {
-                    if let Some(trigger) = player
-                        .menu_trigger
-                        .take()
-                        .or_else(|| self.player_focus.clone())
-                    {
-                        window.focus(&trigger);
-                    }
-                } else if player.scrub.take().is_none() && window.is_fullscreen() {
-                    self.fullscreen_player(window, cx);
+                // Escape unwinds controls like Back, but never stops playback.
+                if player.menu.is_some() || player.scrub.is_some() || window.is_fullscreen() {
+                    self.back_from_player(window, cx);
                 }
                 cx.stop_propagation();
                 return;
@@ -714,6 +713,7 @@ impl KadrView {
             window.focus(&focus);
         }
         if !window.is_window_active() {
+            player.space_down = false;
             player.scrub = None;
         }
         let video_height = self.player_image.as_ref().and_then(|(id, image)| {
@@ -793,6 +793,18 @@ impl KadrView {
             .text_color(rgb(0xf5f5f5))
             .text_size(px(13.))
             .on_key_down(cx.listener(Self::player_key))
+            // GPUI synthesizes a click on key-up, independently of key-down.
+            // Reserve Space for playback even when a toolbar button has focus.
+            .capture_key_up(cx.listener(|view, event: &gpui::KeyUpEvent, _, cx| {
+                if event.keystroke.key == "space" {
+                    if let Some(player) = &mut view.player {
+                        player.space_down = false;
+                    }
+                    if !event.keystroke.modifiers.modified() {
+                        cx.stop_propagation();
+                    }
+                }
+            }))
             .capture_any_mouse_down(cx.listener(|view, _, window, cx| {
                 view.spatial.clear(window);
                 super::set_keyboard_focus(&mut view.keyboard_focus, false, cx);
@@ -1221,4 +1233,99 @@ fn time(seconds: f64) -> String {
     } else {
         format!("{minutes}:{seconds:02}")
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+#[ignore = "requires a native X11 or Wayland display"]
+fn space_pauses_with_a_focused_or_hidden_volume_button() {
+    use gpui::{AnyWindowHandle, AppContext, Application, Keystroke, WindowOptions};
+    use std::{cell::RefCell, rc::Rc};
+
+    Application::new().with_assets(crate::IconAssets).run(|cx| {
+        let window = cx
+            .open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut view = KadrView::new();
+                    view.open_player(
+                        1,
+                        PlayerMedia {
+                            id: "fixture".into(),
+                            title: "Test".into(),
+                            episode: None,
+                            source: String::new(),
+                        },
+                        vec![],
+                        || None,
+                        |_| {},
+                        cx,
+                    );
+                    view.update_player(
+                        1,
+                        PlayerState {
+                            loaded: true,
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                    view
+                })
+            })
+            .unwrap();
+        let handle: AnyWindowHandle = window.into();
+        let view = window.update(cx, |_, _, cx| cx.entity()).unwrap();
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = cx.subscribe(&view, {
+            let actions = actions.clone();
+            move |_, event, _| {
+                if let UiEvent::Player { action, .. } = event {
+                    actions.borrow_mut().push(action.clone());
+                }
+            }
+        });
+        let redraw = |cx: &mut gpui::App| {
+            handle
+                .update(cx, |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear();
+                })
+                .unwrap();
+        };
+        let space = |cx: &mut gpui::App| {
+            handle
+                .update(cx, |_, window, cx| {
+                    assert!(window.dispatch_keystroke(Keystroke::parse("space").unwrap(), cx));
+                })
+                .unwrap();
+        };
+        redraw(cx);
+        window
+            .update(cx, |view, window, _| {
+                window.focus(&view.player.as_ref().unwrap().volume_focus);
+            })
+            .unwrap();
+        redraw(cx);
+        space(cx);
+        assert_eq!(*actions.borrow(), [PlayerAction::TogglePause]);
+
+        window
+            .update(cx, |view, _, _| {
+                view.keyboard_focus = false;
+                let player = view.player.as_mut().unwrap();
+                // dispatch_keystroke simulates only key-down.
+                player.space_down = false;
+                player.last_input = Instant::now() - IDLE;
+                player.fade = Transition::new(false);
+            })
+            .unwrap();
+        redraw(cx);
+        redraw(cx);
+        space(cx);
+        assert_eq!(
+            *actions.borrow(),
+            [PlayerAction::TogglePause, PlayerAction::TogglePause]
+        );
+        cx.spawn(async |cx| cx.update(|cx| cx.quit()).unwrap())
+            .detach();
+    });
 }

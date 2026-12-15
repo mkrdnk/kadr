@@ -329,6 +329,8 @@ impl KadrView {
 
     fn remote_can_back(&self) -> bool {
         self.player_expanded()
+            || self.player_menu_scope().is_some()
+            || self.popup.is_some()
             || self.modal_active()
             || self.model.preparing
             || self.detail_open
@@ -337,7 +339,7 @@ impl KadrView {
             || self.page() != Section::Home
     }
 
-    fn navigation_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn navigation_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.player_expanded() {
             return self.back_from_player(window, cx);
         }
@@ -346,8 +348,6 @@ impl KadrView {
         }
         if self.modal_active() {
             self.run_command(&Command::CloseOverlay, cx);
-        } else if self.model.preparing {
-            self.run_command(&Command::Emit(UiEvent::Stop), cx);
         } else if self.popup.is_some() {
             self.run_command(&Command::Popup(None), cx);
         } else if self.detail.actions_open {
@@ -359,6 +359,8 @@ impl KadrView {
                 &Command::Catalog(kind, catalog_page::CatalogAction::CloseFilters),
                 cx,
             );
+        } else if self.model.preparing {
+            self.run_command(&Command::Emit(UiEvent::Stop), cx);
         } else if self.detail_open || self.detail_preview.is_some() {
             self.run_command(&Command::BackToResults, cx);
         } else if self.recommendations_expanded {
@@ -727,6 +729,41 @@ mod tests {
                             .is_none()
                     );
                 })
+                .unwrap();
+            // Shell shortcuts must not replace an import dialog. Escape returns
+            // to its opener first and only then navigates back to Home.
+            window
+                .update(cx, |view, _, cx| {
+                    view.show_section(Section::History, cx);
+                    view.run_command(&Command::OpenSource, cx);
+                })
+                .unwrap();
+            redraw(cx);
+            let press = |key: &str, cx: &mut App| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                    })
+                    .unwrap();
+                redraw(cx);
+            };
+            press("ctrl-k", cx);
+            window
+                .update(cx, |view, _, _| {
+                    assert!(!view.search.quick_open);
+                    assert_eq!(view.modal_from, Some(Section::History));
+                })
+                .unwrap();
+            press("escape", cx);
+            window
+                .update(cx, |view, _, _| {
+                    assert!(!view.modal_active());
+                    assert_eq!(view.page(), Section::History);
+                })
+                .unwrap();
+            press("escape", cx);
+            window
+                .update(cx, |view, _, _| assert_eq!(view.page(), Section::Home))
                 .unwrap();
             window
                 .update(cx, |view, _, cx| {

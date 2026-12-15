@@ -930,6 +930,13 @@ impl ShellModel {
             && (self.media_title(id).is_some() || in_catalog())
     }
 
+    pub(super) fn can_assign_episode(&self) -> bool {
+        self.selected_file.is_some()
+            && (!self.playback_active || self.embedded)
+            && !self.preparing
+            && !self.movie_watch_pending
+    }
+
     /// Check again when handling a click/key event, not only when rendering.
     pub fn accepts(&self, event: &UiEvent) -> bool {
         match event {
@@ -968,12 +975,7 @@ impl ShellModel {
                     && !self.preparing
                     && !self.movie_watch_pending
             }
-            UiEvent::AssignEpisode { .. } => {
-                self.selected_file.is_some()
-                    && (!self.playback_active || self.embedded)
-                    && !self.preparing
-                    && !self.movie_watch_pending
-            }
+            UiEvent::AssignEpisode { .. } => self.can_assign_episode(),
             UiEvent::WatchMovie => {
                 self.media
                     .as_ref()

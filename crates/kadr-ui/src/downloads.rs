@@ -303,7 +303,7 @@ impl KadrView {
             .map(|item| item.id)
     }
 
-    pub(super) fn downloads_page(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn downloads_page(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let mut content = column();
         let state = &self.model.states[Section::Transfers.index()];
@@ -350,22 +350,15 @@ impl KadrView {
         if matches!(state, SectionState::Empty(_))
             && downloads.is_none_or(|view| view.titles.is_empty())
         {
-            content = content.child(
-                tonal_panel(palette)
-                    .child(section_heading(
-                        self.language()
-                            .text("Загрузок пока нет", "No downloads yet"),
-                    ))
-                    .child(body(
-                        palette,
-                        self.language().text(
-                            "Загружайте фильмы и эпизоды из карточек, чтобы смотреть без сети.",
-                            "Download movies and episodes from their title pages to watch offline.",
-                        ),
-                    )),
-            );
+            content = content.child(self.empty_collection(Section::Transfers, cx));
         }
-        utility_page(self.language(), Section::Transfers, content)
+        utility_page(
+            palette,
+            cinema::Layout::new(width),
+            self.language(),
+            Section::Transfers,
+            content,
+        )
     }
 
     fn download_card(&self, title: &DownloadTitle, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -987,10 +980,10 @@ mod tests {
                     assert_eq!(view.page(), Section::Transfers);
                     assert!(!view.catalog_enabled());
                     assert!(view.download_title(SERIES).is_none());
-                    let _empty = view.downloads_page(cx);
+                    let _empty = view.downloads_page(800., cx);
 
                     view.set_downloads(snapshot(), cx);
-                    let _partial = view.downloads_page(cx);
+                    let _partial = view.downloads_page(800., cx);
                     let key = (SERIES.to_owned(), 1);
                     view.run_command(&Command::ToggleDownloadSeason(key.clone()), cx);
                     assert!(view.collapsed_download_seasons.contains(&key));

@@ -4,8 +4,8 @@ use gpui::{Context, Div, FontWeight, Stateful, div, prelude::*, px, relative, rg
 
 use super::{
     Command, DownloadAction, DownloadId, DownloadState, EpisodeRow, KadrView, Language, MediaCard,
-    MediaKind, Palette, PlayerChoice, Popup, SourceRow, UiEvent, icon, navigation::with_tooltip,
-    screens::measured_fraction, section_heading, tonal_panel,
+    MediaKind, Palette, PlayerChoice, Popup, SourceRow, UiEvent, icon, screens::measured_fraction,
+    section_heading, tonal_panel,
 };
 
 /// A provider-labelled, already formatted rating. Missing ratings are omitted.
@@ -108,30 +108,9 @@ impl DetailPreview {
 impl KadrView {
     pub(super) fn detail_page(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
-        let width = if width.is_finite() {
-            width.clamp(1., 1400.)
-        } else {
-            1.
-        };
-        let padding = if width < 360. {
-            16.
-        } else if width < 960. {
-            24.
-        } else {
-            32.
-        };
-        let inner = (width - padding * 2.).max(1.);
-        let narrow = inner < 620.;
-        let page = div()
-            .relative()
-            .w_full()
-            .max_w(px(width))
-            .mx_auto()
-            .min_w_0()
-            .px(px(padding))
-            .pt_6()
-            .pb_8()
-            .text_color(rgb(palette.text));
+        let layout = super::cinema::Layout::new(width);
+        let narrow = layout.inner < 620.;
+        let page = super::cinema::page(palette, layout).relative();
         let back = self.button(
             "detail-back",
             format!("‹ {}", self.detail_from.title(self.language())),
@@ -317,7 +296,6 @@ impl KadrView {
                 )
             })
             .when(!self.model.related.is_empty(), |page| {
-                let layout = super::cinema::Layout::new(width);
                 let title = if media.kind == MediaKind::Movie {
                     self.language().text("Похожие фильмы", "Similar movies")
                 } else {
@@ -622,29 +600,31 @@ impl KadrView {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(with_tooltip(
-                        self.button(
-                            "detail-watch",
-                            label,
-                            watch.unwrap_or(Command::WatchDetail),
-                            true,
-                            watch_enabled,
-                            cx,
-                        )
-                        .h(px(46.))
-                        .min_w(px(122.))
-                        .gap_2()
-                        .flex_row_reverse()
-                        .when(watch_enabled, |button| {
-                            button.active(move |style| style.bg(rgb(palette.primary)))
-                        })
-                        .child(icon(
-                            "play-solid",
-                            21.,
-                            palette.primary_text,
-                        )),
-                        tooltip,
-                    ))
+                    .child(
+                        self.page_tooltip(
+                            self.button(
+                                "detail-watch",
+                                label,
+                                watch.unwrap_or(Command::WatchDetail),
+                                true,
+                                watch_enabled,
+                                cx,
+                            )
+                            .h(px(46.))
+                            .min_w(px(122.))
+                            .gap_2()
+                            .flex_row_reverse()
+                            .when(watch_enabled, |button| {
+                                button.active(move |style| style.bg(rgb(palette.primary)))
+                            })
+                            .child(icon(
+                                "play-solid",
+                                21.,
+                                palette.primary_text,
+                            )),
+                            tooltip,
+                        ),
+                    )
                     .when(media.id.starts_with("trakt:"), |row| {
                         let listed = self.model.watchlist.iter().any(|m| m.id == media.id);
                         let list = Command::Emit(UiEvent::Mark {
@@ -657,44 +637,49 @@ impl KadrView {
                             episodes: Some(episode.into_iter().collect()),
                             value: !watched,
                         });
-                        row.child(with_tooltip(
-                            self.detail_icon_action("detail-list", list, listed, true, cx)
-                                .child(icon(
-                                    if listed { "bookmark-solid" } else { "bookmark" },
-                                    21.,
-                                    if listed { palette.accent } else { palette.text },
-                                )),
-                            if listed {
-                                language.text("Убрать из списка просмотра", "Remove from watchlist")
-                            } else {
-                                language.text("Добавить в список просмотра", "Add to watchlist")
-                            },
-                        ))
-                        .child(with_tooltip(
-                            self.detail_icon_action(
-                                "detail-watched",
-                                mark,
-                                watched,
-                                !needs_episode,
-                                cx,
-                            )
-                            .child(icon(
-                                "check",
-                                21.,
-                                if watched {
-                                    palette.accent
+                        row.child(
+                            self.page_tooltip(
+                                self.detail_icon_action("detail-list", list, listed, true, cx)
+                                    .child(icon(
+                                        if listed { "bookmark-solid" } else { "bookmark" },
+                                        21.,
+                                        if listed { palette.accent } else { palette.text },
+                                    )),
+                                if listed {
+                                    language
+                                        .text("Убрать из списка просмотра", "Remove from watchlist")
                                 } else {
-                                    palette.text
+                                    language.text("Добавить в список просмотра", "Add to watchlist")
                                 },
-                            )),
-                            if needs_episode {
-                                language.text("Выберите эпизод", "Select an episode")
-                            } else if watched {
-                                language.text("Снять отметку о просмотре", "Mark unwatched")
-                            } else {
-                                language.text("Отметить просмотренным", "Mark watched")
-                            },
-                        ))
+                            ),
+                        )
+                        .child(
+                            self.page_tooltip(
+                                self.detail_icon_action(
+                                    "detail-watched",
+                                    mark,
+                                    watched,
+                                    !needs_episode,
+                                    cx,
+                                )
+                                .child(icon(
+                                    "check",
+                                    21.,
+                                    if watched {
+                                        palette.accent
+                                    } else {
+                                        palette.text
+                                    },
+                                )),
+                                if needs_episode {
+                                    language.text("Выберите эпизод", "Select an episode")
+                                } else if watched {
+                                    language.text("Снять отметку о просмотре", "Mark unwatched")
+                                } else {
+                                    language.text("Отметить просмотренным", "Mark watched")
+                                },
+                            ),
+                        )
                     })
                     .when(
                         super::download_source_dialog::is_downloadable_title(media),
@@ -707,21 +692,23 @@ impl KadrView {
                             ))
                         },
                     )
-                    .child(with_tooltip(
-                        self.detail_icon_action(
-                            "detail-more",
-                            Command::ToggleDetailActions,
-                            more,
-                            true,
-                            cx,
-                        )
-                        .child(icon(
-                            "ellipsis",
-                            21.,
-                            if more { palette.accent } else { palette.text },
-                        )),
-                        language.text("Дополнительные действия", "More actions"),
-                    )),
+                    .child(
+                        self.page_tooltip(
+                            self.detail_icon_action(
+                                "detail-more",
+                                Command::ToggleDetailActions,
+                                more,
+                                true,
+                                cx,
+                            )
+                            .child(icon(
+                                "ellipsis",
+                                21.,
+                                if more { palette.accent } else { palette.text },
+                            )),
+                            language.text("Дополнительные действия", "More actions"),
+                        ),
+                    ),
             )
             .when(more, |actions| {
                 let can_choose_release =
@@ -915,7 +902,7 @@ impl KadrView {
         } else {
             language.text("Скачать", "Download").into()
         };
-        with_tooltip(
+        self.page_tooltip(
             self.detail_icon_action(
                 "detail-download",
                 Command::DownloadDialog(super::download_source_dialog::DownloadDialogCommand::Open),
@@ -997,7 +984,7 @@ impl KadrView {
                                 if available {
                                     button
                                 } else {
-                                    with_tooltip(
+                                    self.page_tooltip(
                                         button,
                                         self.language()
                                             .text("Плеер недоступен", "Player unavailable"),
@@ -1287,7 +1274,7 @@ impl KadrView {
                                 .when(watched,|button|button.bg(rgb(palette.selected)))
                                 .when(watched, |b| b.child(icon("check",17.,palette.accent)))
                                 .when(!watched, |b| b.child(div().size(px(14.)).rounded_full().border_1().border_color(rgb(palette.muted))));
-                            row.child(with_tooltip(button,if watched{self.language().text("Снять отметку","Mark unwatched")}else{self.language().text("Отметить просмотренным","Mark watched")}))
+                            row.child(self.page_tooltip(button,if watched{self.language().text("Снять отметку","Mark unwatched")}else{self.language().text("Отметить просмотренным","Mark watched")}))
                         })
                     })),
             )

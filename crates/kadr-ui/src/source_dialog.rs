@@ -609,7 +609,7 @@ impl KadrView {
             .child(
                 div().flex().flex_wrap().gap(px(8.))
                     .child(self.button(
-                        "import-clipboard", self.language().text("Вставить HTTP / magnet", "Paste HTTP / magnet"),
+                        "import-clipboard", crate::localized_format!(self.language(), "Вставить ссылку · {}", "Paste link · {}", navigation::shortcut("V")),
                         Command::SourceDialog(SourceDialogCommand::ImportClipboard), true,
                         self.model.accepts(&UiEvent::PasteSource), cx,
                     ))
@@ -643,12 +643,28 @@ impl KadrView {
                         .flex_wrap()
                         .gap_2()
                         .items_center()
-                        .child(self.spatial_input(
-                            div().id("source-title-input").flex_1().min_w(px(220.)),
-                            &input,
-                            false,
-                            cx,
-                        ))
+                        .child(
+                            self.spatial_input(
+                                div()
+                                    .id("source-title-input")
+                                    .flex_1()
+                                    .min_w(px(220.))
+                                    .on_key_down(cx.listener(
+                                        |view, event: &KeyDownEvent, _, cx| {
+                                            if event.keystroke.key == "enter" && !event.is_held {
+                                                view.run_source_dialog_command(
+                                                    &SourceDialogCommand::AddToLibrary,
+                                                    cx,
+                                                );
+                                                cx.stop_propagation();
+                                            }
+                                        },
+                                    )),
+                                &input,
+                                false,
+                                cx,
+                            ),
+                        )
                         .child(
                             self.button(
                                 "add-imported-torrent",
@@ -710,6 +726,17 @@ impl KadrView {
             self.spatial_scroll(content),
             footer,
         )
+        .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "v"
+                && event.keystroke.modifiers.secondary()
+                && !event.is_held
+                && !view.shell_text_focused(window, cx)
+                && view.model.accepts(&UiEvent::PasteSource)
+            {
+                view.run_source_dialog_command(&SourceDialogCommand::ImportClipboard, cx);
+                cx.stop_propagation();
+            }
+        }))
     }
 }
 

@@ -197,8 +197,8 @@ impl KadrView {
             }
             let _ = view.update(cx, |view, cx| {
                 if view.catalog_enabled()
-                    && view.download_dialog.is_none()
-                    && view.download_removal.is_none()
+                    && !view.player_expanded()
+                    && (!view.modal_active() || view.search.quick_open)
                 {
                     set_keyboard_focus(&mut view.keyboard_focus, true, cx);
                     view.search_shortcut(cx);
@@ -473,7 +473,12 @@ impl KadrView {
         }
         let index = match self.search.selected {
             Some(index) if down => (index + 1).min(count - 1),
-            Some(index) => index.saturating_sub(1),
+            Some(0) => {
+                self.search.selected = None;
+                cx.notify();
+                return;
+            }
+            Some(index) => index - 1,
             None if down => 0,
             None => count - 1,
         };
@@ -488,7 +493,29 @@ impl KadrView {
         let query = &self.search.page;
         let header = page(palette, layout)
             .pb_4()
-            .child(page_title(self.language().text("Результаты поиска", "Search results")).mb_3())
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .mb_3()
+                    .child(page_title(
+                        self.language().text("Результаты поиска", "Search results"),
+                    ))
+                    .when(
+                        matches!(query.status, Status::Ready) && !query.results.is_empty(),
+                        |row| {
+                            row.child(
+                                body(palette, query.results.len().to_string())
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(rgb(palette.elevated)),
+                            )
+                        },
+                    ),
+            )
             .child(
                 div()
                     .flex()
@@ -497,14 +524,6 @@ impl KadrView {
                     .child(self.spatial_input(
                         div().id("page-title-input").flex_1().min_w_0(),
                         self.search_input(Surface::Page).unwrap(),
-                        true,
-                        cx,
-                    ))
-                    .child(self.button(
-                        "page-search-submit",
-                        self.language().text("Найти", "Find"),
-                        Command::Search,
-                        true,
                         true,
                         cx,
                     ))
@@ -601,7 +620,7 @@ impl KadrView {
                 self.language().text("Найти", "Find"),
                 Command::Search,
                 true,
-                true,
+                !query.text.trim().is_empty(),
                 cx,
             ));
         let content = div()
@@ -674,7 +693,11 @@ impl KadrView {
             .child(hint(
                 palette,
                 "↵",
-                self.language().text("Найти / открыть", "Find / Open"),
+                if self.search.selected.is_some() {
+                    self.language().text("Открыть", "Open")
+                } else {
+                    self.language().text("Все результаты", "All results")
+                },
             ))
             .child(hint(
                 palette,
@@ -760,7 +783,7 @@ mod tests {
     fn enter_and_find_promote_the_quick_query_before_during_and_after_loading() {
         gpui::Application::headless().run(|cx| {
             let view = setup(cx);
-            for step in 0..4 {
+            for step in 0..5 {
                 view.update(cx, |view, cx| view.run_command(&Command::OpenSearch, cx));
                 enter_text(&view, Surface::Quick, "  Test query  ", cx);
                 view.update(cx, |view, cx| {
@@ -778,6 +801,11 @@ mod tests {
                         view.move_search_cursor(true, cx);
                         view.run_command(&Command::Search, cx);
                     } else {
+                        if step == 4 {
+                            view.move_search_cursor(true, cx);
+                            view.move_search_cursor(false, cx);
+                            assert_eq!(view.search.selected, None);
+                        }
                         view.submit_quick_search(cx);
                     }
                     let page = &view.search.page;
@@ -796,7 +824,7 @@ mod tests {
                     view.set_search_results(request, Ok(cards()), cx);
                     assert_eq!(view.search.page.results, cards());
                     view.search.focus = false;
-                    view.search_shortcut(cx);
+                    view.run_command(&Command::OpenSearch, cx);
                     assert!(view.search.focus);
                     assert!(!view.search.quick_open);
                     view.show_section(Section::Home, cx);

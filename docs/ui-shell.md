@@ -16,8 +16,11 @@ the application to configure a GPUI HTTP client.
   share hover and keyboard styling with search and library. On startup the
   desktop can request shelves when Trakt is available and the catalog is
   enabled. The sidebar can collapse to icons with tooltips.
-- **Search overlay** (`Ctrl+K` / `⌘K`): explicit Enter/button submission, poster
-  results, Arrow key selection and Escape to close. Detail view shows
+- **Search** (`Ctrl+K` / `⌘K`) opens quick search or focuses the existing
+  results field. Suggestions update as you type. Down selects a suggestion
+  and Up from the first one returns to the query. Enter opens the selection
+  or shows all results. Escape closes the overlay or returns from a title
+  to the results. Detail view shows
   available title, year, rating, description, attribution, favorite control
   and series season/episode selection.
 - **Details**: shared film/show metadata, labelled ratings and source
@@ -28,8 +31,9 @@ the application to configure a GPUI HTTP client.
   provider when available. Details and provider diagnostics are expandable.
   Partial failures leave successful rows selectable. Refresh bypasses the
   discovery cache. RuTracker sign-in is masked and shown only when requested.
-- **Open source** (`Ctrl+O` / `⌘O`): a separate dialog for clipboard HTTP(S) or
-  magnet links and the native `.torrent` picker. Private URLs and stream
+- **Open source** (`Ctrl+O` / `⌘O`) accepts clipboard HTTP(S) or magnet
+  links via `Ctrl+V` / `⌘V` and offers the native `.torrent` picker.
+  In a text field, Paste edits only that field. Private URLs and stream
   tokens are not shown. There is no standalone Sources page.
 - **Torrent files**, within Sources: video-file names, byte sizes, recognized
   season/episode and ambiguity indication; file selection and editable numeric
@@ -113,12 +117,16 @@ Shift, Home/End, grapheme-aware arrows/delete, Select all, Cut/Copy/Paste,
 horizontal caret scrolling and native IME marked text. Internal byte offsets
 are converted at the platform UTF-16 boundary; surrogate pairs cannot produce
 invalid UTF-8 slicing. IME selection is relative to the replacement text.
-Enter during marked composition does not submit Search.
+Double-click selects a word and triple-click selects the whole field.
+Enter and Escape stay with the IME during composition. Escape in settings
+clears an active search before closing the window.
 Clipboard shortcuts are Cmd on macOS, Ctrl on Linux. Source paste remains a
 separate controller action, so arbitrary magnet or `.torrent` input can be
 validated without echoing a private source URI.
 
-Tab/Shift-Tab traverse inputs and enabled buttons; Enter/Space activate buttons.
+Tab/Shift-Tab traverse inputs and enabled buttons. Enter activates the focused
+button. Space does the same outside the expanded player. In the expanded
+player, Space always toggles playback, even with focus on a control.
 The root only establishes focus once, preserving focused input across renders.
 Search text, user-configured cache paths, media titles and public metadata are
 intentional display content. Source previews, errors, transfer stage/save

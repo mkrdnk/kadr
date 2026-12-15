@@ -142,6 +142,7 @@ pub(crate) struct TextInput {
     layout: Option<ShapedLine>,
     bounds: Option<Bounds<Pixels>>,
     selecting: bool,
+    clearable: bool,
     scroll: Pixels,
 }
 
@@ -164,7 +165,15 @@ impl TextInput {
             layout: None,
             bounds: None,
             selecting: false,
+            clearable: false,
             scroll: px(0.),
+        }
+    }
+
+    pub fn search(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
+        Self {
+            clearable: true,
+            ..Self::new("", placeholder, cx)
         }
     }
 
@@ -311,9 +320,16 @@ impl TextInput {
         window.focus(&self.focus);
         self.selecting = true;
         let offset = self.mouse_index(event.position);
-        if event.click_count >= 2 {
-            self.move_to(0, cx);
-            self.select_to(self.content.len(), cx);
+        if event.click_count >= 3 || (event.click_count == 2 && self.mode == InputMode::Password) {
+            self.selected = 0..self.content.len();
+            self.reversed = false;
+            self.selecting = false;
+            cx.notify();
+        } else if event.click_count == 2 {
+            self.selected = word_at(&self.content, offset);
+            self.reversed = false;
+            self.selecting = false;
+            cx.notify();
         } else if event.modifiers.shift {
             self.select_to(offset, cx);
         } else {
@@ -348,6 +364,16 @@ fn utf16_to_utf8(text: &str, offset: usize) -> usize {
         units += ch.len_utf16();
     }
     text.len()
+}
+
+fn word_at(text: &str, offset: usize) -> Range<usize> {
+    let offset = offset.min(text.len().saturating_sub(1));
+    text.split_word_bound_indices()
+        .find_map(|(start, part)| {
+            let end = start + part.len();
+            (offset < end).then_some(start..end)
+        })
+        .unwrap_or(0..0)
 }
 
 fn single_line(text: &str) -> String {
@@ -587,7 +613,13 @@ impl Element for TextElement {
         );
         let x = line.x_for_index(input.mode.layout_index(&input.content, input.cursor()));
         let width = bounds.size.width;
-        let scroll = input.scroll.min(x).max(x - width + px(3.)).max(px(0.));
+        // Reclaim blank space after deleting text or widening the field.
+        let scroll = input
+            .scroll
+            .min(line.width - width + px(3.))
+            .min(x)
+            .max(x - width + px(3.))
+            .max(px(0.));
         let cursor = input.selected.is_empty().then(|| {
             fill(
                 Bounds::new(
@@ -677,6 +709,7 @@ impl Render for TextInput {
         let palette = Palette::for_window(window, cx);
         div()
             .id("text-input")
+            .relative()
             .key_context("KadrInput")
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
@@ -710,7 +743,9 @@ impl Render for TextInput {
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 // Enter commits a composition first; it must not submit the
                 // surrounding search form while the IME still owns this text.
-                if this.marked.is_some() && event.keystroke.key == "enter" {
+                if this.marked.is_some()
+                    && matches!(event.keystroke.key.as_str(), "enter" | "escape")
+                {
                     cx.stop_propagation();
                 }
             }))
@@ -718,6 +753,29 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
+            .when(self.clearable && !self.content.is_empty(), |field| {
+                field.pr(px(34.)).child(
+                    div()
+                        .id("clear-search")
+                        .absolute()
+                        .right(px(3.))
+                        .top(px(3.))
+                        .size(px(28.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(rgb(palette.hover)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|input, _, window, cx| {
+                            cx.stop_propagation();
+                            window.focus(&input.focus);
+                            input.set_value(String::new(), cx);
+                        }))
+                        .child(super::icon("close", 16., palette.muted)),
+                )
+            })
             .child(TextElement {
                 input: cx.entity(),
                 palette,
@@ -728,6 +786,15 @@ impl Render for TextInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_selection_respects_unicode_and_end_of_line() {
+        let text = "Кино 🎬 дома";
+        assert_eq!(&text[word_at(text, 2)], "Кино");
+        assert_eq!(&text[word_at(text, "Кино ".len())], "🎬");
+        assert_eq!(&text[word_at(text, text.len())], "дома");
+        assert_eq!(word_at("", 0), 0..0);
+    }
 
     #[test]
     fn utf16_offsets_never_split_utf8_or_surrogates() {
