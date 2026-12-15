@@ -1906,8 +1906,11 @@ impl Drop for OwnedChild {
     }
 }
 
+// Leave room for resume tests before the final minute, within the loopback cache quota.
+const VIDEO_SECONDS: u32 = 90;
+
 fn generate_video(path: &Path) -> Vec<u8> {
-    generate_video_from(path, "testsrc2=size=160x90:rate=10")
+    generate_video_from(path, "testsrc2=size=128x72:rate=5")
 }
 
 fn generate_video_from(path: &Path, video_source: &str) -> Vec<u8> {
@@ -1928,17 +1931,17 @@ fn generate_video_from(path: &Path, video_source: &str) -> Vec<u8> {
                 "-i",
                 "sine=frequency=440:sample_rate=16000",
                 "-t",
-                "24",
+                &VIDEO_SECONDS.to_string(),
                 "-c:v",
                 "mpeg4",
                 "-b:v",
-                "192k",
+                "40k",
                 "-g",
-                "10",
+                "5",
                 "-c:a",
                 "aac",
                 "-b:a",
-                "24k",
+                "16k",
                 "-movflags",
                 "+faststart",
                 "-threads",
@@ -1989,7 +1992,8 @@ fn measured(storage: &Storage, target: &PlaybackTarget, minimum: f64) -> Playbac
         !result.completed,
         "process state alone is not proof of completion"
     );
-    assert!((result.duration_seconds.expect("real fixture duration") - 24.0).abs() < 0.5);
+    let duration = result.duration_seconds.expect("real fixture duration");
+    assert!((duration - f64::from(VIDEO_SECONDS)).abs() < 0.5);
     result
 }
 
@@ -2805,7 +2809,7 @@ fn real_torrent_plays_before_completion_protects_active_cache_and_saves_verified
     });
     let before = storage.load_progress(&target).unwrap().unwrap();
     measured(&storage, &target, before.position_seconds + 0.5);
-    seek_owned_mpv(23.5);
+    seek_owned_mpv(f64::from(VIDEO_SECONDS) - 0.5);
     app.wait("natural mpv exit ends the viewing session", |event| {
         matches!(event, Event::PlaybackActive(false))
     });

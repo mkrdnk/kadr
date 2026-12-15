@@ -135,7 +135,7 @@ fn real_next_episode_keeps_one_swarm_and_waits_for_explicit_post_eof_click() {
     assert!(storage.load_progress(&next).unwrap().is_none());
     fs::remove_file(torrent).unwrap();
     drop(source);
-    seek_owned_mpv(23.5);
+    seek_owned_mpv(f64::from(VIDEO_SECONDS) - 0.5);
     app.wait("genuine EOF closes the mpv session", |event| {
         matches!(event, Event::PlaybackActive(false))
     });
