@@ -1697,3 +1697,166 @@ async fn live_catalog() {
     assert_eq!(show.id, found.id);
     assert!(show.episodes.iter().any(|e| e.season == 1 && e.number == 1));
 }
+
+#[tokio::test]
+async fn account_transport_preserves_pagination_auth_errors_and_retry_after() {
+    let mut client = client();
+    for (status, headers, expected) in [
+        (
+            "429 Too Many Requests",
+            "Retry-After: 127",
+            account::Failure::Retry(127),
+        ),
+        ("401 Unauthorized", "", account::Failure::Http(401)),
+        (
+            "302 Found",
+            "Location: https://example.com",
+            account::Failure::Http(302),
+        ),
+    ] {
+        let (url, task) = server(
+            format!("HTTP/1.1 {status}\r\n{headers}\r\nContent-Length: 0\r\n\r\n").into_bytes(),
+        )
+        .await;
+        client.fixture_origin = Some(url);
+        assert_eq!(
+            client
+                .account("sync/history", Some("fixture"), None)
+                .await
+                .err(),
+            Some(expected)
+        );
+        task.await.unwrap();
+    }
+    let(url,task)=server(b"HTTP/1.1 200 OK\r\nX-Pagination-Page-Count: 5\r\nX-Pagination-Item-Count: 415\r\nContent-Length: 2\r\n\r\n[]".to_vec()).await;
+    client.fixture_origin = Some(url);
+    let response = client
+        .account("sync/history", Some("fixture"), None)
+        .await
+        .unwrap();
+    assert_eq!((response.pages, response.total), (5, Some(415)));
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn pkce_token_post_contains_expected_headers_without_bearer() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = client();
+    client.fixture_origin =
+        Some(Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap());
+    let task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buffer = vec![0; 4096];
+        let mut n = 0;
+        while !buffer[..n].ends_with(b"}") {
+            let read = socket.read(&mut buffer[n..]).await.unwrap();
+            assert!(read > 0);
+            n += read;
+        }
+        let request = std::str::from_utf8(&buffer[..n])
+            .unwrap()
+            .to_ascii_lowercase();
+        assert!(request.starts_with("post /oauth/token "));
+        assert!(request.contains("trakt-api-version: 2"));
+        assert!(!request.contains("authorization:"));
+        assert!(request.contains("pkce-fixture"));
+        socket
+            .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    let result = client
+        .account(
+            "oauth/token",
+            None,
+            Some(&json!({"code":"pkce-fixture","code_verifier":"fixture-verifier","grant_type":"authorization_code"})),
+        )
+        .await;
+    task.await.unwrap();
+    assert_eq!(result.err(), Some(account::Failure::Http(400)));
+}
+
+#[tokio::test]
+async fn public_client_refresh_and_single_play_removal() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = client();
+    client.fixture_origin =
+        Some(Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap());
+    let task = tokio::spawn(async move {
+        for refresh in [true, false] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0; 4096];
+            let mut n = 0;
+            while !buffer[..n].ends_with(b"}") {
+                let read = socket.read(&mut buffer[n..]).await.unwrap();
+                assert!(read > 0);
+                n += read;
+            }
+            let request = std::str::from_utf8(&buffer[..n])
+                .unwrap()
+                .to_ascii_lowercase();
+            let (headers, body) = request.split_once("\r\n\r\n").unwrap();
+            let data: serde_json::Value = serde_json::from_str(body).unwrap();
+            let reply = if refresh {
+                assert!(headers.starts_with("post /oauth/token "));
+                assert!(!headers.contains("authorization:"));
+                assert_eq!(data["grant_type"],"refresh_token");
+                assert!(data.get("client_secret").is_none());
+                json!({"access_token":"rotated","refresh_token":"next","expires_in":86400,"created_at":100})
+            } else {
+                assert!(headers.starts_with("post /sync/history/remove "));
+                assert!(headers.contains("authorization: bearer rotated"));
+                assert_eq!(data,json!({"ids":[9007199254740993_i64]}));
+                json!({"deleted":{"movies":1}})
+            }.to_string();
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    });
+    let tokens = client.account("oauth/token",None,Some(&json!({"grant_type":"refresh_token","refresh_token":"previous","client_id":"fixture"}))).await.unwrap();
+    let deleted = client
+        .account(
+            "sync/history/remove",
+            tokens.data["access_token"].as_str(),
+            Some(&json!({"ids":[9007199254740993_i64]})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(deleted.data["deleted"]["movies"], 1);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn recommendations_and_playback_use_authenticated_delete() {
+    for path in ["recommendations/movies/42", "sync/playback/9876543210"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = client();
+        client.fixture_origin =
+            Some(Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = [0; 4096];
+            let n = socket.read(&mut bytes).await.unwrap();
+            let request = String::from_utf8_lossy(&bytes[..n]).to_lowercase();
+            assert!(request.starts_with(&format!("delete /{path} ")));
+            assert!(request.contains("authorization: bearer fixture"));
+            socket
+                .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        let result = client
+            .account(path, Some("fixture"), Some(&serde_json::Value::Null))
+            .await;
+        server.await.unwrap();
+        assert!(result.unwrap().data.is_null());
+    }
+}

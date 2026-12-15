@@ -5,6 +5,10 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "=0.22.1"
+rand = "=0.8.8"
+url = "2.5.8"
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 futures-channel = "=0.3.34"
 futures-util = "=0.3.34"
 kadr-cache = { path = "../kadr-cache" }
@@ -20,7 +24,7 @@ serde_json = "=1.0.154"
 sha2 = "=0.10.9"
 sys-locale = "=0.3.2"
 tempfile = "=3.27.0"
-tokio = { version = "=1.54.1", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "=1.54.1", features = ["macros", "net", "io-util", "rt", "sync", "time"] }
 tokio-util = { version = "=0.7.20", features = ["io", "rt"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

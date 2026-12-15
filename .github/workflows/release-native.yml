@@ -91,6 +91,7 @@ jobs:
       - name: Build unsigned Linux candidates with the built-in Trakt Client ID
         env:
           KADR_TRAKT_CLIENT_ID: ${{ secrets.KADR_TRAKT_CLIENT_ID }}
+          KADR_TRAKT_REDIRECT_URI: ${{ vars.KADR_TRAKT_REDIRECT_URI }}
         run: |
           rm -rf target/dist
           make packages
@@ -160,6 +161,7 @@ jobs:
       - name: Build unsigned macOS candidate with the built-in Trakt Client ID
         env:
           KADR_TRAKT_CLIENT_ID: ${{ secrets.KADR_TRAKT_CLIENT_ID }}
+          KADR_TRAKT_REDIRECT_URI: ${{ vars.KADR_TRAKT_REDIRECT_URI }}
         run: |
           rm -rf target/dist
           make packages

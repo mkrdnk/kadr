@@ -15,6 +15,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 mod worker;
+pub use worker::trakt::{Action as TraktAction, Marks, Status as TraktStatus, View as TraktView};
 
 /// Startup operations for the desktop controller. These may run before the worker starts.
 pub mod usage_policy {
@@ -197,6 +198,19 @@ pub struct OpenedMedia {
 }
 
 pub enum Event {
+    Trakt(Box<TraktView>),
+    Marks(Marks),
+    Aired(String, Option<Vec<(u16, u16)>>),
+    History {
+        page: u32,
+        more: bool,
+        rows: Vec<(LibraryItem, bool, String)>,
+    },
+    Extras {
+        id: String,
+        related: Vec<kadr_core::catalog::Media>,
+        cast: Vec<String>,
+    },
     Ready {
         settings: Settings,
         cache: Option<CacheUsage>,
@@ -296,6 +310,7 @@ pub enum Event {
     Library(Vec<LibraryItem>),
     Collection(Vec<CollectionItem>),
     ResumeItems(Vec<ResumeItem>),
+    HiddenTitles(std::collections::HashSet<String>),
     ResumeHidden {
         media_id: String,
         hidden: bool,
@@ -354,6 +369,26 @@ pub fn player_available(player: PlayerPreference) -> bool {
 }
 
 pub enum Command {
+    Trakt(TraktAction),
+    HistoryPage(u32),
+    DeletePlay(String, i64),
+    Rate {
+        id: String,
+        score: u8,
+    },
+    DismissRecommendation(String),
+    CardMark {
+        id: String,
+        title: String,
+        poster: Option<String>,
+        watchlist: bool,
+        value: bool,
+    },
+    Mark {
+        id: String,
+        episodes: Option<Vec<(u16, u16)>>,
+        value: bool,
+    },
     /// Fetch bounded provider shelves in response to explicit user action.
     Browse,
     CatalogPage {

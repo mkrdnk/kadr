@@ -93,6 +93,14 @@ impl Cache {
         Some(())
     }
 
+    fn fresh(&self, key: &str) -> bool {
+        fs::metadata(self.slot(key, &Sha256::digest(key)))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|time| time.elapsed().ok())
+            .is_some_and(|age| age < Duration::from_secs(3600))
+    }
+
     async fn read<T: DeserializeOwned + Send + 'static>(&self, key: String) -> Option<T> {
         let cache = self.clone();
         tokio::task::spawn_blocking(move || cache.get(&key))
@@ -249,6 +257,9 @@ impl Worker {
                     cancel: cancel.clone(),
                     answer: CatalogAnswer::Details(request, Ok(Box::new(media.clone()))),
                 });
+                if cache.fresh(&key) {
+                    return;
+                }
                 // Choosing an episode or a source cancels the initial open but
                 // can leave this same card visible while its metadata refreshes.
                 refresh
@@ -277,6 +288,10 @@ impl Worker {
                 (Err(error), None) => {
                     CatalogAnswer::Details(request, Err(settings::catalog_error(language, error)))
                 }
+                (Ok(fresh), Some(_)) => {
+                    cache.store_details(&fresh).await;
+                    return;
+                }
                 _ => return,
             };
             let _ = output.send(CatalogResult {
@@ -294,9 +309,115 @@ impl Worker {
     }
 }
 
+#[derive(Clone, Default, Serialize, serde::Deserialize)]
+struct Extras {
+    fetched: i64,
+    related: Vec<Media>,
+    cast: Vec<String>,
+}
+
+fn related_titles(id: &str, kind: MediaKind, data: &serde_json::Value) -> Vec<Media> {
+    let mut seen = std::collections::HashSet::new();
+    data.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| kadr_catalog::account::media(row, kind))
+        .filter(|m| m.id != id && seen.insert(m.id.clone()))
+        .take(6)
+        .collect()
+}
+
+fn actors(data: &serde_json::Value) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    data["cast"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let person = &row["person"];
+            let name = person["name"].as_str()?.trim();
+            (!name.is_empty() && seen.insert(person["ids"]["trakt"].as_u64()?))
+                .then(|| name.to_owned())
+        })
+        .take(8)
+        .collect()
+}
+
+impl Worker {
+    pub(super) fn load_extras(&mut self, id: &str) {
+        if !self.settings.catalog_enabled || self.trakt_id.is_none() {
+            return;
+        }
+        let Some((kind, number)) = kadr_catalog::account::identity(id) else {
+            return;
+        };
+        let collection = if kind == MediaKind::Movie {
+            "movies"
+        } else {
+            "shows"
+        };
+        let id = id.to_owned();
+        let cache = self.metadata.clone();
+        let catalog = self.catalog.clone();
+        let events = self.events.clone();
+        let cancel = self.detail_refresh.clone();
+        self.catalog_jobs.spawn(async move {
+            let key = format!("trakt:extras:{id}");
+            let mut extras = cache.read::<Extras>(key.clone()).await.unwrap_or_default();
+            if now() - extras.fetched > 86400 {
+                let base = format!("{collection}/{number}");
+                let related = format!("{base}/related?extended=full,images&limit=6");
+                let people = format!("{base}/people");
+                let (titles, credits) = tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    result = async {
+                        tokio::join!(
+                            catalog.account(&related, None, None),
+                            catalog.account(&people, None, None)
+                        )
+                    } => result,
+                };
+                if titles.is_ok() && credits.is_ok() {
+                    extras.fetched = now();
+                }
+                if let Ok(reply) = titles {
+                    extras.related = related_titles(&id, kind, &reply.data);
+                }
+                if let Ok(reply) = credits {
+                    extras.cast = actors(&reply.data);
+                }
+                if extras.fetched > 0 {
+                    cache.write(key, extras.clone()).await;
+                }
+            }
+            if !cancel.is_cancelled() {
+                let _ = events.unbounded_send(Event::Extras {
+                    id,
+                    related: extras.related,
+                    cast: extras.cast,
+                });
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn related_titles_and_people_are_unique_and_exclude_the_current_title() {
+        let data = serde_json::json!([{"title":"Same","ids":{"trakt":1}},{"title":"Same","ids":{"trakt":2}},{"title":"Same","ids":{"trakt":2}}]);
+        let titles = related_titles("trakt:movie:1", MediaKind::Movie, &data);
+        assert_eq!(titles.len(), 1);
+        assert_eq!(titles[0].id, "trakt:movie:2");
+        let actor = serde_json::json!({"person":{"name":" Actor ","ids":{"trakt":4}}});
+        assert_eq!(
+            actors(&serde_json::json!({"cast":[actor,actor,{}]})),
+            ["Actor"]
+        );
+        assert!(actors(&serde_json::Value::Null).is_empty());
+    }
 
     #[tokio::test]
     async fn reopened_cache_is_published_before_refresh_and_survives_network_failure() {

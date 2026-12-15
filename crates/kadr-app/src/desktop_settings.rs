@@ -77,6 +77,9 @@ pub(super) struct SettingsController {
     deferred: Vec<SettingsField>,
     model: Option<SettingsModel>,
     remote: SettingsRemoteModel,
+    trakt: kadr_ui::settings_window::TraktModel,
+    authorize_url: Option<String>,
+    callback: Option<tokio::sync::mpsc::Sender<String>>,
 }
 
 impl SettingsController {
@@ -84,6 +87,91 @@ impl SettingsController {
         self.window
     }
 
+    pub fn update_trakt(&mut self, data: &kadr_engine::TraktView, active: bool, cx: &mut App) {
+        use kadr_engine::TraktStatus::*;
+        self.authorize_url = None;
+        self.callback = None;
+        if let Authorize { url, paste } = &data.status {
+            self.authorize_url = Some(url.clone());
+            self.callback = paste.clone();
+            cx.open_url(url);
+        }
+        self.trakt = kadr_ui::settings_window::TraktModel {
+            name: data.name.clone(),
+            options: data.options,
+            local_plays: data.local_plays,
+            avatar: data.avatar.clone(),
+            synced: data.synced.clone(),
+            authorizing: self.authorize_url.is_some(),
+            paste_callback: self.callback.is_some(),
+            unavailable: matches!(data.status, Unconfigured),
+            status: match data.status {
+                Idle if data.name.is_some() => ("Подключено", "Connected"),
+                Idle => ("", ""),
+                Syncing if data.synced.is_none() => ("Первая синхронизация…", "Initial sync…"),
+                Syncing => ("Синхронизация…", "Syncing…"),
+                Authorize { paste: Some(_), .. } => (
+                    "После входа скопируйте адрес страницы из браузера и вставьте его здесь.",
+                    "After signing in, copy the page URL from your browser and paste it here.",
+                ),
+                Authorize { .. } => (
+                    "Подтвердите вход в браузере. Kadr дождётся ответа.",
+                    "Approve sign-in in your browser. Kadr will wait for confirmation.",
+                ),
+                Expired => (
+                    "Время входа истекло. Попробуйте ещё раз.",
+                    "Sign-in expired. Try again.",
+                ),
+                Denied => ("Вход отклонён.", "Sign-in denied."),
+                CallbackUnavailable => (
+                    "Проверьте адрес возврата Trakt и доступность локального порта 47831.",
+                    "Check your Trakt redirect URI and availability of local port 47831.",
+                ),
+                Unauthorized => ("Войдите повторно", "Please sign in again"),
+                Offline => (
+                    "Нет соединения. Повторим позже.",
+                    "Offline. Will retry later.",
+                ),
+                Limited => (
+                    "Достигнут лимит Trakt. Проверьте ограничения аккаунта.",
+                    "Trakt limit reached. Check your account limits.",
+                ),
+                Vault => (
+                    "Нет доступа к системному хранилищу секретов. Разблокируйте его и повторите попытку.",
+                    "Cannot access the system keychain. Unlock it and try again.",
+                ),
+                StorageError => (
+                    "Не удалось обновить локальную базу Kadr. Повторим позже.",
+                    "Could not update the local Kadr database. Will retry later.",
+                ),
+                Changed => (
+                    "Данные Trakt изменились во время загрузки. Повторим синхронизацию автоматически.",
+                    "Trakt data changed during download. Sync will retry automatically.",
+                ),
+                ProgressPending => (
+                    "Часть прогресса ещё не отправлена в Trakt. Повторим автоматически.",
+                    "Some playback progress is still pending. Kadr will retry automatically.",
+                ),
+                Pending => (
+                    "Часть изменений ещё не отправлена в Trakt. Повторим автоматически.",
+                    "Some changes are still pending. Kadr will retry automatically.",
+                ),
+                InvalidResponse => (
+                    "Не удалось обработать данные Trakt. Повторим позже.",
+                    "Could not process Trakt data. Will retry later.",
+                ),
+                Error => (
+                    "Trakt не выполнил запрос. Повторим позже.",
+                    "Trakt could not complete the request. Will retry later.",
+                ),
+                Unconfigured => (
+                    "Вход в Trakt не настроен в этой сборке.",
+                    "Trakt sign-in is unavailable in this build.",
+                ),
+            },
+        };
+        self.refresh(active, cx);
+    }
     pub fn update_remote(
         &mut self,
         model: SettingsRemoteModel,
@@ -167,6 +255,7 @@ impl SettingsController {
         SettingsModel {
             values: values(&snapshot.settings),
             remote: self.remote.clone(),
+            trakt: self.trakt.clone(),
             cache_stats: self
                 .cache
                 .map_or_else(SettingsCacheStats::default, |usage| SettingsCacheStats {
@@ -706,6 +795,53 @@ fn run_action(desktop: &mut Desktop, action: SettingsAction, cx: &mut App) {
             .into(),
     );
     let status = match action {
+        SettingsAction::TraktActivate => {
+            if let Some(url) = &preferences.authorize_url {
+                cx.open_url(url);
+            }
+            SettingsStatus::Idle
+        }
+        SettingsAction::TraktPaste => {
+            if let Some(sender) = &preferences.callback
+                && let Some(text) = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .filter(|s| s.len() <= 8192 && s.starts_with("https://"))
+                && sender.try_send(text).is_ok()
+            {
+                SettingsStatus::Idle
+            } else {
+                SettingsStatus::Error(
+                    crate::interface_language(cx)
+                        .text(
+                            "Скопируйте адрес страницы после входа.",
+                            "Copy the page URL after signing in.",
+                        )
+                        .into(),
+                )
+            }
+        }
+        SettingsAction::TraktOption(..)
+        | SettingsAction::TraktLogin(_)
+        | SettingsAction::TraktCancel
+        | SettingsAction::TraktDisconnect
+        | SettingsAction::TraktMergeHistory
+        | SettingsAction::TraktSync => {
+            use kadr_engine::TraktAction;
+            let intent = match action {
+                SettingsAction::TraktOption(i, on) => TraktAction::Option(i, on),
+                SettingsAction::TraktLogin(merge) => TraktAction::Login { merge },
+                SettingsAction::TraktMergeHistory => TraktAction::MergeHistory,
+                SettingsAction::TraktCancel => TraktAction::CancelLogin,
+                SettingsAction::TraktDisconnect => TraktAction::Logout,
+                _ => TraktAction::Sync,
+            };
+            if desktop.backend.dispatch(Command::Trakt(intent)) {
+                SettingsStatus::Idle
+            } else {
+                SettingsStatus::Error(unavailable(cx).into())
+            }
+        }
         SettingsAction::Reset(section) => {
             return submit(
                 desktop,

@@ -457,6 +457,7 @@ pub(crate) mod tests {
                     original_title: None,
                     year: None,
                     external: Default::default(),
+                    aired_episodes: None,
                     rating_tenths: None,
                     runtime_minutes: None,
                     genres: Vec::new(),

@@ -4,37 +4,41 @@ use security_framework::passwords::{
     set_generic_password_options,
 };
 
-use super::{ACCOUNT, Error, Result, SERVICE};
+use super::{Error, Result, SERVICE};
 
 // Security Framework OSStatus constants. Keeping these local avoids adding a
 // direct security-framework-sys dependency solely for numeric error codes.
 const ITEM_NOT_FOUND: i32 = -25300;
 
-pub(super) fn load() -> Result<Option<Vec<u8>>> {
-    match generic_password(options()) {
+pub(crate) fn load(account: &str) -> Result<Option<Vec<u8>>> {
+    match generic_password(options(account)) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
         Err(error) => Err(map_error(error)),
     }
 }
 
-pub(super) fn store(bytes: &[u8], should_write: impl FnOnce() -> bool) -> Result<()> {
+pub(crate) fn store(
+    account: &str,
+    bytes: &[u8],
+    should_write: impl FnOnce() -> bool,
+) -> Result<()> {
     if !should_write() {
         return Err(Error::CredentialStoreDenied);
     }
-    set_generic_password_options(bytes, options()).map_err(map_error)
+    set_generic_password_options(bytes, options(account)).map_err(map_error)
 }
 
-pub(super) fn forget() -> Result<()> {
-    match delete_generic_password_options(options()) {
+pub(crate) fn forget(account: &str) -> Result<()> {
+    match delete_generic_password_options(options(account)) {
         Ok(()) => Ok(()),
         Err(error) if error.code() == ITEM_NOT_FOUND => Ok(()),
         Err(error) => Err(map_error(error)),
     }
 }
 
-fn options() -> PasswordOptions {
-    let mut options = PasswordOptions::new_generic_password(SERVICE, ACCOUNT);
+fn options(account: &str) -> PasswordOptions {
+    let mut options = PasswordOptions::new_generic_password(SERVICE, account);
     // Device storage only: do not match or update an iCloud-synchronized item.
     options.set_access_synchronized(Some(false));
     options

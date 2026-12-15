@@ -140,6 +140,14 @@ impl SpatialFocus {
         self.0.borrow().active
     }
 
+    pub(crate) fn remote_focus_on(&self, card: &ElementId, menu: &ElementId) -> bool {
+        let state = self.0.borrow();
+        state.active
+            && state.locations.get(&state.scope).is_some_and(|location| {
+                location.remote && (&location.key == card || &location.key == menu)
+            })
+    }
+
     pub(crate) fn is_visible(&self, focus: &FocusHandle) -> bool {
         self.0
             .borrow()
@@ -968,6 +976,29 @@ mod tests {
         assert_eq!(rank(origin, below, Direction::Up), None);
         assert_eq!(rank(origin, below, Direction::Left), None);
         assert!(rank(origin, staggered_neighbor, Direction::Right).is_some());
+    }
+
+    #[test]
+    fn remote_card_menu_follows_the_controller_only() {
+        let nav = SpatialFocus::default();
+        nav.begin_frame("main");
+        let card = ElementId::from("poster");
+        let menu = ElementId::from("menu");
+        for (key, remote, visible) in [
+            (card.clone(), true, true),
+            (menu.clone(), true, true),
+            ("other".into(), true, false),
+            (card.clone(), false, false),
+        ] {
+            nav.0.borrow_mut().active = true;
+            nav.0
+                .borrow_mut()
+                .locations
+                .insert("main".into(), Location { key, remote });
+            assert_eq!(nav.remote_focus_on(&card, &menu), visible);
+            nav.0.borrow_mut().active = false;
+            assert!(!nav.remote_focus_on(&card, &menu));
+        }
     }
 
     #[test]

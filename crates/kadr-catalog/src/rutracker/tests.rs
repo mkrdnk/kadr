@@ -7,6 +7,7 @@ fn movie(title: &str, original: Option<&str>, year: Option<u16>) -> Media {
         original_title: original.map(str::to_owned),
         external: Default::default(),
         year,
+        aired_episodes: None,
         rating_tenths: None,
         runtime_minutes: None,
         genres: Vec::new(),

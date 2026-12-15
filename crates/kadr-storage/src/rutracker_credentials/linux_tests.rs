@@ -239,7 +239,7 @@ fn isolated_secret_service_lifecycle_and_failures() {
         .build()
         .unwrap();
     let client = Builder::address(address).unwrap().build().unwrap();
-    let service = Service::new(client).unwrap();
+    let service = Service::new(client, ACCOUNT).unwrap();
 
     assert_eq!(service.load().unwrap(), None);
     service.forget().unwrap();

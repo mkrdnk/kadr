@@ -1,4 +1,4 @@
-//! Explicit, read-only Trakt metadata requests. No automatic media sources.
+//! Trakt metadata and opt-in user account requests.
 //! The desktop supplies the public application Client ID from local preferences.
 //! Construction is offline; missing/invalid configuration is reported only after
 //! the caller's consent and cancellation gates, on an explicit request.
@@ -10,6 +10,7 @@
 //! Details include episode screenshots when Trakt supplies an allowed image URL.
 #![forbid(unsafe_code)]
 
+pub mod account;
 mod browse;
 mod catalog;
 pub mod commons;
@@ -314,6 +315,19 @@ impl Client {
         Ok(self.json_response(url, cancel).await?.data)
     }
 
+    // The production destination is never configurable.
+    #[cfg(test)]
+    fn fixture_url(&self, url: Url) -> Url {
+        if let Some(origin) = &self.fixture_origin {
+            let mut local = origin.clone();
+            local.set_path(url.path());
+            local.set_query(url.query());
+            local
+        } else {
+            url
+        }
+    }
+
     async fn json_response(
         &self,
         url: Url,
@@ -323,16 +337,8 @@ impl Client {
         if !trakt::api_url(&url) {
             return Err(Error::InvalidResponse);
         }
-        // Test-only loopback transport. The production destination is never configurable.
         #[cfg(test)]
-        let url = if let Some(origin) = &self.fixture_origin {
-            let mut local = origin.clone();
-            local.set_path(url.path());
-            local.set_query(url.query());
-            local
-        } else {
-            url
-        };
+        let url = self.fixture_url(url);
         let request = self
             .http
             .get(url)

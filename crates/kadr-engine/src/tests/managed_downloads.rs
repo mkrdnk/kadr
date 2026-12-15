@@ -34,6 +34,7 @@ fn media(number: u32, kind: MediaKind) -> Media {
         year: Some(2025),
         external: Default::default(),
         runtime_minutes: None,
+        aired_episodes: None,
         rating_tenths: None,
         genres: Vec::new(),
         certification: None,

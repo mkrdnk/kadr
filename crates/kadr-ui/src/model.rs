@@ -264,6 +264,23 @@ impl SectionState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiEvent {
+    Rate {
+        id: String,
+        score: u8,
+    },
+    DismissRecommendation(String),
+    CardMark {
+        media: Box<MediaCard>,
+        watchlist: bool,
+        value: bool,
+    },
+    HistoryPage(u32),
+    DeletePlay(String, i64),
+    Mark {
+        id: String,
+        episodes: Option<Vec<(u16, u16)>>,
+        value: bool,
+    },
     Player {
         id: u64,
         action: crate::PlayerAction,
@@ -480,6 +497,7 @@ pub struct MediaCard {
     pub backdrop_url: Option<String>,
     /// Provider rating on a ten-point scale, in tenths (87 represents 8.7).
     pub rating_tenths: Option<u8>,
+    pub aired_episodes: Option<u32>,
     pub external_ratings: Vec<crate::DetailRating>,
     pub runtime_minutes: Option<u32>,
     pub genres: Vec<String>,
@@ -598,17 +616,43 @@ pub enum ResumeAction {
 }
 
 impl ResumeRow {
+    pub(super) fn is_trakt_title(&self) -> bool {
+        self.media_id.starts_with("trakt:movie:") || self.media_id.starts_with("trakt:show:")
+    }
+
+    pub(super) fn kind(&self) -> MediaKind {
+        if self.episode.is_some() {
+            MediaKind::Series
+        } else {
+            MediaKind::Movie
+        }
+    }
+
+    pub(super) fn card(&self) -> MediaCard {
+        MediaCard {
+            id: self.media_id.clone(),
+            title: self.title.clone(),
+            poster_url: self.poster_url.clone(),
+            kind: self.kind(),
+            original_title: None,
+            year: None,
+            description: None,
+            backdrop_url: None,
+            rating_tenths: None,
+            aired_episodes: None,
+            external_ratings: Vec::new(),
+            runtime_minutes: None,
+            genres: Vec::new(),
+            certification: None,
+            episodes: Vec::new(),
+            attribution: UiText::default(),
+        }
+    }
+
     pub(crate) fn open_event(&self) -> UiEvent {
         match self.action {
             ResumeAction::Continue { .. } => UiEvent::ResumeLibrary(self.id.clone()),
             ResumeAction::NextEpisode => UiEvent::OpenNextEpisode(self.id.clone()),
-        }
-    }
-
-    pub(crate) fn hide_event(&self) -> UiEvent {
-        UiEvent::SetResumeHidden {
-            media_id: self.media_id.clone(),
-            hidden: true,
         }
     }
 }
@@ -682,6 +726,18 @@ pub(crate) struct ShellModel {
     pub preparing: bool,
     pub session_stopping: bool,
     pub status: UiStatus,
+    pub watched: std::collections::HashMap<String, std::collections::HashSet<Option<(u16, u16)>>>,
+    pub watchlist: Vec<MediaCard>,
+    pub related: Vec<MediaCard>,
+    pub cast: Vec<String>,
+    pub ratings: std::collections::HashMap<String, u8>,
+    pub dismissed: std::collections::HashSet<String>,
+    pub hidden_titles: std::collections::HashSet<String>,
+    pub trakt_connected: bool,
+    pub recommendations: Vec<MediaCard>,
+    pub airing_id: String,
+    pub aired: Option<std::collections::HashSet<(u16, u16)>>,
+    pub upcoming: Vec<(MediaCard, u16, u16)>,
     pub movies: Vec<MediaCard>,
     pub shows: Vec<MediaCard>,
     pub browse_state: SectionState,
@@ -691,6 +747,9 @@ pub(crate) struct ShellModel {
     pub source_discovery_starting: bool,
     pub movie_watch_pending: bool,
     pub files: Vec<TorrentFileRow>,
+    pub history: Vec<LibraryRow>,
+    pub history_page: u32,
+    pub history_more: bool,
     pub library: Vec<LibraryRow>,
     pub collection: Vec<LibraryRow>,
     pub manual_torrent: bool,
@@ -742,6 +801,18 @@ impl Default for ShellModel {
                 "Откройте источник или найдите фильм в каталоге.",
                 "Open a source or find a movie in the catalog.",
             )),
+            watched: Default::default(),
+            watchlist: vec![],
+            related: vec![],
+            cast: vec![],
+            ratings: Default::default(),
+            dismissed: Default::default(),
+            hidden_titles: Default::default(),
+            trakt_connected: false,
+            recommendations: vec![],
+            airing_id: String::new(),
+            aired: None,
+            upcoming: vec![],
             movies: Vec::new(),
             shows: Vec::new(),
             browse_state: SectionState::Empty(crate::CATALOG_NOT_LOADED),
@@ -751,6 +822,9 @@ impl Default for ShellModel {
             source_discovery_starting: false,
             movie_watch_pending: false,
             files: Vec::new(),
+            history: vec![],
+            history_page: 0,
+            history_more: false,
             library: Vec::new(),
             collection: Vec::new(),
             manual_torrent: false,
@@ -821,16 +895,39 @@ impl ShellModel {
             })
     }
 
+    pub(super) fn can_drop(&self, id: &str) -> bool {
+        !self.hidden_titles.contains(id)
+            && (self.resume.iter().any(|r| r.media_id == id)
+                || self.upcoming.iter().any(|(m, _, _)| m.id == id)
+                || self
+                    .watched
+                    .get(id)
+                    .is_some_and(|entries| entries.iter().any(Option::is_some)))
+    }
+
+    pub(super) fn media_title(&self, id: &str) -> Option<&str> {
+        self.movies
+            .iter()
+            .chain(&self.shows)
+            .chain(&self.watchlist)
+            .chain(&self.related)
+            .chain(&self.recommendations)
+            .chain(self.upcoming.iter().map(|r| &r.0))
+            .chain(&self.media)
+            .find(|media| media.id == id)
+            .map(|media| media.title.as_str())
+            .or_else(|| {
+                self.resume
+                    .iter()
+                    .find(|row| row.media_id == id && row.is_trakt_title())
+                    .map(|row| row.title.as_str())
+            })
+    }
+
     pub(super) fn can_open_media(&self, id: &str, in_catalog: impl FnOnce() -> bool) -> bool {
         (!self.playback_active || self.embedded)
             && !self.preparing
-            && (self
-                .movies
-                .iter()
-                .chain(&self.shows)
-                .chain(&self.media)
-                .any(|media| media.id == id)
-                || in_catalog())
+            && (self.media_title(id).is_some() || in_catalog())
     }
 
     /// Check again when handling a click/key event, not only when rendering.
@@ -917,7 +1014,12 @@ impl ShellModel {
             }
             UiEvent::Browse => !matches!(self.browse_state, SectionState::Loading(_)),
             UiEvent::OpenLibrary(id) => {
-                self.can_open_resume() && self.library.iter().any(|row| row.id == *id)
+                self.can_open_resume()
+                    && self
+                        .library
+                        .iter()
+                        .chain(&self.history)
+                        .any(|row| row.id == *id)
             }
             UiEvent::OpenCollection(id) => {
                 self.can_open_resume() && self.collection.iter().any(|row| row.id == *id)
@@ -932,15 +1034,20 @@ impl ShellModel {
             }
             UiEvent::SetResumeHidden { media_id, hidden } => {
                 if *hidden {
-                    self.resume.iter().any(|row| row.media_id == *media_id)
+                    self.can_drop(media_id)
                 } else {
-                    self.resume_undo
-                        .as_ref()
-                        .is_some_and(|(id, _)| id == media_id)
+                    self.hidden_titles.contains(media_id)
+                        || self
+                            .resume_undo
+                            .as_ref()
+                            .is_some_and(|(id, _)| id == media_id)
                 }
             }
             UiEvent::SetFavorite { id, .. } => {
-                self.library.iter().any(|row| row.id == *id)
+                self.library
+                    .iter()
+                    .chain(&self.history)
+                    .any(|row| row.id == *id)
                     || self.collection.iter().any(|row| row.id == *id)
             }
             UiEvent::OpenIn(_) => {
@@ -1009,6 +1116,7 @@ mod tests {
             description: None,
             poster_url: None,
             backdrop_url: None,
+            aired_episodes: None,
             rating_tenths: None,
             external_ratings: vec![],
             runtime_minutes: None,
@@ -1171,7 +1279,10 @@ mod tests {
             action: ResumeAction::NextEpisode,
         };
         let open = next.open_event();
-        let hide = next.hide_event();
+        let hide = UiEvent::SetResumeHidden {
+            media_id: next.media_id.clone(),
+            hidden: true,
+        };
         let undo = UiEvent::SetResumeHidden {
             media_id: next.media_id.clone(),
             hidden: false,

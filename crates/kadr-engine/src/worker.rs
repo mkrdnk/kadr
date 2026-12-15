@@ -47,6 +47,7 @@ mod episode;
 mod metadata;
 mod settings;
 mod tracker;
+pub(crate) mod trakt;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LibraryOpen {
@@ -179,6 +180,7 @@ impl Selection {
 }
 
 struct Active {
+    scrobble: trakt::Scrobble,
     stream: Stream,
     selection: Selection,
     title: String,
@@ -250,6 +252,7 @@ enum CatalogAnswer {
     Search(Option<u64>, Result<Vec<Media>, String>),
     Details(Option<u64>, Result<Box<MediaDetails>, String>),
     LibraryDetails(Box<MediaDetails>),
+    MarkSeries(String, Result<Box<MediaDetails>, String>),
     Sources(crate::resolver::ProviderResult),
     DownloadSources(u64, discovery::DownloadSourceAnswer),
 }
@@ -277,6 +280,7 @@ impl SaveInput {
 }
 
 struct Worker {
+    trakt: mpsc::UnboundedSender<trakt::Message>,
     storage: Storage,
     paths: AppPaths,
     settings: UserSettings,
@@ -422,7 +426,10 @@ pub(super) async fn run(
     let (save_progress, mut progress) = mpsc::unbounded_channel();
     let (catalog_results, mut answers) = mpsc::unbounded_channel();
     // Keep database ownership on this worker for the entire application lifetime.
+    let (trakt, mut changes) =
+        trakt::spawn(&paths, catalog.clone(), events.clone(), shutdown.clone());
     let mut worker = Worker {
+        trakt,
         metadata: metadata::Cache::new(&paths),
         downloads: downloads::Queue::open(&paths),
         shutdown: shutdown.clone(),
@@ -479,6 +486,7 @@ pub(super) async fn run(
         worker.status(Level::Warning, message);
     }
     worker.publish_library();
+    worker.publish_marks();
     worker.schedule_download();
     worker.publish_downloads();
     let mut video_tick = tokio::time::interval(Duration::from_millis(100));
@@ -502,6 +510,7 @@ pub(super) async fn run(
                 Some(request) => worker.command(request).await,
                 None => break,
             },
+            Some(())=changes.recv()=>{worker.publish_marks();worker.publish_library();},
             Some(answer) = answers.recv() => worker.catalog_answer(answer),
             Some((generation, progress)) = progress.recv() => {
                 if generation == worker.save_generation && worker.save.is_some() {
@@ -640,6 +649,18 @@ impl Worker {
             self.cancel_episode_preparation(true).await;
         }
         match request.command {
+            Command::CardMark{id,title,poster,watchlist,value}=>self.card_mark(id,title,poster,watchlist,value),
+            Command::HistoryPage(page)=>self.publish_history(page),
+            Command::DeletePlay(id,at)=>{
+                if let Some(target)=parse_library_target(&id) && self.storage.remove_history_entry(&target,at).is_ok(){
+                    self.publish_marks();
+                    self.publish_library();
+                }
+            }
+            Command::Trakt(action)=>{let _=self.trakt.send(trakt::Message::Action(action));},
+            Command::Rate{id,score}=>self.feedback(id,Some(score)),
+            Command::DismissRecommendation(id)=>self.feedback(id,None),
+            Command::Mark{id,episodes,value}=>self.mark(id,episodes,value),
             Command::Browse => {
                 self.send(Event::BrowseState(AsyncState::Loading));
                 self.refresh_catalog(
@@ -1313,6 +1334,14 @@ impl Worker {
                 self.send(Event::CatalogPage { request, result })
             }
             CatalogAnswer::Genres(kind, result) => self.send(Event::CatalogGenres { kind, result }),
+            CatalogAnswer::MarkSeries(owner, result) => {
+                if self.storage.trakt_account().is_ok_and(|a| a.owner == owner) {
+                    match result {
+                        Ok(details) => self.mark_aired(&details),
+                        Err(error) => self.status(Level::Warning, &error),
+                    }
+                }
+            }
             CatalogAnswer::LibraryDetails(details) => {
                 let MediaDetails {
                     media,
@@ -1325,6 +1354,7 @@ impl Worker {
                         .is_some_and(|current| current.id == media.id)
                 {
                     self.media_airings = episode_airings.map(|airings| (media.id.clone(), airings));
+                    self.publish_airings(&media.id);
                     if self.media.as_ref() == Some(&media) {
                         return;
                     }
@@ -1380,6 +1410,8 @@ impl Worker {
                         .and_then(|record| self.storage.library_entry(&record.id).ok().flatten())
                         .is_some_and(|entry| entry.favorite);
                     self.media_airings = episode_airings.map(|airings| (media.id.clone(), airings));
+                    self.publish_airings(&media.id);
+                    self.load_extras(&media.id);
                     self.media = Some(media.clone());
                     self.episode = None;
                     self.episode_explicit = false;
@@ -1877,7 +1909,9 @@ impl Worker {
             .load_progress(&target)
             .map_err(|error| storage_error(language, error))?
             .filter(|progress| {
-                progress.source_id == source_id || matches!(selection.origin, Origin::Managed(_))
+                progress.source_id.as_str() == "trakt:progress"
+                    || progress.source_id == source_id
+                    || matches!(selection.origin, Origin::Managed(_))
             });
         if let Some(descriptor) = &descriptor {
             self.storage
@@ -1983,6 +2017,7 @@ impl Worker {
             .filter(|media| media.id == target.media_id.as_str())
             .map_or_else(|| selection.title.clone(), |media| media.title.clone());
         Ok(Active {
+            scrobble: Default::default(),
             stream,
             selection,
             title,
@@ -2141,6 +2176,9 @@ impl Worker {
         self.cancel_episode_preparation(true).await;
         if let Some(active) = &mut self.active {
             active.eof = false;
+            trakt::scrobble::record(&mut self.storage, active, Some(true), false);
+            active.scrobble = Default::default();
+            active.progress_saved = false;
             if let Some(mut player) = active.player.take() {
                 let _ = player.stop().await;
             }
@@ -2181,6 +2219,15 @@ impl Worker {
                         Telemetry::Seconds(seconds) => Some(seconds),
                         _ => None,
                     };
+                    let paused = if snapshot.exit.is_none()
+                        && seconds(snapshot.position).is_some()
+                        && seconds(snapshot.duration).is_some()
+                        && self.storage.trakt_connected()
+                    {
+                        player.paused(&active.stop).await
+                    } else {
+                        None
+                    };
                     persist_progress(
                         &mut self.storage,
                         active,
@@ -2188,6 +2235,9 @@ impl Worker {
                         seconds(snapshot.duration),
                         snapshot.completed,
                     );
+                    if snapshot.exit.is_none() && seconds(snapshot.position).is_some() {
+                        trakt::scrobble::record(&mut self.storage, active, paused, false);
+                    }
                     exited = snapshot.exit.map(|exit| exit.success());
                 }
                 Err(_) => exited = Some(false),
@@ -2212,6 +2262,7 @@ impl Worker {
                 snapshot.duration,
                 snapshot.completed,
             );
+            trakt::scrobble::record(&mut self.storage, active, Some(snapshot.paused), false);
             exited = if snapshot.failed {
                 Some(false)
             } else {
@@ -2249,6 +2300,11 @@ impl Worker {
                     subtitle_pending: None,
                 });
             }
+            // Preserve a measured pause on player failure without declaring a completed play.
+            if let Some(active) = self.active.as_mut() {
+                trakt::scrobble::record(&mut self.storage, active, Some(true), false);
+                active.progress_saved = false;
+            }
             self.close_active("").await;
             self.playback_failed(if torrent_failed {
                 language.text("Торрент остановился с ошибкой. Выберите другой источник.", "The torrent stopped with an error. Choose another source.")
@@ -2258,6 +2314,10 @@ impl Worker {
         } else if exited == Some(true) {
             if self.save.is_some() {
                 self.stop_embedded(eof).await;
+                if let Some(active) = &mut self.active {
+                    trakt::scrobble::record(&mut self.storage, active, None, true);
+                }
+                self.publish_marks();
                 self.publish_library();
                 if let Some(active) = &mut self.active
                     && let Some(mut player) = active.player.take()
@@ -2505,6 +2565,8 @@ impl Worker {
         let Some(mut active) = self.active.take() else {
             return;
         };
+        trakt::scrobble::record(&mut self.storage, &mut active, None, true);
+        self.publish_marks();
         if let Some(mut player) = active.player.take() {
             let _ = player.stop().await;
         }
@@ -2775,7 +2837,46 @@ impl Worker {
         }
     }
 
+    fn publish_airings(&self, id: &str) {
+        let aired = self
+            .media_airings
+            .as_ref()
+            .filter(|(key, _)| key == id)
+            .map(|(_, rows)| {
+                let time = now();
+                rows.iter()
+                    .filter(|row| row.first_aired_at <= time)
+                    .map(|row| (row.season, row.number))
+                    .collect()
+            });
+        self.send(Event::Aired(id.to_owned(), aired));
+    }
+
+    fn publish_history(&self, page: u32) {
+        if let Ok(mut entries) = self.storage.history_page(page) {
+            let more = entries.len() > 100;
+            entries.truncate(100);
+            let rows = entries
+                .into_iter()
+                .map(|(entry, play)| {
+                    let date = entry
+                        .opened_at
+                        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+                        .map(|d| d.format("%d.%m.%Y · %H:%M:%S UTC").to_string())
+                        .unwrap_or_default();
+                    (
+                        super::LibraryItem::from_storage(entry, self.settings.language),
+                        play,
+                        date,
+                    )
+                })
+                .collect();
+            self.send(Event::History { page, more, rows });
+        }
+    }
+
     fn publish_library(&self) {
+        self.publish_history(0);
         let language = self.settings.language;
         self.publish_collection();
         match self.storage.library_targets(1000) {
@@ -2798,6 +2899,9 @@ impl Worker {
 
     fn publish_resume(&self) {
         let language = self.settings.language;
+        if let Ok(hidden) = self.storage.hidden_titles() {
+            self.send(Event::HiddenTitles(hidden));
+        }
         match self.storage.resume_items(1000) {
             Ok(items) => self.send(Event::ResumeItems(
                 items
@@ -3068,6 +3172,7 @@ impl Worker {
                     title: record.title,
                     original_title: record.original_title,
                     year: record.year,
+                    aired_episodes: None,
                     rating_tenths: None,
                     runtime_minutes: None,
                     genres: Vec::new(),
@@ -3087,6 +3192,7 @@ impl Worker {
                     source_page: String::new(),
                 })
             });
+        self.publish_airings(target.media_id.as_str());
         self.episode = target.episode.map(snapshot_episode);
         self.episode_explicit = desktop && self.episode.is_some();
         self.send(Event::MediaSelected {
@@ -3107,11 +3213,12 @@ impl Worker {
             let cancel = cancel.clone();
             let cache = self.metadata.clone();
             let ratings = media.external_ratings.clone();
-            if desktop
-                && item.source.is_none()
-                && saved.is_none()
-                && media.external.imdb_id.is_none()
-            {
+            let missing_imdb = media.external.imdb_id.is_none();
+            if desktop {
+                self.detail_refresh = self.shutdown.child_token();
+                self.load_extras(&id);
+            }
+            if desktop && item.source.is_none() && saved.is_none() && missing_imdb {
                 // Older local snapshots have no external IDs. Restore the IMDb
                 // identity before the controller offers alternative releases.
                 if let Ok(details) = client
@@ -3253,6 +3360,7 @@ fn local_media(target: &PlaybackTarget, title: String) -> Media {
         title,
         original_title: None,
         year: None,
+        aired_episodes: None,
         rating_tenths: None,
         runtime_minutes: None,
         genres: Vec::new(),

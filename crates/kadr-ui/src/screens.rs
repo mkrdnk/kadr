@@ -210,7 +210,7 @@ impl KadrView {
     pub(super) fn library(&mut self, section: Section, cx: &mut Context<Self>) -> Div {
         let rows: Vec<_> = if section == Section::History {
             self.model
-                .library
+                .history
                 .iter()
                 .enumerate()
                 .filter_map(|(index, row)| row.has_history().then_some(index))
@@ -218,7 +218,24 @@ impl KadrView {
         } else {
             (0..self.model.collection.len()).collect()
         };
-        if rows.is_empty() {
+        let mut watchlist = Vec::new();
+        if section == Section::Library {
+            let local: std::collections::HashSet<_> = self
+                .model
+                .collection
+                .iter()
+                .map(|row| &row.media_id)
+                .collect();
+            watchlist.extend(
+                self.model
+                    .watchlist
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, media)| (!local.contains(&media.id)).then_some(i)),
+            );
+        }
+        let list_count = watchlist.len();
+        if rows.is_empty() && list_count == 0 {
             return div().size_full().child(
                 self.spatial_scroll(
                     div()
@@ -235,7 +252,7 @@ impl KadrView {
         }
 
         let slot = usize::from(section == Section::History);
-        let count = rows.len() + 2;
+        let count = rows.len() + list_count + 2;
         let scroll = self.library_scroll[slot]
             .get_or_insert_with(|| ListState::new(count, ListAlignment::Top, px(240.)));
         if scroll.item_count() != count {
@@ -255,7 +272,46 @@ impl KadrView {
                     } else if let Some(&row) = rows.get(index - 1) {
                         this.library_row(section, row, cx).mb_3()
                     } else {
-                        this.library_footer(section, cx)
+                        let offset = index - 1 - rows.len();
+                        if offset < list_count
+                            && let Some(media) = this.model.watchlist.get(watchlist[offset])
+                        {
+                            column()
+                                .when(offset == 0, |c| {
+                                    c.mt_4().mb_2().child(section_heading(
+                                        this.language().text("Посмотреть позже", "Watchlist"),
+                                    ))
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_3()
+                                        .items_center()
+                                        .child(this.button(
+                                            ("watchlist-open", offset),
+                                            media.title.clone(),
+                                            Command::Emit(UiEvent::OpenMedia(media.id.clone())),
+                                            false,
+                                            this.catalog_enabled(),
+                                            cx,
+                                        ))
+                                        .child(this.button(
+                                            ("watchlist-remove", offset),
+                                            this.language().text("Убрать", "Remove"),
+                                            Command::Emit(UiEvent::Mark {
+                                                id: media.id.clone(),
+                                                episodes: None,
+                                                value: false,
+                                            }),
+                                            false,
+                                            true,
+                                            cx,
+                                        )),
+                                )
+                                .mb_2()
+                        } else {
+                            this.library_footer(section, cx)
+                        }
                     };
                     this.spatial
                         .virtual_row(
@@ -338,22 +394,49 @@ impl KadrView {
                 |content| content.child(self.state_card(section, cx)),
             )
             .when(section == Section::History, |content| {
-                content.child(
-                    div()
-                        .text_size(px(10.))
-                        .text_color(rgb(palette.muted))
-                        .child(self.language().text(
-                            "Kadr сохраняет позицию просмотра во встроенном плеере и mpv.",
-                            "Kadr saves watch progress in the built-in player and mpv.",
-                        )),
-                )
+                let page = self.model.history_page;
+                content
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .when(page > 0, |bar| {
+                                bar.child(self.button(
+                                    "history-prev",
+                                    self.language().text("Назад", "Previous"),
+                                    Command::Emit(UiEvent::HistoryPage(page - 1)),
+                                    false,
+                                    true,
+                                    cx,
+                                ))
+                            })
+                            .when(self.model.history_more, |bar| {
+                                bar.child(self.button(
+                                    "history-next",
+                                    self.language().text("Далее", "Next"),
+                                    Command::Emit(UiEvent::HistoryPage(page + 1)),
+                                    false,
+                                    true,
+                                    cx,
+                                ))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(rgb(palette.muted))
+                            .child(self.language().text(
+                                "Kadr сохраняет позицию просмотра во встроенном плеере и mpv.",
+                                "Kadr saves watch progress in the built-in player and mpv.",
+                            )),
+                    )
             })
     }
 
     fn library_row(&self, section: Section, index: usize, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let (row, open) = if section == Section::History {
-            let row = &self.model.library[index];
+            let row = &self.model.history[index];
             (row, UiEvent::OpenLibrary(row.id.clone()))
         } else {
             let row = &self.model.collection[index];
@@ -457,18 +540,51 @@ impl KadrView {
                         self.model.can_open_resume(),
                         cx,
                     ))
-                    .when(section == Section::Library, |actions| {
-                        actions.child(
-                            self.button(
-                                ("remove-collection", index),
-                                self.language()
-                                    .text("Убрать из библиотеки", "Remove from library"),
-                                Command::Emit(UiEvent::RemoveCollection(row.id.clone())),
+                    .when(section == Section::History, |actions| {
+                        actions.when_some(row.opened_at, |actions, at| {
+                            actions.child(self.button(
+                                ("delete-play", index),
+                                self.language().text("Удалить запись", "Delete entry"),
+                                Command::Emit(UiEvent::DeletePlay(row.id.clone(), at)),
                                 false,
                                 true,
                                 cx,
-                            ),
-                        )
+                            ))
+                        })
+                    })
+                    .when(section == Section::Library, |actions| {
+                        actions
+                            .when(
+                                self.model.watchlist.iter().any(|m| m.id == row.media_id),
+                                |actions| {
+                                    actions.child(self.button(
+                                        ("unlist-local", index),
+                                        self.language().text(
+                                            "Убрать из списка просмотра",
+                                            "Remove from watchlist",
+                                        ),
+                                        Command::Emit(UiEvent::Mark {
+                                            id: row.media_id.clone(),
+                                            episodes: None,
+                                            value: false,
+                                        }),
+                                        false,
+                                        true,
+                                        cx,
+                                    ))
+                                },
+                            )
+                            .child(
+                                self.button(
+                                    ("remove-collection", index),
+                                    self.language()
+                                        .text("Убрать из библиотеки", "Remove from library"),
+                                    Command::Emit(UiEvent::RemoveCollection(row.id.clone())),
+                                    false,
+                                    true,
+                                    cx,
+                                ),
+                            )
                     })
                     .when(
                         section == Section::History

@@ -23,12 +23,16 @@ use crate::Result;
 
 #[cfg(target_os = "linux")]
 #[path = "rutracker_credentials/linux.rs"]
-mod platform;
+pub(crate) mod platform;
 #[cfg(target_os = "macos")]
 #[path = "rutracker_credentials/macos.rs"]
-mod platform;
+pub(crate) mod platform;
 
 const SERVICE: &str = "dev.kadr.Kadr";
+#[cfg(target_os = "linux")]
+const LABEL: &str = "kadr — RuTracker";
+#[cfg(target_os = "linux")]
+const DUPLICATE: &str = "duplicate RuTracker credentials";
 const ACCOUNT: &str = "rutracker";
 const HEADER: &[u8] = b"kadr-rutracker-v1\0";
 
@@ -40,7 +44,7 @@ pub struct Credentials {
 
 /// Loads the single saved account, or `None` if no item exists.
 pub fn load() -> Result<Option<Credentials>> {
-    platform::load()?.map(decode).transpose()
+    platform::load(ACCOUNT)?.map(decode).transpose()
 }
 
 /// Replaces the saved account's secret, including its username.
@@ -51,12 +55,12 @@ pub fn store(credentials: &Credentials) -> Result<()> {
 /// Rechecks user intent immediately before issuing the native write request.
 /// A request already handed to the operating system cannot be undone here.
 pub fn store_if(credentials: &Credentials, should_write: impl FnOnce() -> bool) -> Result<()> {
-    platform::store(&encode(credentials), should_write)
+    platform::store(ACCOUNT, &encode(credentials), should_write)
 }
 
 /// Deletes the saved account. Repeated calls succeed if the store is accessible.
 pub fn forget() -> Result<()> {
-    platform::forget()
+    platform::forget(ACCOUNT)
 }
 
 // A versioned, length-prefixed blob preserves arbitrary UTF-8 (including NUL)
@@ -85,18 +89,18 @@ fn decode(bytes: Vec<u8>) -> Result<Credentials> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-mod platform {
+pub(crate) mod platform {
     use super::*;
 
-    pub(super) fn load() -> Result<Option<Vec<u8>>> {
+    pub(crate) fn load(_: &str) -> Result<Option<Vec<u8>>> {
         Err(Error::CredentialStoreUnavailable)
     }
 
-    pub(super) fn store(_: &[u8], _: impl FnOnce() -> bool) -> Result<()> {
+    pub(crate) fn store(_: &str, _: &[u8], _: impl FnOnce() -> bool) -> Result<()> {
         Err(Error::CredentialStoreUnavailable)
     }
 
-    pub(super) fn forget() -> Result<()> {
+    pub(crate) fn forget(_: &str) -> Result<()> {
         Err(Error::CredentialStoreUnavailable)
     }
 }

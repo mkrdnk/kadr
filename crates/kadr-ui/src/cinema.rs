@@ -6,20 +6,150 @@ use gpui::{
 };
 
 use super::{
-    Command, DownloadState, KadrView, Language, MediaCard, MediaKind, Palette, ResumeAction,
+    Command, DownloadState, KadrView, Language, MediaCard, MediaKind, Palette, Popup, ResumeAction,
     ResumeRow, Section, SectionState, UiEvent, body, cards::poster_title, icon, section_heading,
     tonal_panel,
 };
 
-pub(super) const RESUME_CARD_WIDTH: f32 = 144.;
+const RECOMMENDATION_ROWS: usize = 4;
 
 impl KadrView {
+    fn personal_filters(&self, cx: &mut Context<Self>) -> Div {
+        let l = self.language();
+        div().mt_1().flex().flex_wrap().gap_1().children(
+            [
+                ("personal-all", l.text("Все", "All"), None),
+                (
+                    "personal-movies",
+                    l.text("Фильмы", "Movies"),
+                    Some(MediaKind::Movie),
+                ),
+                (
+                    "personal-shows",
+                    l.text("Сериалы", "TV Shows"),
+                    Some(MediaKind::Series),
+                ),
+            ]
+            .into_iter()
+            .map(|(id, label, kind)| {
+                self.choice(
+                    id,
+                    label,
+                    Command::RecommendationKind(kind),
+                    self.recommendation_kind == kind,
+                    true,
+                    cx,
+                )
+                .h(px(28.))
+                .px_2()
+                .text_size(px(12.))
+            }),
+        )
+    }
+
+    pub(super) fn check_popup(&mut self) {
+        if self.recommendations_expanded && self.personal_cards().0.is_empty() {
+            self.recommendations_expanded = false;
+            self.recommendation_kind = None;
+        }
+        if let Some(Popup::Card(media, true, _)) = &self.popup
+            && !self.personal_cards().0.iter().any(|m| m.id == media.id)
+        {
+            self.popup = None;
+        }
+    }
+
+    fn card_menu(
+        &self,
+        tile: Stateful<Div>,
+        card: ElementId,
+        media: &MediaCard,
+        personal: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let pointer = Box::new(media.clone());
+        let menu = Command::Popup(Some(Popup::Card(pointer.clone(), personal, None)));
+        let keyboard = menu.clone();
+        let tile = tile
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    view.run_command(
+                        &Command::Popup(Some(Popup::Card(
+                            pointer.clone(),
+                            personal,
+                            Some(event.position),
+                        ))),
+                        cx,
+                    );
+                }),
+            )
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                let key = &event.keystroke;
+                if !event.is_held
+                    && (key.key == "menu" || (key.key == "f10" && key.modifiers.shift))
+                {
+                    cx.stop_propagation();
+                    view.run_command(&keyboard, cx);
+                }
+            }));
+        // A paired directional controller has no secondary click.
+        let options = ElementId::from((ElementId::from("card-options"), media.id.clone()));
+        tile.when(self.spatial.remote_focus_on(&card, &options), |tile| {
+            tile.child(
+                self.button(
+                    options,
+                    self.language().text("Меню", "Menu"),
+                    menu,
+                    false,
+                    true,
+                    cx,
+                )
+                .absolute()
+                .top_2()
+                .right_2(),
+            )
+        })
+    }
+
+    fn personal_cards(&self) -> (Vec<&MediaCard>, bool) {
+        let mut cards: Vec<_> = self
+            .model
+            .recommendations
+            .iter()
+            .filter(|m| {
+                !self.model.watched.contains_key(&m.id)
+                    && !self.model.dismissed.contains(&m.id)
+                    && !self.model.hidden_titles.contains(&m.id)
+            })
+            .collect();
+        let mixed = cards.iter().any(|m| m.kind == MediaKind::Movie)
+            && cards.iter().any(|m| m.kind == MediaKind::Series);
+        if mixed && let Some(kind) = self.recommendation_kind {
+            cards.retain(|m| m.kind == kind);
+        }
+        (cards, mixed)
+    }
+
     pub(super) fn home(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let layout = Layout::new(width);
         let resume = &self.model.resume;
         let mut home = page(palette, layout);
-        if self.catalog_enabled()
+        let full = self.recommendations_expanded && self.catalog_enabled();
+        if full {
+            home = home.child(div().flex().child(self.button(
+                "back-personal",
+                self.language().text("‹ Главная", "‹ Home"),
+                Command::ToggleRecommendations,
+                false,
+                true,
+                cx,
+            )));
+        }
+        if !full
+            && self.catalog_enabled()
             && self.modal_from.is_none()
             && !self.search.quick_open
             && let Some(inputs) = &self.inputs
@@ -51,18 +181,85 @@ impl KadrView {
                     })),
             );
         }
-        let home = home
-            .when_some(resume.first(), |home, row| {
-                home.child(self.cinema_hero(layout.inner, row, cx))
-            })
-            .when_some(self.resume_undo(cx), |home, undo| home.child(undo))
-            .when(resume.len() > 1, |home| {
-                home.child(self.resume_rail(&resume[1..], layout.inner, cx))
-            });
+        let home = home.when(!full, |home| {
+            let mut home = home;
+            if let Some(latest) = resume.first() {
+                home = home.child(self.cinema_hero(layout.inner, latest, cx));
+            }
+            home = home.children(self.resume_undo(cx));
+            let remaining = resume.get(1..).unwrap_or_default();
+            let next = if self.catalog_enabled() {
+                self.remaining_episodes()
+            } else {
+                Vec::new()
+            };
+            if remaining.is_empty() && next.is_empty() {
+                home
+            } else {
+                home.child(self.resume_rail(remaining, next, layout, cx))
+            }
+        });
         if !self.catalog_enabled() {
             return home
                 .child(self.local_home_actions(cx))
                 .children(self.home_downloads(layout, cx));
+        }
+        let (cards, mixed) = self.personal_cards();
+        let language = self.language();
+        let mut home = home;
+        if !cards.is_empty() {
+            let limit = if full {
+                cards.len()
+            } else {
+                RECOMMENDATION_ROWS * layout.columns
+            };
+            home = home.child(
+                div()
+                    .id("personal")
+                    .mt(px(27.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_between()
+                            .items_center()
+                            .gap_2()
+                            .child(section_heading(
+                                language.text("Рекомендации для вас", "Recommended for you"),
+                            ))
+                            .when(!full, |header| {
+                                header.child(self.button(
+                                    "personal-more",
+                                    language.text("Все ›", "See all ›"),
+                                    Command::ToggleRecommendations,
+                                    false,
+                                    true,
+                                    cx,
+                                ))
+                            }),
+                    )
+                    .when(mixed, |shelf| shelf.child(self.personal_filters(cx)))
+                    .child(
+                        div()
+                            .mt_3()
+                            .grid()
+                            .grid_cols(layout.columns as u16)
+                            .gap(px(14.))
+                            .children(cards.into_iter().take(limit).map(|media| {
+                                self.catalog_tile(
+                                    media,
+                                    layout.card_width(),
+                                    true,
+                                    UiEvent::OpenMedia(media.id.clone()),
+                                    true,
+                                    cx,
+                                )
+                            })),
+                    ),
+            );
+        }
+        if full {
+            return home;
         }
         home.when(!self.model.movies.is_empty(), |home| {
             home.child(self.cinema_row(
@@ -202,7 +399,7 @@ impl KadrView {
             )))
     }
 
-    fn cinema_hero(&self, width: f32, row: &ResumeRow, cx: &mut Context<Self>) -> Div {
+    fn cinema_hero(&self, width: f32, row: &ResumeRow, cx: &mut Context<Self>) -> Stateful<Div> {
         let palette = self.palette;
         let poster = row.poster_url.as_deref();
         let backdrop = self.backdrop_source(&row.media_id, None, poster);
@@ -211,6 +408,7 @@ impl KadrView {
         let enabled = self.model.can_open_resume();
         let progress_width = (width - 48.).clamp(1., 280.);
         div()
+            .id("cinema-hero")
             .relative()
             .mt_4()
             .min_h(px(240.))
@@ -247,21 +445,14 @@ impl KadrView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(resume_title(row)),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(self.button(
-                                "cinema-hero-action",
-                                resume_action(self.language(), row),
-                                Command::Emit(event),
-                                true,
-                                enabled,
-                                cx,
-                            ))
-                            .child(self.resume_hide(row, cx)),
-                    )
+                    .child(div().flex().flex_wrap().gap_2().child(self.button(
+                        "cinema-hero-action",
+                        resume_action(self.language(), row),
+                        Command::Emit(event),
+                        true,
+                        enabled,
+                        cx,
+                    )))
                     .when_some(measured_progress(row), |hero, (position, duration)| {
                         hero.child(
                             div()
@@ -315,13 +506,14 @@ impl KadrView {
                         ))
                     }),
             )
+            .map(|hero| self.card_menu(hero, "cinema-hero-action".into(), &row.card(), false, cx))
     }
 
     pub(super) fn reveal_resume_focus(&mut self, window: &Window) {
         let focused = self.model.resume.iter().skip(1).position(|row| {
             self.resume_focus
                 .get(&row.media_id)
-                .is_some_and(|(play, hide)| play.is_focused(window) || hide.is_focused(window))
+                .is_some_and(|play| play.is_focused(window))
         });
         if focused != self.resume_focused
             && let Some(index) = focused
@@ -331,34 +523,78 @@ impl KadrView {
         self.resume_focused = focused;
     }
 
-    fn resume_rail(&self, rows: &[ResumeRow], width: f32, cx: &mut Context<Self>) -> Div {
-        let card_width = RESUME_CARD_WIDTH.min(width);
-        let overflows = rows.len() as f32 * (card_width + 12.) - 12. > width;
+    fn remaining_episodes(&self) -> Vec<&(MediaCard, u16, u16)> {
+        let mut seen: std::collections::HashSet<_> = self
+            .model
+            .resume
+            .iter()
+            .map(|r| r.media_id.as_str())
+            .collect();
+        self.model
+            .upcoming
+            .iter()
+            .filter(|(media, s, e)| {
+                !self.model.hidden_titles.contains(&media.id)
+                    && !self.watched(&media.id, Some((*s, *e)))
+                    && seen.insert(media.id.as_str())
+            })
+            .collect()
+    }
+
+    fn resume_rail(
+        &self,
+        rows: &[ResumeRow],
+        next: Vec<&(MediaCard, u16, u16)>,
+        layout: Layout,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let card_width = layout.card_width();
+        let overflows = rows.len() + next.len() > layout.columns;
+        let heading = self.model.resume.is_empty();
+        let palette = self.palette;
         div()
-            .mt_4()
-            .when(overflows, |rail| {
+            .mt(px(if heading { 27. } else { 16. }))
+            .when(heading || overflows, |rail| {
                 rail.child(
                     div()
                         .flex()
+                        .flex_wrap()
+                        .items_center()
                         .justify_end()
                         .gap_2()
-                        .mb_2()
-                        .child(self.choice(
-                            "resume-scroll-left",
-                            self.language().text("Левее", "Scroll left"),
-                            Command::ScrollResume(-1),
-                            false,
-                            true,
-                            cx,
-                        ))
-                        .child(self.choice(
-                            "resume-scroll-right",
-                            self.language().text("Правее", "Scroll right"),
-                            Command::ScrollResume(1),
-                            false,
-                            true,
-                            cx,
-                        )),
+                        .mb_3()
+                        .when(heading, |header| {
+                            header.child(
+                                section_heading(
+                                    self.language()
+                                        .text("Продолжить просмотр", "Continue watching"),
+                                )
+                                .mr_auto(),
+                            )
+                        })
+                        .when(overflows, |header| {
+                            header.child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(self.choice(
+                                        "resume-scroll-left",
+                                        self.language().text("Левее", "Scroll left"),
+                                        Command::ScrollResume(-1),
+                                        false,
+                                        true,
+                                        cx,
+                                    ))
+                                    .child(self.choice(
+                                        "resume-scroll-right",
+                                        self.language().text("Правее", "Scroll right"),
+                                        Command::ScrollResume(1),
+                                        false,
+                                        true,
+                                        cx,
+                                    )),
+                            )
+                        }),
                 )
             })
             .child(
@@ -369,7 +605,7 @@ impl KadrView {
                         .min_w_0()
                         .flex()
                         .items_start()
-                        .gap_3()
+                        .gap(px(14.))
                         .overflow_x_scroll()
                         .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                             let direction = match event.keystroke.key.as_str() {
@@ -380,83 +616,106 @@ impl KadrView {
                             cx.stop_propagation();
                             this.run_command(&Command::ScrollResume(direction), cx);
                         }))
-                        .children(rows.iter().map(|row| self.resume_card(row, card_width, cx))),
+                        .children(rows.iter().map(|row| self.resume_card(row, card_width, cx)))
+                        .children(next.into_iter().map(|(media, s, e)| {
+                            let card = self
+                                .catalog_tile(
+                                    media,
+                                    (card_width - 2.).max(1.),
+                                    false,
+                                    UiEvent::OpenMedia(media.id.clone()),
+                                    false,
+                                    cx,
+                                )
+                                .w(px(card_width))
+                                .flex_shrink_0();
+                            let mut label = format!("S{s:02}E{e:02}");
+                            if let Some(ep) = media.episodes.iter().find(|row| {
+                                (row.season, row.number) == (*s, *e) && !row.title.is_empty()
+                            }) {
+                                label.push_str(" · ");
+                                label.push_str(&ep.title);
+                            }
+                            card.child(
+                                div()
+                                    .mt_1()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(palette.muted))
+                                    .child(label),
+                            )
+                        })),
                     &self.resume_scroll,
                 ),
             )
     }
 
-    pub(super) fn resume_card(&self, row: &ResumeRow, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn resume_card(
+        &self,
+        row: &ResumeRow,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let palette = self.palette;
         let poster_width = (width - 2.).max(1.);
         let event = row.open_event();
         let enabled = self.model.can_open_resume();
-        let kind = if row.episode.is_some() {
-            MediaKind::Series
-        } else {
-            MediaKind::Movie
-        };
+        let kind = row.kind();
         let focus = self.resume_focus.get(&row.media_id);
+        let card_id = ElementId::from((ElementId::from("resume-card"), row.media_id.clone()));
         div()
+            .id((ElementId::from("resume-tile"), row.media_id.clone()))
+            .relative()
             .w(px(width))
             .flex_shrink_0()
             .flex()
             .flex_col()
             .gap_1()
             .child(
-                self.poster_action(
-                    (ElementId::from("resume-card"), row.media_id.clone()),
-                    Command::Emit(event),
-                    enabled,
-                    cx,
-                )
-                // Measure wrapped captions at their final width when sizing the rail.
-                .w(px(width))
-                .flex()
-                .flex_col()
-                .flex_shrink_0()
-                .when_some(focus.filter(|_| enabled), |card, (play, _)| {
-                    card.track_focus(play)
-                })
-                .child(self.poster_image(
-                    &row.media_id,
-                    row.poster_url.as_deref(),
-                    kind,
-                    poster_width,
-                ))
-                // Give GPUI's ellipsis measurement the poster width during intrinsic layout.
-                .child(poster_title(row.title.clone()).w(px(poster_width)).mt_2())
-                .when_some(row.episode, |card, episode| {
-                    card.child(
+                self.poster_action(card_id.clone(), Command::Emit(event), enabled, cx)
+                    // Measure wrapped captions at their final width when sizing the rail.
+                    .w(px(width))
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .when_some(focus.filter(|_| enabled), |card, play| {
+                        card.track_focus(play)
+                    })
+                    .child(
+                        self.poster_image(
+                            &row.media_id,
+                            row.poster_url.as_deref(),
+                            kind,
+                            poster_width,
+                        )
+                        .relative()
+                        .when_some(
+                            measured_progress(row),
+                            |poster, (position, duration)| {
+                                poster.child(poster_progress(
+                                    palette,
+                                    position as f32 / duration as f32,
+                                ))
+                            },
+                        ),
+                    )
+                    // Give GPUI's ellipsis measurement the poster width during intrinsic layout.
+                    .child(poster_title(row.title.clone()).w(px(poster_width)).mt_2())
+                    .when_some(row.episode, |card, episode| {
+                        card.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(palette.muted))
+                                .child(episode_label(episode)),
+                        )
+                    })
+                    .child(
                         div()
                             .text_xs()
                             .text_color(rgb(palette.muted))
-                            .child(episode_label(episode)),
-                    )
-                })
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(palette.muted))
-                        .child(resume_caption(self.language(), row)),
-                ),
+                            .child(resume_caption(self.language(), row)),
+                    ),
             )
-            .child(
-                self.resume_hide(row, cx)
-                    .flex_shrink_0()
-                    .when_some(focus, |button, (_, hide)| button.track_focus(hide)),
-            )
-    }
-
-    fn resume_hide(&self, row: &ResumeRow, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.choice(
-            (ElementId::from("resume-hide"), row.media_id.clone()),
-            self.language().text("Скрыть", "Hide"),
-            Command::Emit(row.hide_event()),
-            false,
-            true,
-            cx,
-        )
+            .map(|tile| self.card_menu(tile, card_id, &row.card(), false, cx))
     }
 
     pub(super) fn resume_undo(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -471,7 +730,11 @@ impl KadrView {
                 .gap_2()
                 .child(body(
                     palette,
-                    crate::localized_format!(self.language(), "Скрыто: {title}", "Hidden: {title}"),
+                    crate::localized_format!(
+                        self.language(),
+                        "Просмотр прекращён: {title}",
+                        "Dropped: {title}"
+                    ),
                 ))
                 .child(
                     self.button(
@@ -572,28 +835,117 @@ impl KadrView {
         event: UiEvent,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        self.catalog_tile(media, width, show_kind, event, false, cx)
+    }
+
+    pub(super) fn poster_watched(&self, media: &MediaCard) -> bool {
+        if media.kind == MediaKind::Movie {
+            return self.watched(&media.id, None);
+        }
+        let Some(seen) = self.model.watched.get(&media.id) else {
+            return false;
+        };
+        if self.model.airing_id == media.id
+            && let Some(aired) = &self.model.aired
+        {
+            let mut regular = aired.iter().filter(|(s, e)| *s > 0 && *e > 0).peekable();
+            return regular.peek().is_some() && regular.all(|key| seen.contains(&Some(*key)));
+        }
+        media.aired_episodes.is_some_and(|total| {
+            total > 0
+                && seen
+                    .iter()
+                    .flatten()
+                    .filter(|(s, e)| *s > 0 && *e > 0)
+                    .count()
+                    == total as usize
+        })
+    }
+
+    fn catalog_tile(
+        &self,
+        media: &MediaCard,
+        width: f32,
+        show_kind: bool,
+        event: UiEvent,
+        personal: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let palette = self.palette;
-        let enabled = self.accepts(&event);
-        self.poster_action(
-            (ElementId::from("cinema-card"), media.id.clone()),
-            Command::Emit(event),
-            enabled,
-            cx,
-        )
-        .child(self.cinema_poster(media, width))
-        .child(poster_title(media.title.clone()).mt_2())
-        .when_some(
-            card_metadata(self.language(), media, show_kind),
-            |card, metadata| {
-                card.child(
-                    div()
-                        .mt_1()
-                        .text_size(px(10.))
-                        .text_color(rgb(palette.muted))
-                        .child(metadata),
+        let watched = self.poster_watched(media);
+        let dimmed = watched || self.model.hidden_titles.contains(&media.id);
+        let listed = self.model.watchlist.iter().any(|m| m.id == media.id);
+        let progress = self
+            .model
+            .resume
+            .iter()
+            .find(|r| r.media_id == media.id)
+            .and_then(|r| match r.action {
+                ResumeAction::Continue { position, duration } => {
+                    super::screens::measured_fraction(Some(position), duration)
+                }
+                _ => None,
+            });
+        let card = self
+            .poster_action(
+                (ElementId::from("cinema-card"), media.id.clone()),
+                Command::Emit(event.clone()),
+                self.accepts(&event),
+                cx,
+            )
+            .child(
+                self.cinema_poster(media, width)
+                    .relative()
+                    .when(dimmed, |poster| {
+                        poster.child(div().absolute().inset_0().rounded_md().bg(rgba(0x00000073)))
+                    })
+                    .when(watched || listed, |poster| {
+                        poster.child(
+                            div()
+                                .absolute()
+                                .top_2()
+                                .left_2()
+                                .flex()
+                                .gap_1()
+                                .rounded_md()
+                                .bg(rgba(0x000000cc))
+                                .p_1()
+                                .when(watched, |badge| badge.child(icon("check", 15., 0xffffff)))
+                                .when(listed, |badge| {
+                                    badge.child(icon("bookmark-solid", 15., 0xffffff))
+                                }),
+                        )
+                    })
+                    .when_some(progress, |poster, value| {
+                        poster.child(poster_progress(palette, value))
+                    }),
+            )
+            .child(poster_title(media.title.clone()).mt_2())
+            .when_some(
+                card_metadata(self.language(), media, show_kind),
+                |card, metadata| {
+                    card.child(
+                        div()
+                            .mt_1()
+                            .text_size(px(10.))
+                            .text_color(rgb(palette.muted))
+                            .child(metadata),
+                    )
+                },
+            );
+        div()
+            .id((ElementId::from("tile"), media.id.clone()))
+            .relative()
+            .child(card)
+            .when(media.id.starts_with("trakt:"), |tile| {
+                self.card_menu(
+                    tile,
+                    (ElementId::from("cinema-card"), media.id.clone()).into(),
+                    media,
+                    personal,
+                    cx,
                 )
-            },
-        )
+            })
     }
 
     pub(super) fn cinema_poster(&self, media: &MediaCard, width: f32) -> Div {
@@ -723,6 +1075,16 @@ fn card_metadata(language: Language, media: &MediaCard, show_kind: bool) -> Opti
     }
 }
 
+fn poster_progress(palette: Palette, fraction: f32) -> Div {
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .h(px(3.))
+        .w(gpui::relative(fraction))
+        .bg(rgb(palette.accent))
+}
+
 fn measured_progress(row: &ResumeRow) -> Option<(u64, u64)> {
     match row.action {
         ResumeAction::Continue {
@@ -827,6 +1189,7 @@ mod tests {
             original_title: None,
             year,
             rating_tenths,
+            aired_episodes: None,
             external_ratings: vec![],
             runtime_minutes: None,
             genres: vec![],
@@ -838,6 +1201,164 @@ mod tests {
             episodes: vec![],
             attribution: crate::UiText::default(),
         }
+    }
+
+    #[test]
+    fn poster_completion_requires_every_regular_episode() {
+        let mut view = KadrView::new();
+        let mut card = media("show", None, None);
+        card.kind = MediaKind::Series;
+        view.model
+            .watched
+            .insert(card.id.clone(), [Some((0, 1)), Some((1, 1))].into());
+        assert!(!view.poster_watched(&card));
+        card.aired_episodes = Some(2);
+        assert!(!view.poster_watched(&card));
+        view.model
+            .watched
+            .get_mut(&card.id)
+            .unwrap()
+            .insert(Some((1, 2)));
+        assert!(view.poster_watched(&card));
+        view.model.airing_id = card.id.clone();
+        view.model.aired = Some([(1, 1), (1, 3)].into());
+        assert!(!view.poster_watched(&card));
+        view.model.aired = Some([(0, 2), (1, 1), (1, 2)].into());
+        assert!(view.poster_watched(&card));
+        let movie = media("movie", None, None);
+        assert!(!view.poster_watched(&movie));
+        view.model.watched.insert(movie.id.clone(), [None].into());
+        assert!(view.poster_watched(&movie));
+    }
+
+    #[test]
+    fn resume_menu_can_open_trakt_titles_outside_the_catalog() {
+        let mut view = KadrView::new();
+        let action = ResumeAction::Continue {
+            position: 13,
+            duration: Some(60),
+        };
+        let mut movie = row("trakt:movie:123", action);
+        movie.title = "Movie".into();
+        movie.poster_url = Some("https://example.org/poster.jpg".into());
+        let mut episode = row("trakt:show:56", action);
+        episode.episode = Some((2, 3));
+        episode.id = "trakt:show:56@2:3".into();
+        view.model.resume = vec![movie, episode, row("file:1", action)];
+        for (row, kind) in view
+            .model
+            .resume
+            .iter()
+            .zip([MediaKind::Movie, MediaKind::Series])
+        {
+            assert!(row.is_trakt_title());
+            let card = row.card();
+            assert_eq!(card.kind, kind);
+            assert_eq!(card.id, row.media_id);
+            assert_eq!(card.poster_url, row.poster_url);
+            assert_eq!(view.model.media_title(&card.id), Some(row.title.as_str()));
+            assert!(view.accepts(&UiEvent::OpenMedia(card.id)));
+            assert!(view.accepts(&row.open_event()));
+        }
+        assert!(!view.model.resume[2].is_trakt_title());
+        assert!(!view.accepts(&UiEvent::OpenMedia("file:1".into())));
+        view.model.resume.clear();
+        assert!(!view.accepts(&UiEvent::OpenMedia("trakt:movie:123".into())));
+    }
+
+    #[test]
+    fn drop_only_applies_to_started_titles_and_hides_cached_next_episodes() {
+        let mut view = KadrView::new();
+        let show = "trakt:show:56";
+        let movie = "trakt:movie:1";
+        let drop_event = |id: &str| UiEvent::SetResumeHidden {
+            media_id: id.to_owned(),
+            hidden: true,
+        };
+        assert!(!view.accepts(&drop_event(movie)));
+        assert!(!view.accepts(&drop_event(show)));
+        view.model.resume.push(row(
+            movie,
+            ResumeAction::Continue {
+                position: 13,
+                duration: None,
+            },
+        ));
+        view.model.upcoming.push((media(show, None, None), 1, 2));
+        assert!(view.accepts(&drop_event(movie)));
+        assert!(view.accepts(&drop_event(show)));
+        view.model.hidden_titles.insert(show.into());
+        assert!(!view.accepts(&drop_event(show)));
+        assert!(view.remaining_episodes().is_empty());
+        assert!(view.accepts(&UiEvent::SetResumeHidden {
+            media_id: show.into(),
+            hidden: false
+        }));
+    }
+
+    #[test]
+    fn continue_watching_excludes_the_banner_other_resumes_and_duplicate_episodes() {
+        let mut view = KadrView::new();
+        let action = ResumeAction::Continue {
+            position: 30,
+            duration: Some(60),
+        };
+        view.model.resume = vec![row("banner", action), row("partial", action)];
+        view.model.upcoming = ["banner", "partial", "watched", "next", "next"]
+            .into_iter()
+            .map(|id| {
+                let mut show = media(id, None, None);
+                show.kind = MediaKind::Series;
+                (show, 1, 2)
+            })
+            .collect();
+        view.model
+            .watched
+            .insert("watched".into(), [Some((1, 2))].into());
+        let next = view.remaining_episodes();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].0.id, "next");
+    }
+
+    #[test]
+    fn personal_filter_hides_watched_and_keeps_remaining_category_visible() {
+        let mut view = KadrView::new();
+        let mut show = media("show", None, None);
+        show.kind = MediaKind::Series;
+        view.model.recommendations = vec![media("movie", None, None), show];
+        view.popup = Some(Popup::Card(
+            Box::new(view.model.recommendations[1].clone()),
+            true,
+            None,
+        ));
+        view.model.dismissed.insert("show".into());
+        view.check_popup();
+        assert!(view.popup.is_none());
+        assert_eq!(view.personal_cards().0.len(), 1);
+        view.model.dismissed.clear();
+        view.recommendation_kind = Some(MediaKind::Movie);
+        let (cards, mixed) = view.personal_cards();
+        assert!(mixed);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].id, "movie");
+        view.model
+            .watched
+            .entry("movie".into())
+            .or_default()
+            .insert(None);
+        let (cards, mixed) = view.personal_cards();
+        assert!(!mixed);
+        assert_eq!(cards[0].id, "show");
+        view.model
+            .watched
+            .entry("show".into())
+            .or_default()
+            .insert(Some((1, 1)));
+        assert!(view.personal_cards().0.is_empty());
+        view.recommendations_expanded = true;
+        view.check_popup();
+        assert!(!view.recommendations_expanded);
+        assert!(view.recommendation_kind.is_none());
     }
 
     #[test]

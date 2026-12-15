@@ -10,7 +10,7 @@ use crate::{
     snapshots::link_source_row,
 };
 
-pub const SCHEMA_VERSION: i64 = 22;
+pub const SCHEMA_VERSION: i64 = 26;
 
 /// Synchronous connection, intended to be owned by one background worker.
 /// No raw connection is exposed, so writes always pass validation.
@@ -261,10 +261,7 @@ impl Storage {
             link_source_row(&transaction, target, source_id, false, None)?;
         }
         if explicit_launch && media_changed != 0 {
-            transaction.execute(
-                "DELETE FROM resume_hidden WHERE media_id = ?1",
-                [target.media_id.as_str()],
-            )?;
+            crate::resume::change_hidden(&transaction, target.media_id.as_str(), false, false)?;
         }
         transaction.commit()?;
         Ok(())
@@ -463,6 +460,11 @@ impl Storage {
         transaction.execute("DELETE FROM playback_progress", [])?;
         transaction.execute("DELETE FROM resume_eof", [])?;
         transaction.execute("DELETE FROM target_history", [])?;
+        transaction.execute(
+            "DELETE FROM plays WHERE owner=(SELECT owner FROM trakt_session)",
+            [],
+        )?;
+        transaction.execute("DELETE FROM trakt_queue WHERE owner=(SELECT owner FROM trakt_session) AND kind IN ('start','pause','stop','watch','unwatch')",[])?;
         // Keep episode selections only for favorites. Saved copies need only
         // their own paths, not private origin URLs or torrent paths.
         transaction.execute(
@@ -873,6 +875,28 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     if version < 22 {
         crate::app_state::migrate_main_window_size(&transaction)?;
         transaction.pragma_update(None, "user_version", 22)?;
+    }
+    if version < 23 {
+        crate::trakt::migrate(&transaction)?;
+        transaction.pragma_update(None, "user_version", 23)?;
+    }
+    if version < 24 {
+        crate::trakt::recover_plays(&transaction)?;
+        transaction.pragma_update(None, "user_version", 24)?;
+    }
+    if version < 25 {
+        transaction.execute_batch("
+            CREATE TABLE IF NOT EXISTS trakt_ratings(owner TEXT,media_id TEXT,score INTEGER NOT NULL CHECK(score BETWEEN 1 AND 10), at INTEGER NOT NULL, synced INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(owner,media_id));
+            CREATE TABLE IF NOT EXISTS trakt_dismissed(owner TEXT,media_id TEXT,PRIMARY KEY(owner,media_id));")?;
+        transaction.pragma_update(None, "user_version", 25)?;
+    }
+    if version < 26 {
+        transaction.execute_batch("
+            CREATE TABLE IF NOT EXISTS trakt_options(singleton INTEGER PRIMARY KEY CHECK(singleton=1),history INTEGER,progress INTEGER,scrobble INTEGER,watchlist INTEGER,ratings INTEGER,recommendations INTEGER);
+            INSERT OR IGNORE INTO trakt_options VALUES(1,1,1,1,1,1,1);
+            CREATE INDEX IF NOT EXISTS plays_by_date ON plays(owner,at DESC);
+            CREATE TABLE IF NOT EXISTS trakt_removals(operation INTEGER PRIMARY KEY REFERENCES trakt_queue(id) ON DELETE CASCADE,remote INTEGER);")?;
+        transaction.pragma_update(None, "user_version", 26)?;
     }
     if version < 1 {
         write_settings(&transaction, &Settings::default())?;

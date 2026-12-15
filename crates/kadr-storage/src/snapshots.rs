@@ -191,7 +191,7 @@ impl Storage {
         Ok(())
     }
 
-    fn write_media(connection: &Connection, media: &MediaRecord) -> Result<()> {
+    pub(crate) fn write_media(connection: &Connection, media: &MediaRecord) -> Result<()> {
         media.validate()?;
         connection.execute(
             "INSERT INTO media_records
@@ -546,7 +546,7 @@ impl Storage {
         Ok(item)
     }
 
-    fn load_library_target(&self, target: &PlaybackTarget) -> Result<LibraryItem> {
+    pub(crate) fn load_library_target(&self, target: &PlaybackTarget) -> Result<LibraryItem> {
         self.load_target_snapshot(target)
     }
 
@@ -561,7 +561,16 @@ impl Storage {
             });
         let history = self.target_history(target)?;
         let progress = self.load_progress(target)?;
-        let source = if let Some(progress) = &progress {
+        let source = if progress
+            .as_ref()
+            .is_some_and(|p| p.source_id.as_str() == "trakt:progress")
+            || (progress.is_none()
+                && history
+                    .as_ref()
+                    .is_some_and(|h| h.source_id.as_str() == "trakt:history"))
+        {
+            self.source_for_target(target)?
+        } else if let Some(progress) = &progress {
             self.source_for_progress(progress)?
         } else if let Some(history) = &history {
             // A prelaunch selection must not reinterpret a previous open.

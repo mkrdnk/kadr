@@ -45,16 +45,72 @@ pub(crate) fn migrate(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
-impl Storage {
-    pub fn set_resume_hidden(&mut self, media_id: &MediaId, hidden: bool) -> Result<()> {
-        self.connection.execute(
-            if hidden {
-                "INSERT INTO resume_hidden(media_id) VALUES (?1) ON CONFLICT DO NOTHING"
-            } else {
-                "DELETE FROM resume_hidden WHERE media_id = ?1"
-            },
-            [media_id.as_str()],
+// Keep the local shelf and its outbound change in one transaction. Explicit
+// playback also restores a dropped show, but supplies its own movie progress.
+pub(crate) fn change_hidden(tx: &Connection, id: &str, hidden: bool, undo: bool) -> Result<()> {
+    if hidden {
+        tx.execute(
+            "INSERT OR IGNORE INTO library(media_id,favorite) VALUES(?,0)",
+            [id],
         )?;
+        if tx.execute("INSERT OR IGNORE INTO resume_hidden VALUES(?)", [id])? == 0 {
+            return Ok(());
+        }
+    } else if tx.execute("DELETE FROM resume_hidden WHERE media_id=?", [id])? == 0 {
+        return Ok(());
+    }
+    let show = id.starts_with("trakt:show:");
+    if !show && !id.starts_with("trakt:movie:") {
+        return Ok(());
+    }
+    tx.execute(
+        "DELETE FROM trakt_queue WHERE owner=(SELECT owner FROM trakt_session WHERE connected)
+        AND media_id=? AND kind IN ('drop','undrop','clear_playback')",
+        [id],
+    )?;
+    if hidden {
+        tx.execute(
+            "DELETE FROM trakt_queue WHERE owner=(SELECT owner FROM trakt_session WHERE connected)
+            AND media_id=? AND (kind IN ('start','pause') OR (kind='stop' AND percent<80))",
+            [id],
+        )?;
+    }
+    if show || hidden {
+        let kind = match (show, hidden) {
+            (false, _) => "clear_playback",
+            (true, true) => "drop",
+            (true, false) => "undrop",
+        };
+        tx.execute(
+            "INSERT INTO trakt_queue(owner,media_id,season,episode,kind,at,percent)
+            SELECT owner,?,-1,-1,?,unixepoch(),0 FROM trakt_session WHERE connected",
+            params![id, kind],
+        )?;
+    } else if undo {
+        tx.execute("INSERT INTO trakt_queue(owner,media_id,season,episode,kind,at,percent)
+            SELECT owner,media_id,-1,-1,'pause',unixepoch(),100.0*position_seconds/duration_seconds
+            FROM playback_progress CROSS JOIN trakt_session WHERE connected AND media_id=? AND season=-1
+            AND NOT completed AND position_seconds>0 AND duration_seconds>position_seconds",[id])?;
+    }
+    Ok(())
+}
+
+impl Storage {
+    pub fn hidden_titles(&self) -> Result<std::collections::HashSet<String>> {
+        let mut query = self
+            .connection
+            .prepare("SELECT media_id FROM resume_hidden")?;
+        Ok(query
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_resume_hidden(&mut self, media_id: &MediaId, hidden: bool) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        change_hidden(&tx, media_id.as_str(), hidden, !hidden)?;
+        tx.commit()?;
         Ok(())
     }
 

@@ -20,6 +20,7 @@ fn movie(id: u64) -> Media {
         original_title: Some("Original title".into()),
         year: Some(2001),
         external: Default::default(),
+        aired_episodes: None,
         rating_tenths: Some(83),
         runtime_minutes: Some(90),
         genres: vec!["drama".into()],

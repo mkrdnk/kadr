@@ -99,6 +99,9 @@ pub struct Media {
     /// Missing in older snapshots; absence does not mean a negative ID match.
     #[serde(default)]
     pub external: ExternalMetadata,
+    /// Number of aired regular episodes, if the provider reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aired_episodes: Option<u32>,
     /// Provider-reported score out of ten, rounded to one decimal (0–100).
     /// None means absent or unsupported; never inferred from popularity or search rank.
     #[serde(default)]

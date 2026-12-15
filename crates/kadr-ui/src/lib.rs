@@ -76,6 +76,9 @@ const CATALOG_NOT_LOADED: UiText =
 /// acknowledge requested setting changes using the setters after persistence.
 #[derive(Default)]
 pub struct KadrView {
+    popup: Option<Popup>,
+    recommendation_kind: Option<MediaKind>,
+    recommendations_expanded: bool,
     model: ShellModel,
     language: Language,
     palette: Palette,
@@ -107,7 +110,7 @@ pub struct KadrView {
     remembered_episodes: std::collections::HashMap<String, (u16, u16)>,
     search: search::Search,
     resume_scroll: ScrollHandle,
-    resume_focus: std::collections::HashMap<String, (FocusHandle, FocusHandle)>,
+    resume_focus: std::collections::HashMap<String, FocusHandle>,
     resume_focused: Option<usize>,
     resume_undo_focus: Option<FocusHandle>,
     focus_resume_undo: bool,
@@ -130,14 +133,27 @@ pub struct KadrView {
 
 impl EventEmitter<UiEvent> for KadrView {}
 
+#[derive(Clone, PartialEq)]
+enum Popup {
+    Card(Box<MediaCard>, bool, Option<gpui::Point<gpui::Pixels>>),
+    CardRating(Box<MediaCard>),
+    Confirm(Box<UiEvent>),
+    Ratings,
+    Rate,
+}
+
 #[derive(Clone)]
 enum Command {
+    Popup(Option<Popup>),
+    ConfirmRemoval,
     Navigate(Section),
     Emit(UiEvent),
     Search,
     RetrySearch,
     OpenSearch,
     HomeSearch,
+    RecommendationKind(Option<MediaKind>),
+    ToggleRecommendations,
     OpenSource,
     ToggleSidebar,
     CloseOverlay,
@@ -152,6 +168,7 @@ enum Command {
     SetDetailResolution(Option<Option<String>>),
     SetDetailLanguage(Option<Option<String>>),
     SetDetailSubtitlesOff(Option<bool>),
+    CardAction(detail::CardAction),
     WatchDetail,
     WatchDetailFromStart,
     SourceQuality(SourceQuality),
@@ -303,7 +320,8 @@ impl KadrView {
     }
 
     fn modal_active(&self) -> bool {
-        self.search.quick_open
+        self.card_dialog_open()
+            || self.search.quick_open
             || self.modal_from.is_some()
             || self.download_removal.is_some()
             || self.download_dialog.is_some()
@@ -393,6 +411,7 @@ impl KadrView {
     }
 
     fn record_navigation(&mut self) {
+        self.popup = None;
         self.detail.actions_open = false;
         self.detail_preview = None;
         self.navigation_revision = self.navigation_revision.wrapping_add(1);
@@ -551,6 +570,7 @@ impl KadrView {
         {
             return;
         }
+        self.recommendations_expanded = false;
         self.dismiss_download_dialog(cx);
         self.download_removal = None;
         if section == Section::Sources {
@@ -715,6 +735,8 @@ impl KadrView {
             self.detail_open = media.is_some() && self.page() == self.detail_from;
             self.model.selected_episode = None;
             self.detail = detail::DetailState::default();
+            self.model.related.clear();
+            self.model.cast.clear();
             self.source_dialog.reset();
             self.source_dialog.player = Default::default();
         }
@@ -743,9 +765,38 @@ impl KadrView {
     }
 
     pub fn finish_detail(&mut self, media: MediaCard, cx: &mut Context<Self>) {
-        self.detail_preview = None;
+        let action = self
+            .detail_preview
+            .take()
+            .filter(|preview| preview.id == media.id && preview.error.is_none())
+            .and_then(|preview| preview.action);
         self.set_media_detail(Some(media), cx);
         self.detail_open = true;
+        if let Some(action) = action {
+            // The desktop selects the preferred episode after installing the details.
+            let view = cx.weak_entity();
+            let revision = self.navigation_revision;
+            cx.defer(move |cx| {
+                let _ = view.update(cx, |this, cx| {
+                    if this.navigation_revision != revision || !this.detail_visible() {
+                        return;
+                    }
+                    let command = match action {
+                        detail::CardAction::Watch => this
+                            .model
+                            .media
+                            .as_ref()
+                            .and_then(|m| this.primary_watch(m)),
+                        detail::CardAction::Download => Some(Command::DownloadDialog(
+                            download_source_dialog::DownloadDialogCommand::Open,
+                        )),
+                    };
+                    if let Some(command) = command {
+                        this.run_command(&command, cx);
+                    }
+                });
+            });
+        }
     }
 
     pub fn set_media_favorite(&mut self, favorite: bool, cx: &mut Context<Self>) {
@@ -762,6 +813,21 @@ impl KadrView {
         cx.notify();
     }
 
+    pub fn set_aired(&mut self, id: String, keys: Option<Vec<(u16, u16)>>, cx: &mut Context<Self>) {
+        self.model.airing_id = id;
+        self.model.aired = keys.map(|v| v.into_iter().collect());
+        cx.notify();
+    }
+
+    fn has_aired(&self, id: &str, key: (u16, u16)) -> bool {
+        self.model.airing_id != id
+            || self
+                .model
+                .aired
+                .as_ref()
+                .is_none_or(|keys| keys.contains(&key))
+    }
+
     pub fn remember_selected_episode(&mut self) {
         if let (Some(media), Some(episode)) = (&self.model.media, self.model.selected_episode) {
             self.remembered_episodes.insert(media.id.clone(), episode);
@@ -773,19 +839,42 @@ impl KadrView {
     pub fn preferred_episode(&self) -> Option<(u16, u16)> {
         let media = self.model.media.as_ref()?;
         let valid = |key: (u16, u16)| {
-            media
-                .episodes
-                .iter()
-                .any(|row| (row.season, row.number) == key)
+            self.has_aired(&media.id, key)
+                && media
+                    .episodes
+                    .iter()
+                    .any(|row| (row.season, row.number) == key)
         };
         let regular = || {
             media
                 .episodes
                 .iter()
-                .filter(|row| row.season > 0)
+                .filter(|row| row.season > 0 && self.has_aired(&media.id, (row.season, row.number)))
                 .map(|row| (row.season, row.number))
         };
-        let next = |key| regular().filter(|candidate| *candidate > key).min();
+        if let Some(key) = self
+            .model
+            .resume
+            .iter()
+            .filter(|row| {
+                row.media_id == media.id
+                    && matches!(row.action, model::ResumeAction::Continue { .. })
+            })
+            .filter_map(|row| row.episode)
+            .find(|key| key.0 > 0 && valid(*key))
+        {
+            return Some(key);
+        }
+        if let Some((_, s, e)) = self.model.upcoming.iter().find(|(m, s, e)| {
+            m.id == media.id && valid((*s, *e)) && !self.watched(&m.id, Some((*s, *e)))
+        }) {
+            return Some((*s, *e));
+        }
+        let next = |key| {
+            regular()
+                .filter(|candidate| *candidate != key && !self.watched(&media.id, Some(*candidate)))
+                .min_by_key(|candidate| (*candidate < key, *candidate))
+        };
         if let Some(key) = self
             .remembered_episodes
             .get(&media.id)
@@ -793,9 +882,10 @@ impl KadrView {
             .filter(|key| valid(*key))
         {
             if key.0 > 0
-                && self.model.library.iter().any(|row| {
-                    row.media_id == media.id && row.episode == Some(key) && row.completed
-                })
+                && (self.watched(&media.id, Some(key))
+                    || self.model.library.iter().any(|row| {
+                        row.media_id == media.id && row.episode == Some(key) && row.completed
+                    }))
             {
                 return next(key).or(Some(key));
             }
@@ -816,7 +906,10 @@ impl KadrView {
             }
             return next(key).or(Some(key));
         }
-        regular().min()
+        regular()
+            .filter(|key| !self.watched(&media.id, Some(*key)))
+            .min()
+            .or_else(|| regular().min())
     }
 
     fn refresh_detail_progress(&mut self) {
@@ -894,6 +987,87 @@ impl KadrView {
         cx.notify();
     }
 
+    pub fn set_extras(
+        &mut self,
+        id: &str,
+        related: Vec<MediaCard>,
+        cast: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.model.media.as_ref().is_some_and(|m| m.id == id) {
+            self.model.related = related;
+            self.model.cast = cast;
+            cx.notify();
+        }
+    }
+    pub fn set_marks(
+        &mut self,
+        ratings: std::collections::HashMap<String, u8>,
+        dismissed: std::collections::HashSet<String>,
+        watched: std::collections::HashMap<String, std::collections::HashSet<Option<(u16, u16)>>>,
+        list: Vec<MediaCard>,
+        cx: &mut Context<Self>,
+    ) {
+        self.model.ratings = ratings;
+        self.model.dismissed = dismissed;
+        self.model.watched = watched;
+        if self.detail_open
+            && !self.model.playback_active
+            && let Some(media) = &self.model.media
+            && let Some(key) = self.model.selected_episode
+            && self.watched(&media.id, Some(key))
+            && let Some((season, number)) = self.preferred_episode()
+            && (season, number) != key
+            && !self.watched(&media.id, Some((season, number)))
+        {
+            cx.emit(UiEvent::SelectEpisode { season, number });
+        }
+        self.check_popup();
+        self.model.watchlist = list;
+        cx.notify();
+    }
+    pub fn set_personal(
+        &mut self,
+        trakt_connected: bool,
+        recommendations: Vec<MediaCard>,
+        upcoming: Vec<(MediaCard, u16, u16)>,
+        cx: &mut Context<Self>,
+    ) {
+        if recommendations.is_empty() {
+            self.recommendation_kind = None;
+            self.recommendations_expanded = false;
+        }
+        if self.model.trakt_connected != trakt_connected && self.card_dialog_open() {
+            self.popup = None;
+        }
+        self.model.trakt_connected = trakt_connected;
+        self.model.recommendations = recommendations;
+        self.check_popup();
+        self.model.upcoming = upcoming;
+        cx.notify();
+    }
+    fn watched(&self, id: &str, episode: Option<(u16, u16)>) -> bool {
+        self.model
+            .watched
+            .get(id)
+            .is_some_and(|set| set.contains(&episode))
+    }
+    pub fn set_history(
+        &mut self,
+        page: u32,
+        more: bool,
+        rows: Vec<LibraryRow>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.model.history_page != page {
+            self.library_scroll[1] = None;
+        }
+        self.model.history_page = page;
+        self.model.history_more = more;
+        self.model.history = rows;
+        cx.notify();
+    }
+
     pub fn set_library(&mut self, rows: Vec<LibraryRow>, cx: &mut Context<Self>) {
         self.model.library = rows;
         self.refresh_detail_progress();
@@ -913,13 +1087,10 @@ impl KadrView {
     pub fn set_resume_items(&mut self, rows: Vec<ResumeRow>, cx: &mut Context<Self>) {
         let mut focus = std::mem::take(&mut self.resume_focus);
         for row in &rows {
-            let handles = focus.remove(&row.media_id).unwrap_or_else(|| {
-                (
-                    cx.focus_handle().tab_stop(true),
-                    cx.focus_handle().tab_stop(true),
-                )
-            });
-            self.resume_focus.insert(row.media_id.clone(), handles);
+            let handle = focus
+                .remove(&row.media_id)
+                .unwrap_or_else(|| cx.focus_handle().tab_stop(true));
+            self.resume_focus.insert(row.media_id.clone(), handle);
         }
         if self
             .model
@@ -933,15 +1104,41 @@ impl KadrView {
         cx.notify();
     }
 
+    pub fn set_hidden_titles(
+        &mut self,
+        hidden: std::collections::HashSet<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .model
+            .resume_undo
+            .as_ref()
+            .is_some_and(|(id, _)| !hidden.contains(id))
+        {
+            self.model.resume_undo = None;
+        }
+        self.model.hidden_titles = hidden;
+        self.check_popup();
+        cx.notify();
+    }
+
     pub fn set_resume_hidden(&mut self, media_id: String, hidden: bool, cx: &mut Context<Self>) {
         if hidden {
-            if let Some(row) = self
+            if let Some(title) = self
                 .model
                 .resume
                 .iter()
                 .find(|row| row.media_id == media_id)
+                .map(|row| row.title.as_str())
+                .or_else(|| self.model.media_title(&media_id))
+                .or_else(|| {
+                    self.catalogs
+                        .media(&media_id)
+                        .or_else(|| self.search.media(&media_id))
+                        .map(|m| m.title.as_str())
+                })
             {
-                self.model.resume_undo = Some((media_id, row.title.clone()));
+                self.model.resume_undo = Some((media_id, title.to_owned()));
                 self.resume_undo_focus
                     .get_or_insert_with(|| cx.focus_handle().tab_stop(true));
                 self.focus_resume_undo = true;
@@ -1076,6 +1273,23 @@ impl KadrView {
                 self.available_release = None;
                 cx.notify();
             }
+            Command::Popup(menu) => {
+                self.detail.actions_open = false;
+                self.popup = if self.popup == *menu {
+                    None
+                } else {
+                    menu.clone()
+                };
+                cx.notify();
+            }
+            Command::RecommendationKind(kind) => {
+                self.recommendation_kind = *kind;
+                cx.notify();
+            }
+            Command::ToggleRecommendations => {
+                self.recommendations_expanded = !self.recommendations_expanded;
+                cx.notify();
+            }
             Command::HomeSearch => self.submit_home_search(cx),
             Command::OpenSearch => self.open_search(cx),
             Command::Navigate(section) => {
@@ -1096,6 +1310,11 @@ impl KadrView {
                 cx.emit(UiEvent::SetSidebarCollapsed(!self.sidebar_collapsed))
             }
             Command::CloseOverlay => {
+                if self.card_dialog_open() {
+                    self.popup = None;
+                    cx.notify();
+                    return;
+                }
                 if self.dismiss_playback_picker(cx) || self.dismiss_quick_search(cx) {
                     return;
                 }
@@ -1153,6 +1372,18 @@ impl KadrView {
                 self.detail.actions_open = false;
                 self.run_download_dialog_command(command, cx);
             }
+            Command::CardAction(action) => {
+                let Some(Popup::Card(media, ..)) = &self.popup else {
+                    return;
+                };
+                let open = UiEvent::OpenMedia(media.id.clone());
+                if self.accepts(&open) {
+                    self.run_command(&Command::Emit(open), cx);
+                    if let Some(preview) = &mut self.detail_preview {
+                        preview.action = Some(*action);
+                    }
+                }
+            }
             Command::WatchDetail | Command::WatchDetailFromStart => {
                 self.detail.actions_open = false;
                 cx.notify();
@@ -1166,6 +1397,7 @@ impl KadrView {
                 }
             }
             Command::ToggleDetailActions => {
+                self.popup = None;
                 self.detail.actions_open = !self.detail.actions_open;
                 cx.notify();
             }
@@ -1226,8 +1458,40 @@ impl KadrView {
                 self.source_order_seeds = !self.source_order_seeds;
                 cx.notify();
             }
+            Command::ConfirmRemoval => {
+                if let Some(Popup::Confirm(event)) = self.popup.take() {
+                    if self.accepts(&event) {
+                        cx.emit(*event);
+                    }
+                    cx.notify();
+                }
+            }
+            Command::Emit(
+                event @ (UiEvent::Mark {
+                    episodes: Some(_),
+                    value: false,
+                    ..
+                }
+                | UiEvent::CardMark {
+                    watchlist: false,
+                    value: false,
+                    ..
+                }
+                | UiEvent::DeletePlay(..)),
+            ) => {
+                self.popup = Some(Popup::Confirm(Box::new(event.clone())));
+                cx.notify();
+            }
             Command::Emit(event) if self.accepts(event) => {
+                if self.popup.is_some() {
+                    cx.notify();
+                }
+                self.popup = None;
                 match event {
+                    UiEvent::ToggleFavorite => {
+                        self.detail.actions_open = false;
+                        cx.notify();
+                    }
                     UiEvent::WatchMovie
                     | UiEvent::WatchDetail { .. }
                     | UiEvent::ChoosePlaybackRelease
@@ -1252,27 +1516,25 @@ impl KadrView {
                     | UiEvent::ResumeLibrary(_)
                     | UiEvent::OpenNextEpisode(_) => {
                         self.dismiss_download_dialog(cx);
-                        let media = match event {
+                        let preview = match event {
                             UiEvent::OpenMedia(id) => self
                                 .search
                                 .media(id)
+                                .map(|media| media.title.as_str())
+                                .or_else(|| self.model.media_title(id))
                                 .or_else(|| {
-                                    self.model
-                                        .movies
-                                        .iter()
-                                        .chain(&self.model.shows)
-                                        .chain(&self.model.media)
-                                        .find(|media| media.id == *id)
+                                    self.catalogs.media(id).map(|media| media.title.as_str())
                                 })
-                                .or_else(|| self.catalogs.media(id)),
-                            UiEvent::OpenDownloadedMedia(id) => {
-                                self.download_title(id).map(|title| &title.media)
-                            }
+                                .map(|title| (id, title)),
+                            UiEvent::OpenDownloadedMedia(id) => self
+                                .download_title(id)
+                                .map(|title| (&title.media.id, title.media.title.as_str())),
                             _ => None,
-                        };
-                        let preview = media.map(|media| detail::DetailPreview {
-                            id: media.id.clone(),
-                            title: media.title.clone(),
+                        }
+                        .map(|(id, title)| detail::DetailPreview {
+                            action: None,
+                            id: id.clone(),
+                            title: title.to_owned(),
                             error: None,
                             downloaded: matches!(event, UiEvent::OpenDownloadedMedia(_)),
                         });
@@ -1518,14 +1780,9 @@ impl KadrView {
                 );
                 let existing_focus = match &id {
                     ElementId::NamedChild(role, media_id) => match role.as_ref() {
-                        ElementId::Name(role) if role.as_ref() == "resume-card" => self
-                            .resume_focus
-                            .get(media_id.as_ref())
-                            .map(|(play, _)| play),
-                        ElementId::Name(role) if role.as_ref() == "resume-hide" => self
-                            .resume_focus
-                            .get(media_id.as_ref())
-                            .map(|(_, hide)| hide),
+                        ElementId::Name(role) if role.as_ref() == "resume-card" => {
+                            self.resume_focus.get(media_id.as_ref())
+                        }
                         _ => None,
                     },
                     ElementId::Name(name) if name.as_ref() == "resume-undo" => {
@@ -1794,6 +2051,14 @@ impl Render for KadrView {
                     && !event.is_held
                 {
                     this.run_command(&Command::OpenSource, cx);
+                } else if key == "escape" && this.popup.is_some() {
+                    this.run_command(&Command::Popup(None), cx);
+                } else if key == "escape"
+                    && this.recommendations_expanded
+                    && !this.detail_open
+                    && this.detail_preview.is_none()
+                {
+                    this.run_command(&Command::ToggleRecommendations, cx);
                 } else if key == "escape" && this.detail.actions_open {
                     this.run_command(&Command::ToggleDetailActions, cx);
                 } else if key == "escape" && this.model.preparing {
@@ -2429,6 +2694,7 @@ mod shell_tests {
             description: None,
             poster_url: None,
             backdrop_url: None,
+            aired_episodes: None,
             rating_tenths: None,
             runtime_minutes: None,
             certification: None,
@@ -2553,6 +2819,7 @@ mod shell_tests {
             description: None,
             poster_url: None,
             backdrop_url: None,
+            aired_episodes: None,
             rating_tenths: None,
             runtime_minutes: None,
             certification: None,
@@ -2577,6 +2844,34 @@ mod shell_tests {
         assert!(view.model.accepts(&UiEvent::Retry(Section::Sources)));
         view.model.playback_active = true;
         assert!(!view.model.accepts(&UiEvent::Retry(Section::Sources)));
+    }
+
+    #[test]
+    fn episode_defaults_skip_future_specials_and_watched_episodes() {
+        let mut view = KadrView::new();
+        let id = String::from("trakt:show:56");
+        view.model.media = Some(MediaCard {
+            id: id.clone(),
+            kind: MediaKind::Series,
+            episodes: [(0, 1), (1, 1), (1, 2), (1, 3)]
+                .into_iter()
+                .map(|(season, number)| EpisodeRow {
+                    season,
+                    number,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        view.model.airing_id = id.clone();
+        view.model.aired = Some([(0, 1)].into());
+        assert_eq!(view.preferred_episode(), None);
+        view.model.aired = Some([(0, 1), (1, 1), (1, 2)].into());
+        view.model.watched.insert(id.clone(), [Some((1, 1))].into());
+        assert_eq!(view.preferred_episode(), Some((1, 2)));
+        view.model.watched.insert(id.clone(), [Some((1, 2))].into());
+        view.remembered_episodes.insert(id, (1, 2));
+        assert_eq!(view.preferred_episode(), Some((1, 1)));
     }
 
     #[test]

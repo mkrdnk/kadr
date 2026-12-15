@@ -81,6 +81,8 @@ mod settings_toml;
 mod snapshots;
 mod source_resolver;
 mod storage;
+pub mod trakt;
+pub mod trakt_credentials;
 pub mod usage_policy;
 mod user_settings;
 

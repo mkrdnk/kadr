@@ -18,6 +18,7 @@ fn media() -> Media {
         original_title: Some("Original Movie".into()),
         year: Some(2021),
         external: ExternalMetadata::default(),
+        aired_episodes: None,
         rating_tenths: None,
         runtime_minutes: None,
         genres: Vec::new(),
