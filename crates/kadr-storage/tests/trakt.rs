@@ -33,6 +33,24 @@ fn open() -> (tempfile::TempDir, Storage) {
     (dir, db)
 }
 #[test]
+fn deferred_pause_does_not_block_independent_writes_or_leak_between_accounts() {
+    let (_dir, mut db) = open();
+    db.trakt_connect("a", "A", "", false).unwrap();
+    db.trakt_change(&[movie()], "pause", 10, 0.175).unwrap();
+    let op = db.trakt_pending("a").unwrap().unwrap();
+    db.trakt_defer("a", op.id).unwrap();
+    db.trakt_change(&[movie()], "rate", 11, 8.).unwrap();
+    assert_eq!(db.trakt_pending("a").unwrap().unwrap().kind, "rate");
+    assert_eq!(db.trakt_deferred("a").unwrap().as_deref(), Some("pause"));
+    db.trakt_option(1, false).unwrap();
+    assert_eq!(db.trakt_deferred("a").unwrap(), None);
+    db.trakt_option(1, true).unwrap();
+    db.trakt_connect("b", "B", "", false).unwrap();
+    assert_eq!(db.trakt_deferred("a").unwrap(), None);
+    assert_eq!(db.trakt_deferred("b").unwrap(), None);
+}
+
+#[test]
 fn disconnected_data_survives_and_queues_are_isolated_after_restart() {
     let (dir, mut db) = open();
     db.trakt_connect("a", "A", "", false).unwrap();
@@ -233,4 +251,228 @@ fn season_marks_are_isolated_and_watchlist_does_not_change_favorites() {
     assert_eq!(marks.watched.len(), 3);
     assert!(!marks.watched.contains(&episodes[1]));
     assert_eq!(db.trakt_started().unwrap(), ["trakt:show:56"]);
+}
+
+fn measured(target: PlaybackTarget, position: f64, origin: ProgressOrigin) -> PlaybackProgress {
+    PlaybackProgress {
+        target,
+        source_id: SourceId::new("local:video").unwrap(),
+        position_seconds: position,
+        duration_seconds: Some(100.),
+        updated_at: 120,
+        completed: false,
+        origin,
+    }
+}
+
+#[test]
+fn first_merge_sends_a_single_play_instead_of_a_stale_pause() {
+    let (_dir, mut db) = open();
+    db.save_progress(&measured(movie(), 85., ProgressOrigin::Mpv))
+        .unwrap();
+    db.trakt_change(&[movie()], "stop", 121, 85.).unwrap();
+    db.trakt_connect("a", "A", "", true).unwrap();
+    let op = db.trakt_pending("a").unwrap().unwrap();
+    assert_eq!((op.kind.as_str(), op.at), ("watch", 121));
+    assert!(db.resume_items(1).unwrap().is_empty());
+    assert_eq!(db.trakt_local_plays().unwrap(), 0);
+    db.trakt_ack("a", &op, Some(12)).unwrap();
+    assert!(db.trakt_pending("a").unwrap().is_none());
+}
+
+#[test]
+fn import_then_opt_in_preserves_original_episode_time_and_does_not_duplicate() {
+    let (_dir, mut db) = open();
+    let ep = PlaybackTarget {
+        media_id: MediaId::new("trakt:show:56").unwrap(),
+        episode: Some(EpisodeKey::new(1, 7).unwrap()),
+    };
+    db.save_progress(&measured(ep.clone(), 80., ProgressOrigin::Kadr))
+        .unwrap();
+    db.save_progress(&measured(movie(), 79., ProgressOrigin::Mpv))
+        .unwrap();
+    db.trakt_connect("a", "A", "", false).unwrap();
+    assert_eq!(db.trakt_marks().unwrap().watched, [ep.clone()].into());
+    assert!(db.trakt_pending("a").unwrap().is_none());
+    assert_eq!(db.trakt_local_plays().unwrap(), 1);
+    assert_eq!(db.trakt_merge_history().unwrap(), 1);
+    assert_eq!(db.trakt_merge_history().unwrap(), 0);
+    let op = db.trakt_pending("a").unwrap().unwrap();
+    assert_eq!((op.target, op.at), (ep, 120));
+    assert_eq!(db.resume_items(1).unwrap()[0].target, movie());
+}
+
+#[test]
+fn migration_recovers_measured_movies_for_existing_import_only_accounts() {
+    let (dir, mut db) = open();
+    db.trakt_connect("a", "A", "", false).unwrap();
+    db.save_progress(&measured(movie(), 90., ProgressOrigin::Mpv))
+        .unwrap();
+    drop(db);
+    let path = dir.path().join("kadr.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", 23)
+        .unwrap();
+    let mut db = Storage::open(&path).unwrap();
+    assert_eq!(db.trakt_local_plays().unwrap(), 1);
+    assert!(db.trakt_pending("a").unwrap().is_none());
+    db.trakt_connect("b", "B", "", true).unwrap();
+    assert_eq!(db.trakt_merge_history().unwrap(), 0);
+    assert!(db.trakt_marks().unwrap().watched.is_empty());
+    db.trakt_connect("a", "A", "", true).unwrap();
+    assert_eq!(db.trakt_pending("a").unwrap().unwrap().at, 120);
+}
+
+#[test]
+fn unknown_source_and_external_player_without_telemetry_do_not_become_watched() {
+    let (_dir, mut db) = open();
+    db.save_progress(&measured(movie(), 95., ProgressOrigin::Vlc))
+        .unwrap();
+    let local = PlaybackTarget {
+        media_id: MediaId::new("source:abc").unwrap(),
+        episode: None,
+    };
+    db.save_progress(&measured(local, 95., ProgressOrigin::Kadr))
+        .unwrap();
+    db.trakt_connect("a", "A", "", true).unwrap();
+    assert!(db.trakt_pending("a").unwrap().is_none());
+    assert!(db.trakt_marks().unwrap().watched.is_empty());
+}
+
+#[test]
+fn feedback_survives_offline_replaces_stale_changes_and_is_account_scoped() {
+    let (dir, mut db) = open();
+    let id = movie().media_id.as_str().to_owned();
+    db.trakt_change(&[movie()], "rate", 10, 6.).unwrap();
+    db.trakt_connect("a", "A", "", true).unwrap();
+    assert_eq!(db.trakt_pending("a").unwrap().unwrap().percent, 6.);
+    db.trakt_change(&[movie()], "rate", 11, 9.).unwrap();
+    assert!(db.trakt_change(&[movie()], "rate", 12, 11.).is_err());
+    let snapshot = || Changes {
+        ratings: Some(vec![(id.clone(), 3, 6)]),
+        ..Default::default()
+    };
+    db.trakt_apply("a", snapshot(), "{}", 13).unwrap();
+    drop(db);
+    let mut db = Storage::open(&dir.path().join("kadr.db")).unwrap();
+    assert_eq!(db.trakt_marks().unwrap().ratings[&id], 9);
+    let op = db.trakt_pending("a").unwrap().unwrap();
+    assert_eq!(op.percent, 9.);
+    db.trakt_ack("a", &op, None).unwrap();
+    assert!(db.trakt_pending("a").unwrap().is_none());
+    db.trakt_apply("a", snapshot(), "{}", 14).unwrap();
+    assert_eq!(db.trakt_marks().unwrap().ratings[&id], 3);
+    db.trakt_change(&[movie()], "rate", 15, 0.).unwrap();
+    db.trakt_apply("a", snapshot(), "{}", 16).unwrap();
+    assert!(db.trakt_marks().unwrap().ratings.is_empty());
+    db.trakt_change(&[movie()], "dismiss", 17, 0.).unwrap();
+    assert!(db.trakt_marks().unwrap().dismissed.contains(&id));
+    db.trakt_connect("b", "B", "", false).unwrap();
+    assert!(db.trakt_marks().unwrap().dismissed.is_empty());
+    assert!(db.trakt_pending("b").unwrap().is_none());
+}
+
+#[test]
+fn deleting_one_rewatch_survives_a_stale_snapshot_and_restarts() {
+    let (dir, mut db) = open();
+    db.trakt_connect("a", "A", "", false).unwrap();
+    let snapshot = || Changes {
+        history: Some(vec![entry(10, None), entry(20, None)]),
+        ..Default::default()
+    };
+    db.trakt_apply("a", snapshot(), "{}", 25).unwrap();
+    let rows = db.history_page(0).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|(item, _)| item.opened_at)
+            .collect::<Vec<_>>(),
+        [Some(20), Some(10)]
+    );
+    db.remove_history_entry(&movie(), 20).unwrap();
+    db.trakt_apply("a", snapshot(), "{}", 30).unwrap();
+    drop(db);
+    let mut db = Storage::open(&dir.path().join("kadr.db")).unwrap();
+    let op = db.trakt_pending("a").unwrap().unwrap();
+    assert_eq!(op.kind, "delete_play");
+    assert_eq!(db.removal_id(op.id).unwrap(), Some(20));
+    assert!(db.trakt_marks().unwrap().watched.contains(&movie()));
+    assert_eq!(db.history_page(0).unwrap().len(), 1);
+    db.trakt_ack("a", &op, None).unwrap();
+    assert_eq!(db.removal_id(op.id).unwrap(), None);
+    db.remove_history_entry(&movie(), 10).unwrap();
+    assert!(db.trakt_marks().unwrap().watched.is_empty());
+    assert!(db.history_page(0).unwrap().is_empty());
+}
+
+#[test]
+fn offline_category_controls_pause_and_resume_only_the_selected_writes() {
+    let (dir, mut db) = open();
+    db.trakt_connect("a", "A", "", false).unwrap();
+    db.trakt_apply("a", Changes::default(), r#"{"all":"time"}"#, 20)
+        .unwrap();
+    for index in 0..6 {
+        db.trakt_option(index, false).unwrap();
+    }
+    db.trakt_change(&[movie()], "watch", 35, 100.).unwrap();
+    db.trakt_change(&[movie()], "add", 36, 0.).unwrap();
+    db.trakt_change(&[movie()], "rate", 37, 8.).unwrap();
+    db.trakt_change(&[movie()], "start", 38, 1.).unwrap();
+    db.trakt_change(&[movie()], "pause", 39, 2.).unwrap();
+    drop(db);
+    let mut db = Storage::open(&dir.path().join("kadr.db")).unwrap();
+    assert_eq!(db.trakt_account().unwrap().options, [false; 6]);
+    assert!(db.trakt_pending("a").unwrap().is_none());
+    db.trakt_option(1, true).unwrap();
+    db.trakt_apply("a", Changes::default(), r#"{"all":"time"}"#, 40)
+        .unwrap();
+    assert_eq!(db.trakt_account().unwrap().synced, 40);
+    for (index, kind) in [(4, "rate"), (3, "add"), (0, "watch")] {
+        db.trakt_option(index, true).unwrap();
+        let op = db.trakt_pending("a").unwrap().unwrap();
+        assert_eq!(op.kind, kind);
+        db.trakt_ack("a", &op, Some(12)).unwrap();
+    }
+    assert!(
+        db.trakt_account()
+            .unwrap()
+            .activities
+            .contains("resume_history")
+    );
+    db.trakt_option(1, true).unwrap();
+    db.trakt_change(&[movie()], "start", 40, 10.).unwrap();
+    assert!(db.trakt_pending("a").unwrap().is_none());
+    db.trakt_change(&[movie()], "stop", 45, 90.).unwrap();
+    assert_eq!(db.trakt_pending("a").unwrap().unwrap().kind, "watch");
+}
+
+#[test]
+fn history_paging_keeps_play_dates_and_does_not_duplicate_opens() {
+    let (_dir, mut db) = open();
+    db.trakt_connect("a", "A", "", false).unwrap();
+    db.trakt_apply(
+        "a",
+        Changes {
+            history: Some((1..=107).map(|at| entry(at, None)).collect()),
+            ..Default::default()
+        },
+        "{}",
+        108,
+    )
+    .unwrap();
+    let first = db.history_page(0).unwrap();
+    let last = db.history_page(1).unwrap();
+    assert_eq!(first.len(), 101);
+    assert_eq!(first[99].0.opened_at, Some(8));
+    assert_eq!(last[0].0.opened_at, Some(7));
+    assert_eq!(last.len(), 7);
+}
+
+#[test]
+fn unsubmitted_play_can_be_removed_without_a_network_delete() {
+    let (_dir, mut db) = open();
+    db.trakt_connect("a", "A", "", true).unwrap();
+    db.trakt_change(&[movie()], "watch", 40, 100.).unwrap();
+    db.remove_history_entry(&movie(), 40).unwrap();
+    assert!(db.trakt_pending("a").unwrap().is_none());
 }

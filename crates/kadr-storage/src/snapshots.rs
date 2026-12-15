@@ -546,7 +546,7 @@ impl Storage {
         Ok(item)
     }
 
-    fn load_library_target(&self, target: &PlaybackTarget) -> Result<LibraryItem> {
+    pub(crate) fn load_library_target(&self, target: &PlaybackTarget) -> Result<LibraryItem> {
         self.load_target_snapshot(target)
     }
 
