@@ -12,6 +12,9 @@ pub enum Failure {
     Http(u16),
     Retry(u64),
     Invalid,
+    PageChanged,
+    Vault,
+    Storage,
     Offline,
     Denied,
     CallbackUnavailable,
@@ -39,6 +42,13 @@ impl Client {
         #[cfg(test)]
         let url = self.fixture_url(url);
         let mut request = match body {
+            Some(Value::Null)
+                if token.is_some()
+                    && (path.starts_with("recommendations/movies/")
+                        || path.starts_with("recommendations/shows/")) =>
+            {
+                self.http.delete(url)
+            }
             Some(data) => self.http.post(url).body(data.to_string()),
             None => self.http.get(url),
         }
