@@ -15,6 +15,7 @@ const ADDRESS: &str = "127.0.0.1:47831";
 const MAX_CALLBACK: usize = 8192;
 
 pub(super) struct Attempt {
+    language: Language,
     verifier: String,
     state: String,
     redirect: String,
@@ -33,7 +34,7 @@ fn challenge(verifier: &str) -> String {
 }
 
 impl Attempt {
-    pub fn new() -> Result<Self, Failure> {
+    pub fn new(language: Language) -> Result<Self, Failure> {
         let redirect = option_env!("KADR_TRAKT_REDIRECT_URI")
             .filter(|s| !s.is_empty())
             .unwrap_or(LOCAL);
@@ -50,6 +51,7 @@ impl Attempt {
             }
         }
         Ok(Self {
+            language,
             verifier: nonce()?,
             state: nonce()?,
             redirect: redirect.into(),
@@ -132,18 +134,53 @@ impl Attempt {
             return Ok(None);
         }
         let result = self.parse(&format!("http://{ADDRESS}{path}"));
-        let (status, message) = match &result {
+        let language = self.language;
+        let (status, class, symbol, title, message) = match &result {
             Ok(Some(_)) => (
                 "200 OK",
-                "Return to Kadr to finish signing in. / Вернитесь в Kadr для завершения входа.",
+                "accepted",
+                "M6 16l7 7L26 9",
+                language.text("Вернитесь в Kadr", "Return to Kadr"),
+                language.text(
+                    "Завершите вход через Trakt в приложении.",
+                    "Finish signing in with Trakt in the app.",
+                ),
             ),
             _ => (
                 "400 Bad Request",
-                "Invalid or declined sign-in. / Ссылка недействительна или вход отклонён.",
+                "error",
+                "M16 6v13m0 6v.2",
+                if matches!(result, Err(Failure::Denied)) {
+                    language.text("Вход отменён", "Sign-in cancelled")
+                } else {
+                    language.text("Ссылка недействительна", "Invalid sign-in link")
+                },
+                language.text(
+                    "Вернитесь в Kadr и попробуйте войти через Trakt ещё раз.",
+                    "Return to Kadr and try signing in with Trakt again.",
+                ),
             ),
         };
+        // Only static strings belong in the page. Never reflect the callback URL.
+        let page = include_str!("callback.html")
+            .replace("{{lang}}", language.code())
+            .replace(
+                "{{logo}}",
+                include_str!("../../../../../packaging/branding/logo.svg"),
+            )
+            .replace("{{status}}", class)
+            .replace("{{symbol}}", symbol)
+            .replace("{{title}}", title)
+            .replace("{{message}}", message)
+            .replace(
+                "{{hint}}",
+                language.text("Эту вкладку можно закрыть", "You can close this tab"),
+            );
         let response = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{message}"
+            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
+             Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n\
+             Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'\r\n\
+             Connection: close\r\n\r\n{page}"
         );
         let _ = socket.write_all(response.as_bytes()).await;
         result
@@ -191,8 +228,8 @@ mod tests {
             challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         );
-        let a = Attempt::new().unwrap();
-        let b = Attempt::new().unwrap();
+        let a = Attempt::new(Language::Russian).unwrap();
+        let b = Attempt::new(Language::Russian).unwrap();
         assert_ne!(a.state, b.state);
         assert_ne!(a.verifier, b.verifier);
         assert_eq!(a.verifier.len(), 43);
@@ -212,7 +249,7 @@ mod tests {
     }
     #[test]
     fn callback_requires_exact_redirect_and_unique_state() {
-        let a = Attempt::new().unwrap();
+        let a = Attempt::new(Language::Russian).unwrap();
         let prefix = format!("{}?state={}", a.redirect, a.state);
         for raw in [
             format!("{prefix}&code=a&code=b"),
@@ -231,23 +268,55 @@ mod tests {
             Ok(Some("a+b".into()))
         );
     }
-    #[tokio::test]
-    async fn loopback_returns_code_without_echoing_it() {
+    async fn callback(
+        language: Language,
+        query: &str,
+    ) -> (Result<Option<String>, Failure>, String) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut a = Attempt::new().unwrap();
+        let mut a = Attempt::new(language).unwrap();
         a.redirect = LOCAL.into();
         let mut browser = TcpStream::connect(listener.local_addr().unwrap())
             .await
             .unwrap();
         let (socket, _) = listener.accept().await.unwrap();
-        browser.write_all(format!("GET /trakt/callback?state={}&code=fixture-code HTTP/1.1\r\nHost: {ADDRESS}\r\n\r\n",a.state).as_bytes()).await.unwrap();
-        assert_eq!(
-            a.receive(socket).await.unwrap().as_deref(),
-            Some("fixture-code")
+        let request = format!(
+            "GET /trakt/callback?state={}&{query} HTTP/1.1\r\nHost: {ADDRESS}\r\n\r\n",
+            a.state
         );
+        browser.write_all(request.as_bytes()).await.unwrap();
+        let result = a.receive(socket).await;
         let mut response = String::new();
         browser.read_to_string(&mut response).await.unwrap();
-        assert!(response.starts_with("HTTP/1.1 200"));
+        assert!(response.contains("Content-Type: text/html; charset=utf-8"));
+        assert!(response.contains("Cache-Control: no-store"));
+        assert!(response.contains("Referrer-Policy: no-referrer"));
+        assert!(response.contains(include_str!("../../../../../packaging/branding/logo.svg")));
+        assert!(!response.contains("{{"));
+        assert!(!response.contains(&a.state));
         assert!(!response.contains("fixture-code"));
+        (result, response)
+    }
+
+    #[tokio::test]
+    async fn loopback_returns_code_without_echoing_it() {
+        let (result, response) = callback(Language::Russian, "code=fixture-code").await;
+        assert_eq!(result.unwrap().as_deref(), Some("fixture-code"));
+        assert!(response.starts_with("HTTP/1.1 200"));
+        assert!(response.contains(r#"<html lang="ru">"#));
+        assert!(response.contains("<h1>Вернитесь в Kadr</h1>"));
+    }
+
+    #[tokio::test]
+    async fn loopback_explains_denied_and_invalid_sign_ins() {
+        let (result, response) = callback(Language::English, "error=access_denied").await;
+        assert_eq!(result, Err(Failure::Denied));
+        assert!(response.starts_with("HTTP/1.1 400"));
+        assert!(response.contains(r#"<html lang="en">"#));
+        assert!(response.contains("<h1>Sign-in cancelled</h1>"));
+
+        let (result, response) = callback(Language::Russian, "code=fixture-code&code=b").await;
+        assert_eq!(result, Ok(None));
+        assert!(response.starts_with("HTTP/1.1 400"));
+        assert!(response.contains("<h1>Ссылка недействительна</h1>"));
     }
 }

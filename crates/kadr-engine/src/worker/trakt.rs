@@ -75,7 +75,7 @@ fn timestamp(v: &Value) -> Option<i64> {
 }
 
 pub(super) enum Message {
-    Action(Action),
+    Action(Action, Language),
     Client(Arc<Client>),
 }
 struct Service {
@@ -183,6 +183,7 @@ impl Service {
         let mut next = Instant::now();
 
         let mut action = None;
+        let mut language = Language::default();
         let mut failures = 0u32;
         loop {
             let configured = kadr_core::catalog::valid_trakt_client_id(self.id);
@@ -210,7 +211,7 @@ impl Service {
                     return Ok(());
                 }
                 if let Some(Action::Login { merge }) = action {
-                    self.login(merge).await?;
+                    self.login(merge, language).await?;
                 }
                 let a = self.db.trakt_account().map_err(db_error)?;
                 if !a.connected {
@@ -337,7 +338,10 @@ impl Service {
                 message=rx.recv()=>message,
             };
             action = Some(match message {
-                Some(Message::Action(a)) => a,
+                Some(Message::Action(a, current_language)) => {
+                    language = current_language;
+                    a
+                }
                 Some(Message::Client(c)) => {
                     self.client = c;
                     Action::Sync

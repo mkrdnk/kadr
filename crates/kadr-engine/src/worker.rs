@@ -673,7 +673,7 @@ impl Worker {
                     self.publish_library();
                 }
             }
-            Command::Trakt(action)=>{let _=self.trakt.send(trakt::Message::Action(action));},
+            Command::Trakt(action)=>{let _=self.trakt.send(trakt::Message::Action(action, self.settings.language));},
             Command::Rate{id,score}=>self.feedback(id,Some(score)),
             Command::DismissRecommendation(id)=>self.feedback(id,None),
             Command::Mark{id,episodes,value}=>self.mark(id,episodes,value),

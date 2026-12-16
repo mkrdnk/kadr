@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="{{lang}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{title}} · Kadr</title>
+  <link rel="icon" href="data:,">
+  <style>
+    * { box-sizing: border-box }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100svh;
+      display: grid;
+      place-items: center;
+      padding: 32px 16px;
+      background: radial-gradient(ellipse at 50% 40%, #20252d, transparent 65%), #141416;
+      color: #eae2cf;
+      font: 16px/1.5 Inter, system-ui, sans-serif;
+      text-align: center;
+    }
+    main { width: min(100%, 480px) }
+    header svg { width: 112px; height: auto; display: block; margin: 0 auto 28px }
+    section {
+      overflow: hidden;
+      background: #202023;
+      border: 1px solid #343438;
+      border-radius: 20px;
+      box-shadow: 0 20px 60px #0003;
+    }
+    .film {
+      position: relative;
+      display: grid;
+      place-items: center;
+      margin: 42px 0 26px;
+      color: #a4b8d3;
+    }
+    .film::before {
+      content: "";
+      position: absolute;
+      inset: 5px 0;
+      background:
+        repeating-linear-gradient(90deg, currentColor 0 6px, transparent 6px 12px) center top / 100% 5px no-repeat,
+        repeating-linear-gradient(90deg, currentColor 0 6px, transparent 6px 12px) center bottom / 100% 5px no-repeat,
+        repeating-linear-gradient(90deg, currentColor 0 54px, transparent 54px 60px) center / 100% calc(100% - 20px) no-repeat;
+      mask-image: linear-gradient(90deg, transparent, black 45% 55%, transparent);
+      opacity: .14;
+    }
+    .film svg {
+      position: relative;
+      width: 72px;
+      padding: 17px;
+      border-radius: 50%;
+      background: #283241;
+      box-shadow: 0 0 0 9px #202023;
+    }
+    .error svg { color: #f0cb87; background: #39322a }
+    h1 { margin: 0 20px; font-size: clamp(24px, 5vw, 30px); line-height: 1.2; letter-spacing: -.03em }
+    p { margin: 12px auto 36px; padding: 0 22px; max-width: 390px; color: #b7af9f; text-wrap: balance }
+    footer { border-top: 1px solid #343438; padding: 17px; font-size: 14px; color: #b7af9f }
+  </style>
+</head>
+<body>
+  <main>
+    <header aria-label="Kadr">{{logo}}</header>
+    <section>
+      <div class="film {{status}}" aria-hidden="true">
+        <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="{{symbol}}"/>
+        </svg>
+      </div>
+      <h1>{{title}}</h1>
+      <p>{{message}}</p>
+      <footer>{{hint}}</footer>
+    </section>
+  </main>
+</body>
+</html>

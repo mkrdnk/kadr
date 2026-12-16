@@ -45,8 +45,8 @@ impl Tokens {
 }
 
 impl Service {
-    pub(super) async fn login(&mut self, merge: bool) -> Result<(), Failure> {
-        let attempt = pkce::Attempt::new()?;
+    pub(super) async fn login(&mut self, merge: bool, language: Language) -> Result<(), Failure> {
+        let attempt = pkce::Attempt::new(language)?;
         let body = attempt.authorize(self).await?;
         self.status(Status::Syncing);
         let mut tokens =
