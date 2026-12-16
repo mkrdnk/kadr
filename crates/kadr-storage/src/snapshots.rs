@@ -26,17 +26,18 @@ const COLLECTION_TARGETS: &str = "
     WITH copies AS (
         SELECT media_id, season, episode, saved_at AS added_at FROM saved_files
         UNION ALL SELECT media_id, season, episode, completed_at FROM managed_downloads WHERE state = 'ready'
+    ), visible_copies AS (
+        SELECT media_id, season, episode, added_at,
+               CASE WHEN media_id GLOB 'source:*' THEN season ELSE -1 END AS card_season,
+               CASE WHEN media_id GLOB 'source:*' THEN episode ELSE -1 END AS card_episode
+        FROM copies AS c WHERE NOT EXISTS (
+            SELECT 1 FROM hidden_collection_copies AS h
+            WHERE (h.media_id, h.season, h.episode) = (c.media_id, c.season, c.episode)
+        )
     ), candidates AS (
         SELECT media_id, -1 AS season, -1 AS episode, 0 AS added_at FROM library WHERE favorite = 1
         UNION ALL SELECT media_id, season, episode, added_at FROM added_torrents
-        UNION ALL SELECT media_id, season, episode, added_at FROM copies AS c
-            WHERE NOT EXISTS (
-                SELECT 1 FROM hidden_collection_copies AS h
-                WHERE (h.media_id, h.season, h.episode) = (c.media_id, c.season, c.episode)
-            )
-    ), collection_targets AS (
-        SELECT media_id, season, episode, MAX(added_at) AS added_at FROM candidates
-        GROUP BY media_id, season, episode
+        UNION ALL SELECT media_id, card_season, card_episode, added_at FROM visible_copies
     )";
 
 struct TargetHistory {
@@ -357,6 +358,8 @@ impl Storage {
         Ok(())
     }
 
+    /// Catalog titles share one card across all seasons. Imported sources
+    /// retain their exact file selection and episode numbering.
     pub fn collection(&self, limit: u32) -> Result<Vec<CollectionItem>> {
         if !(1..=1000).contains(&limit) {
             return Err(Error::InvalidInput("collection limit"));
@@ -366,8 +369,9 @@ impl Storage {
         {
             let mut statement = transaction.prepare(&format!(
                 "{COLLECTION_TARGETS}
-                 SELECT media_id, season, episode FROM collection_targets
-                 ORDER BY added_at DESC, media_id, season, episode LIMIT ?1"
+                 SELECT media_id, season, episode FROM candidates
+                 GROUP BY media_id, season, episode
+                 ORDER BY MAX(added_at) DESC, media_id, season, episode LIMIT ?1"
             ))?;
             let mut rows = statement.query([limit])?;
             while let Some(row) = rows.next()? {
@@ -381,7 +385,7 @@ impl Storage {
         Ok(items)
     }
 
-    /// Remove an exact collection entry and return whether its title-level
+    /// Remove a collection card or individual episode and return whether its title-level
     /// favorite was cleared. Download, export and playback records are independent.
     pub fn remove_collection_target(&mut self, target: &PlaybackTarget) -> Result<bool> {
         target.validate()?;
@@ -398,15 +402,14 @@ impl Storage {
             params![target.media_id.as_str(), season, episode],
         )?;
         transaction.execute(
-            "INSERT INTO hidden_collection_copies(media_id, season, episode)
-             SELECT ?1, ?2, ?3
-             WHERE EXISTS (
-                 SELECT 1 FROM saved_files WHERE media_id = ?1 AND season = ?2 AND episode = ?3
-                 UNION ALL
-                 SELECT 1 FROM managed_downloads
-                 WHERE media_id = ?1 AND season = ?2 AND episode = ?3 AND state = 'ready'
-             )
-             ON CONFLICT DO NOTHING",
+            &format!(
+                "{COLLECTION_TARGETS}
+                 INSERT INTO hidden_collection_copies(media_id, season, episode)
+                 SELECT media_id, season, episode FROM visible_copies
+                 WHERE media_id = ?1 AND ((card_season, card_episode) = (?2, ?3)
+                                      OR (season, episode) = (?2, ?3))
+                 ON CONFLICT DO NOTHING"
+            ),
             params![target.media_id.as_str(), season, episode],
         )?;
         transaction.commit()?;
@@ -420,7 +423,9 @@ impl Storage {
         let exists = transaction
             .query_row(
                 &format!(
-                    "{COLLECTION_TARGETS} SELECT 1 FROM collection_targets
+                    "{COLLECTION_TARGETS} SELECT 1 FROM candidates
+                 WHERE media_id = ?1 AND season = ?2 AND episode = ?3
+                 UNION ALL SELECT 1 FROM visible_copies
                  WHERE media_id = ?1 AND season = ?2 AND episode = ?3"
                 ),
                 params![target.media_id.as_str(), season, episode],

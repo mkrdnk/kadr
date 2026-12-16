@@ -3208,6 +3208,20 @@ impl Worker {
                     source_page: String::new(),
                 })
             });
+        if mode == LibraryOpen::Collection
+            && target.episode.is_none()
+            && self
+                .media
+                .as_ref()
+                .is_some_and(|media| media.kind == MediaKind::Series)
+            && let Some(download) = self.managed_media(target.media_id.as_str())
+            && let Some(media) = &mut self.media
+        {
+            // The offline snapshot may include seasons missing from the catalog snapshot.
+            media.episodes.extend(download.episodes);
+            media.episodes.sort_by_key(|ep| (ep.season, ep.number));
+            media.episodes.dedup_by_key(|ep| (ep.season, ep.number));
+        }
         self.publish_airings(target.media_id.as_str());
         self.episode = target.episode.map(snapshot_episode);
         self.episode_explicit = desktop && self.episode.is_some();

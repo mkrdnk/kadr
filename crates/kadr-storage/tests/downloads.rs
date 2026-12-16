@@ -619,11 +619,7 @@ fn v16_collection_keeps_explicit_entries_and_ready_copies_separate_from_history(
         .collect();
     assert_eq!(
         targets,
-        [
-            (export.target, false),
-            (first.target.clone(), false),
-            (series_target.clone(), true),
-        ]
+        [(export.target, false), (series_target.clone(), true)]
     );
     assert_eq!(
         store
@@ -636,7 +632,13 @@ fn v16_collection_keeps_explicit_entries_and_ready_copies_separate_from_history(
     assert!(store.collection_target(&second.target).unwrap().is_none());
 
     store.set_favorite(&series_target.media_id, false).unwrap();
-    assert!(store.collection_target(&series_target).unwrap().is_none());
+    assert!(
+        !store
+            .collection_target(&series_target)
+            .unwrap()
+            .unwrap()
+            .added
+    );
     assert!(store.collection_target(&first.target).unwrap().is_some());
     store.remove_download_copies(&ids[..1]).unwrap();
     assert!(store.collection_target(&first.target).unwrap().is_none());
@@ -676,6 +678,10 @@ fn removing_collection_entries_keeps_playback_and_copies_independent() {
     fs::write(&export.path, b"export").unwrap();
     store.save_saved_file(&export).unwrap();
 
+    let cards = store.collection(10).unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].item.target, title);
+    assert!(cards[0].added);
     assert!(!store.remove_collection_target(&first.target).unwrap());
     assert!(store.collection_target(&first.target).unwrap().is_none());
     assert!(store.collection_target(&second.target).unwrap().is_some());
@@ -689,6 +695,8 @@ fn removing_collection_entries_keeps_playback_and_copies_independent() {
         Some(10)
     );
     assert!(store.remove_collection_target(&title).unwrap());
+    assert!(store.collection(10).unwrap().is_empty());
+    assert!(store.download_copy(&second.target).unwrap().is_some());
     assert!(
         !store
             .library_entry(&title.media_id)

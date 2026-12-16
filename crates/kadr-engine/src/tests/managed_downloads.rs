@@ -415,6 +415,34 @@ fn an_unmounted_destination_keeps_its_snapshot_and_recovers_on_return() {
 }
 
 #[test]
+fn downloaded_series_opens_as_one_card_offline() {
+    let workspace = tempfile::tempdir().unwrap();
+    let paths = paths(workspace.path());
+    let series = media(1061, MediaKind::Series);
+    let mut app = App::start(&paths);
+    app.ready();
+    for number in [1, 2] {
+        let origin = HttpOrigin::new(vec![1; 19], HttpBehavior::Stable);
+        enqueue(&mut app, &series, &origin, Some((1, number)));
+        item(&mut app, &series, |item| {
+            item.state == DownloadState::Ready && item.episode.is_some_and(|ep| ep.number == number)
+        });
+    }
+    app.finish();
+
+    let mut app = App::start(&paths);
+    app.ready();
+    app.command(Command::OpenCollection(series.id.clone()));
+    app.wait("series card with both downloaded episodes", |event| {
+        matches!(event, Event::MediaSelected { media: Some(media), episode: None, .. }
+            if media.id == series.id && media.episodes.len() == 2)
+    });
+    app.command(Command::SelectEpisode(1, 2));
+    app.selected();
+    app.finish();
+}
+
+#[test]
 #[ignore = "requires installed ffmpeg and mpv/headless IPC"]
 fn real_managed_copy_plays_and_resumes_offline_after_cold_restart() {
     let workspace = tempfile::tempdir().unwrap();
