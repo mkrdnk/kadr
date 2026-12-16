@@ -59,6 +59,7 @@ impl AssetSource for IconAssets {
             "kadr/ellipsis.svg" => {
                 r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>"#
             }
+            "kadr/watchlist.svg" => glyph!("M3 5h18M3 11h10M3 17h7M16 11l6 4-6 4Z"),
             "kadr/clock.svg" => glyph!("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Zm-9-5v5l3 2"),
             "kadr/download.svg" => glyph!("M12 3v12m-4-4 4 4 4-4M5 20h14"),
             "kadr/player-settings.svg" => glyph!(

@@ -90,7 +90,7 @@ pub struct KadrView {
     search_shortcut_subscription: Option<Subscription>,
     spatial_focus_subscription: Option<Subscription>,
     inputs: Option<screens::Inputs>,
-    library_scroll: [Option<ListState>; 2],
+    library_scroll: [Option<ListState>; 3],
     settings: Option<SettingsValues>,
     catalog_available: bool,
     local_artwork: std::collections::HashMap<String, LocalArtwork>,
@@ -565,6 +565,9 @@ impl KadrView {
     }
 
     pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        if section == Section::Watchlist && !self.model.trakt_connected {
+            return;
+        }
         if (section == Section::Search || catalog_kind(section).is_some())
             && !self.catalog_enabled()
         {
@@ -1041,6 +1044,18 @@ impl KadrView {
             self.popup = None;
         }
         self.model.trakt_connected = trakt_connected;
+        if !trakt_connected {
+            self.library_scroll[2] = None;
+            if self.modal_from == Some(Section::Watchlist) {
+                self.modal_from = Some(Section::Library);
+            }
+            if self.detail_from == Section::Watchlist {
+                self.detail_from = Section::Library;
+            }
+            if self.model.section == Section::Watchlist {
+                self.change_section(Section::Library, cx);
+            }
+        }
         self.model.recommendations = recommendations;
         self.check_popup();
         self.model.upcoming = upcoming;
@@ -1979,7 +1994,9 @@ impl Render for KadrView {
                 Section::Movies | Section::Shows => {
                     self.render_catalog_page(section, content_width, cx)
                 }
-                Section::Library | Section::History => self.library(section, content_width, cx),
+                Section::Library | Section::Watchlist | Section::History => {
+                    self.library(section, content_width, cx)
+                }
                 Section::Transfers => self.downloads_page(content_width, cx),
             }
         };
@@ -2105,6 +2122,7 @@ impl Render for KadrView {
                                         section,
                                         Section::Search
                                             | Section::Library
+                                            | Section::Watchlist
                                             | Section::History
                                             | Section::Movies
                                             | Section::Shows
@@ -2292,6 +2310,25 @@ fn body(palette: Palette, text: impl Into<String>) -> Div {
 #[cfg(test)]
 mod shell_tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn watchlist_navigation_requires_trakt_and_returns_to_library_on_logout() {
+        gpui::Application::headless().run(|cx| {
+            let view = cx.new(|_| KadrView::new());
+            view.update(cx, |view, cx| {
+                view.show_section(Section::Watchlist, cx);
+                assert_eq!(view.page(), Section::Home);
+                view.set_personal(true, vec![], vec![], cx);
+                view.show_section(Section::Watchlist, cx);
+                assert_eq!(view.page(), Section::Watchlist);
+                view.set_personal(false, vec![], vec![], cx);
+                assert_eq!(view.page(), Section::Library);
+            });
+            cx.spawn(async |cx| cx.update(|cx| cx.quit()).unwrap())
+                .detach();
+        });
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

@@ -126,8 +126,9 @@ impl KadrView {
                     }),
             )
             .children(
-                [Section::Library, Section::History]
+                [Section::Library, Section::Watchlist, Section::History]
                     .into_iter()
+                    .filter(|&section| section != Section::Watchlist || self.model.trakt_connected)
                     .map(|section| self.navigation_item(section, page == section, collapsed, cx)),
             )
             .child(self.navigation_item(
@@ -364,6 +365,7 @@ fn navigation_icon(section: Section) -> &'static str {
         Section::Shows => "tv",
         Section::Search => "search",
         Section::Library => "bookmark",
+        Section::Watchlist => "watchlist",
         Section::History => "clock",
         Section::Transfers => "download",
         Section::Sources => "link",

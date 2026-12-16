@@ -13,18 +13,20 @@ pub enum Section {
     Shows,
     Search,
     Library,
+    Watchlist,
     History,
     Sources,
     Transfers,
 }
 
 impl Section {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Home,
         Self::Movies,
         Self::Shows,
         Self::Search,
         Self::Library,
+        Self::Watchlist,
         Self::History,
         Self::Sources,
         Self::Transfers,
@@ -37,6 +39,7 @@ impl Section {
             Self::Shows => language.text("Сериалы", "TV Shows"),
             Self::Search => language.text("Результаты поиска", "Search results"),
             Self::Library => language.text("Моя библиотека", "My Library"),
+            Self::Watchlist => language.text("Смотреть позже", "Watchlist"),
             Self::History => language.text("История", "History"),
             Self::Sources => language.text("Источники", "Sources"),
             Self::Transfers => language.text("Загрузки", "Downloads"),
@@ -54,6 +57,7 @@ impl Section {
             Self::Shows => "nav-shows",
             Self::Search => "nav-search",
             Self::Library => "nav-library",
+            Self::Watchlist => "nav-watchlist",
             Self::History => "nav-history",
             Self::Sources => "nav-sources",
             Self::Transfers => "nav-transfers",
@@ -774,6 +778,9 @@ impl Default for ShellModel {
                     ),
                     Section::Library => {
                         UiText::localized("Библиотека пока пуста.", "Your library is empty.")
+                    }
+                    Section::Watchlist => {
+                        UiText::localized("Список пока пуст.", "Your watchlist is empty.")
                     }
                     Section::History => {
                         UiText::localized("История пока пуста.", "Your history is empty.")
