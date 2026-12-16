@@ -96,6 +96,9 @@ jobs:
           rm -rf target/dist
           make packages
       - name: Extract the archive and install and remove DEB and RPM in clean containers
+        # Pull both public images anonymously, ignoring the runner's Docker Hub login.
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/kadr-package-docker
         run: bash scripts/test-linux-packages.sh
       - name: AppImage X11 lifecycle
         env:
