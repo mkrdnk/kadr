@@ -1047,7 +1047,9 @@ async fn check_output(root: &Path, layout: &Layout) -> Result<()> {
     let mut path = PathBuf::new();
     for component in root.components() {
         path.push(component);
-        reject_symlink(&path).await?;
+        if !matches!(component, std::path::Component::Prefix(_)) {
+            reject_symlink(&path).await?;
+        }
     }
     reject_symlink(&root.join("payload")).await?;
     for file in layout.files.iter().filter(|file| !file.padding) {

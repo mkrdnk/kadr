@@ -21,9 +21,9 @@ pub(crate) fn prepare(directory: &Path, contents: &[u8]) -> Result<NamedTempFile
     Ok(temporary)
 }
 
-pub(crate) fn sync_directory(directory: &Path) -> Result<()> {
+pub(crate) fn sync_directory(_directory: &Path) -> Result<()> {
     #[cfg(unix)]
-    fs::File::open(directory)
+    fs::File::open(_directory)
         .and_then(|directory| directory.sync_all())
         .map_err(|_| Error::Io)?;
     Ok(())

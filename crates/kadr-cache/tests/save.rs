@@ -244,12 +244,15 @@ async fn failure_cancelled_before_start_and_symlinks_are_safe_and_redacted() {
         save_source(source.clone(), output.clone(), &cancel, |_| {}).await,
         Err(Error::Cancelled)
     );
-    std::os::unix::fs::symlink(root.join("outside"), &output).unwrap();
-    assert_eq!(
-        save_source(source, output, &CancellationToken::new(), |_| {}).await,
-        Err(Error::AlreadyExists)
-    );
-    assert!(!root.join("outside").exists());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("outside"), &output).unwrap();
+        assert_eq!(
+            save_source(source, output, &CancellationToken::new(), |_| {}).await,
+            Err(Error::AlreadyExists)
+        );
+        assert!(!root.join("outside").exists());
+    }
     assert_no_temps(&root);
 }
 
@@ -303,6 +306,7 @@ async fn rejects_broken_source_contracts_and_free_space_failure_before_read() {
     assert_no_temps(&root);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn destination_symlink_ancestors_are_never_followed() {
     let temp = tempfile::tempdir().unwrap();

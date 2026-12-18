@@ -681,6 +681,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn download_snapshot_keeps_queue_order_and_display_safe_failures() {
         use kadr_engine::{DownloadFailure as Failure, DownloadState as Engine};

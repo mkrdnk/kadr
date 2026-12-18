@@ -3688,6 +3688,7 @@ name = "kadr-cache"
 version = "0.3.0-beta.3"
 dependencies = [
  "bytes",
+ "cap-primitives",
  "cap-std",
  "fs2",
  "kadr-media",
@@ -3698,6 +3699,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3732,8 +3734,10 @@ name = "kadr-engine"
 version = "0.3.0-beta.3"
 dependencies = [
  "base64 0.22.1",
+ "cap-std",
  "chrono",
  "core-foundation 0.10.0",
+ "fs2",
  "futures-channel",
  "futures-util",
  "kadr-cache",

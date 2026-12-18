@@ -386,7 +386,7 @@ impl Stage {
             if cancel.is_cancelled() {
                 return Err(io::Error::from(io::ErrorKind::Interrupted));
             }
-            self.files.publish(&self.file, self.offset)?;
+            self.files.publish(self.file, self.offset)?;
             Ok(self.offset)
         })
         .await

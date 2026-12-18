@@ -6,7 +6,6 @@ mod ffi;
 use std::{
     ffi::{CStr, CString, c_int},
     io,
-    os::unix::ffi::OsStrExt,
     path::PathBuf,
     ptr,
     sync::{
@@ -237,7 +236,9 @@ fn library_path() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other("missing executable directory"))?;
     #[cfg(target_os = "macos")]
     let packaged = directory.join("../Frameworks/kadr/libmpv.2.dylib");
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    let packaged = directory.join("libmpv-2.dll");
+    #[cfg(target_os = "linux")]
     let packaged = {
         // AppRun invokes ld-linux directly so the host driver retains its
         // normal search order. In that case /proc/self/exe names the loader.
@@ -603,12 +604,19 @@ impl Native {
                         let _ = self.apply(control);
                     }
                     Request::SubtitleFile(path, title) => {
+                        #[cfg(windows)]
+                        let Some(path) = path.to_str().map(std::ffi::OsStr::new) else {
+                            state.subtitle_error = true;
+                            continue;
+                        };
+                        #[cfg(unix)]
+                        let path = path.as_os_str();
                         state.subtitle_error = self
                             .command(
                                 2,
                                 &[
                                     b"sub-add",
-                                    path.as_os_str().as_bytes(),
+                                    path.as_encoded_bytes(),
                                     b"cached",
                                     title.as_bytes(),
                                 ],

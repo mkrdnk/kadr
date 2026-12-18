@@ -31,10 +31,7 @@ impl Writer {
             .to_owned();
         let parent = destination.parent().ok_or(Error::InvalidInput)?;
         let dir = fs::absolute_dir(parent, false)?;
-        let metadata = rustix::fs::fstat(&dir).map_err(|error| io_error(error.into()))?;
-        if metadata.st_uid != rustix::process::geteuid().as_raw() || metadata.st_mode & 0o022 != 0 {
-            return Err(Error::UnsafePath);
-        }
+        fs::check_directory(&dir, false)?;
         if fs::exists(&dir, &name)? {
             return Err(Error::AlreadyExists);
         }
@@ -59,14 +56,12 @@ impl Writer {
         if cancel.is_cancelled() || abandoned.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        // hard_link is an atomic, no-clobber publication on the SAME filesystem.
-        // Unlike rename, it cannot replace a concurrently created destination.
-        self.dir
-            .hard_link(&self.temporary, &self.dir, &self.final_name)
-            .map_err(io_error)?;
-        fs::sync_dir(&self.dir)?;
-        self.dir.remove_file(&self.temporary).map_err(io_error)?;
-        fs::sync_dir(&self.dir)
+        fs::publish(
+            &self.dir,
+            std::path::Path::new(&self.temporary),
+            std::path::Path::new(&self.final_name),
+            false,
+        )
     }
 }
 

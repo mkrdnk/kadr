@@ -1,16 +1,39 @@
 use std::{
     collections::hash_map::RandomState,
+    ffi::{OsStr, OsString},
     fs::File,
     hash::BuildHasher,
     io::{self, Read, Write},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 use kadr_storage::{DownloadCleanup, DownloadCleanupKind, DownloadCopy, DownloadLocation};
-use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, RenameFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
+
+#[cfg(unix)]
+#[path = "files/unix.rs"]
+mod platform;
+
+#[cfg(windows)]
+#[path = "files/windows.rs"]
+mod platform;
+
+use platform::*;
+
+#[derive(Clone, Copy)]
+enum FileMode {
+    Read,
+    Create,
+    CreateNew,
+}
+
+enum Entry {
+    Directory,
+    File(u64),
+    Other,
+}
 
 const NAMESPACE: &str = ".kadr-downloads-v1";
 const OWNER: &str = "owner";
@@ -23,92 +46,9 @@ fn unsafe_path() -> io::Error {
     io::Error::other("invalid managed download path")
 }
 
-fn flags() -> OFlags {
-    OFlags::NOFOLLOW | OFlags::CLOEXEC
-}
-
-fn dir_at(parent: &File, name: impl AsRef<Path>) -> io::Result<File> {
-    Ok(fs::openat(
-        parent,
-        name.as_ref(),
-        flags() | OFlags::RDONLY | OFlags::DIRECTORY,
-        Mode::empty(),
-    )?
-    .into())
-}
-
-fn directory(path: &Path) -> io::Result<File> {
-    let path = platform_path(path)?;
-    if !path.is_absolute() {
-        return Err(unsafe_path());
-    }
-    let mut dir = File::open("/")?;
-    for component in path.components().skip(1) {
-        let Component::Normal(name) = component else {
-            return Err(unsafe_path());
-        };
-        dir = dir_at(&dir, name)?;
-    }
-    Ok(dir)
-}
-
-fn platform_path(path: &Path) -> io::Result<PathBuf> {
-    // Match the fixed, system-owned Darwin aliases accepted by the cache.
-    #[cfg(target_os = "macos")]
-    for (alias, physical) in [("/tmp", "/private/tmp"), ("/var", "/private/var")] {
-        use std::os::unix::fs::MetadataExt;
-        if let Ok(suffix) = path.strip_prefix(alias) {
-            let metadata = std::fs::symlink_metadata(alias)?;
-            if metadata.is_symlink() {
-                let target = std::fs::read_link(alias)?;
-                if metadata.uid() != 0
-                    || (target != Path::new(physical) && target != Path::new(&physical[1..]))
-                {
-                    return Err(unsafe_path());
-                }
-                return Ok(Path::new(physical).join(suffix));
-            }
-        }
-    }
-    Ok(path.to_owned())
-}
-
-fn private_dir(dir: &File) -> io::Result<fs::Stat> {
-    let stat = fs::fstat(dir)?;
-    if stat.st_uid != rustix::process::geteuid().as_raw() || stat.st_mode & 0o022 != 0 {
-        return Err(unsafe_path());
-    }
-    Ok(stat)
-}
-
-fn regular_at(dir: &File, name: &str, mode: OFlags) -> io::Result<File> {
-    let fd = fs::openat(
-        dir,
-        name,
-        flags() | OFlags::NONBLOCK | mode,
-        Mode::RUSR | Mode::WUSR,
-    )?;
-    let stat = fs::fstat(&fd)?;
-    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
-        || stat.st_nlink != 1
-        || stat.st_uid != rustix::process::geteuid().as_raw()
-    {
-        return Err(unsafe_path());
-    }
-    Ok(fd.into())
-}
-
-fn create_dir(parent: &File, name: &str) -> io::Result<()> {
-    match fs::mkdirat(parent, name, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
-        Ok(()) => parent.sync_all(),
-        Err(rustix::io::Errno::EXIST) => Ok(()),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn read_record(dir: &File, name: &str) -> io::Result<Vec<u8>> {
+fn read_record(dir: &Folder, name: &str) -> io::Result<Vec<u8>> {
     let mut record = Vec::new();
-    regular_at(dir, name, OFlags::RDONLY)?
+    regular_at(dir, name, FileMode::Read)?
         .take(1025)
         .read_to_end(&mut record)?;
     if record.len() > 1024 {
@@ -117,34 +57,20 @@ fn read_record(dir: &File, name: &str) -> io::Result<Vec<u8>> {
     Ok(record)
 }
 
-fn write_record(dir: &File, name: &str, contents: &[u8]) -> io::Result<()> {
+fn write_record(dir: &Folder, name: &str, contents: &[u8]) -> io::Result<()> {
     let temporary = format!(".{name}.new");
     unlink_file(dir, &temporary)?;
-    let mut file = regular_at(
-        dir,
-        &temporary,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
-    )?;
+    let mut file = regular_at(dir, &temporary, FileMode::CreateNew)?;
     file.write_all(contents)?;
     file.sync_all()?;
-    fs::renameat(dir, &temporary, dir, name)?;
-    dir.sync_all()
+    drop(file);
+    rename(dir, &temporary, dir, name, true)?;
+    sync_dir(dir)
 }
 
-fn unlink_file(dir: &File, name: &str) -> io::Result<()> {
-    match fs::unlinkat(dir, name, AtFlags::empty()) {
-        Ok(()) | Err(rustix::io::Errno::NOENT) => Ok(()),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn empty(dir: &File, initializing_namespace: bool) -> io::Result<bool> {
-    for entry in Dir::read_from(dir)? {
-        let entry = entry?;
-        let name = entry.file_name().to_bytes();
-        if matches!(name, b"." | b".." | b".owner.new")
-            || (initializing_namespace && name == b"initialize.lock")
-        {
+fn empty(dir: &Folder, initializing_namespace: bool) -> io::Result<bool> {
+    for name in entries(dir)? {
+        if name == ".owner.new" || (initializing_namespace && name == "initialize.lock") {
             continue;
         }
         return Ok(false);
@@ -174,13 +100,13 @@ pub(super) fn validate_directory(path: &Path) -> io::Result<()> {
 /// A single running engine owns the durable queue for this database.
 pub(super) fn lock(data_directory: &Path) -> io::Result<File> {
     let dir = directory(data_directory)?;
-    let file = regular_at(&dir, "downloads.lock", OFlags::RDWR | OFlags::CREATE)?;
-    fs::flock(&file, fs::FlockOperation::NonBlockingLockExclusive)?;
+    let file = regular_at(&dir, "downloads.lock", FileMode::Create)?;
+    lock_file(&file, false)?;
     Ok(file)
 }
 
 pub(super) struct Namespace {
-    dir: File,
+    dir: Folder,
     root: PathBuf,
     owner: String,
 }
@@ -204,7 +130,7 @@ impl Namespace {
             create_dir(&parent, NAMESPACE)?;
         }
         let dir = dir_at(&parent, NAMESPACE)?;
-        if private_dir(&dir)?.st_dev != fs::fstat(&parent)?.st_dev {
+        if private_dir(&dir)? != directory_id(&parent)?.0 {
             return Err(unsafe_path());
         }
         if initialize
@@ -212,8 +138,8 @@ impl Namespace {
         {
             // Distinct Kadr data roots can share a destination. Serialize
             // marker initialization while allowing their job names to coexist.
-            let initializer = regular_at(&dir, "initialize.lock", OFlags::RDWR | OFlags::CREATE)?;
-            fs::flock(&initializer, fs::FlockOperation::LockExclusive)?;
+            let initializer = regular_at(&dir, "initialize.lock", FileMode::Create)?;
+            lock_file(&initializer, true)?;
             if matches!(read_record(&dir, OWNER), Err(error) if error.kind() == io::ErrorKind::NotFound)
             {
                 if !empty(&dir, true)? {
@@ -271,11 +197,7 @@ impl Namespace {
 
     fn current(&self) -> io::Result<()> {
         let reopened = Self::open(&self.root, false, false)?;
-        let old = fs::fstat(&self.dir)?;
-        let current = fs::fstat(&reopened.dir)?;
-        if old.st_dev != current.st_dev
-            || old.st_ino != current.st_ino
-            || self.owner != reopened.owner
+        if directory_id(&self.dir)? != directory_id(&reopened.dir)? || self.owner != reopened.owner
         {
             return Err(unsafe_path());
         }
@@ -289,7 +211,7 @@ impl Namespace {
         }
         let record = read_record(&self.dir, &format!("{stem}.ready"))?;
         let expected: Identity = serde_json::from_slice(&record).map_err(|_| unsafe_path())?;
-        let file = regular_at(&self.dir, name, OFlags::RDONLY)?;
+        let file = regular_at(&self.dir, name, FileMode::Read)?;
         let actual = Identity::read(&file)?;
         if expected != actual {
             return Err(unsafe_path());
@@ -318,11 +240,6 @@ pub(super) fn available(root: &Path, default: bool) -> Option<u64> {
     space(&folder).ok()
 }
 
-fn space(dir: &File) -> io::Result<u64> {
-    let stat = fs::fstatvfs(dir)?;
-    Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
-}
-
 #[derive(Serialize, Deserialize, Eq, PartialEq)]
 struct Identity {
     inode: u64,
@@ -333,16 +250,12 @@ struct Identity {
 
 impl Identity {
     fn read(file: &File) -> io::Result<Self> {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = file.metadata()?;
+        let (inode, bytes, modified, modified_nanos) = file_identity(file)?;
         Ok(Self {
-            inode: metadata.ino(),
-            bytes: metadata.len(),
-            modified: metadata.mtime(),
-            modified_nanos: metadata
-                .mtime_nsec()
-                .try_into()
-                .map_err(|_| unsafe_path())?,
+            inode,
+            bytes,
+            modified,
+            modified_nanos,
         })
     }
 }
@@ -350,7 +263,7 @@ impl Identity {
 pub(super) struct JobFiles {
     pub(super) location: DownloadLocation,
     namespace: Namespace,
-    work: File,
+    work: Folder,
 }
 
 impl JobFiles {
@@ -364,15 +277,14 @@ impl JobFiles {
         let namespace = Namespace::open(&location.root, false, false)?;
         match namespace.open_output(&location.output_path) {
             Ok((_, bytes)) => {
-                namespace.dir.sync_all()?;
+                sync_dir(&namespace.dir)?;
                 Ok(Some(bytes))
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let (name, _) = namespace.name(&location.output_path)?;
-                match fs::statat(&namespace.dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-                    Err(rustix::io::Errno::NOENT) => Ok(None),
-                    Err(error) => Err(error.into()),
-                    Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+                match entry_exists(&namespace.dir, name)? {
+                    false => Ok(None),
+                    true => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
                 }
             }
             Err(error) => Err(error),
@@ -409,14 +321,12 @@ impl JobFiles {
     pub(super) fn torrent_root(&self) -> io::Result<PathBuf> {
         self.namespace.current()?;
         let (name, _) = self.namespace.name(&self.location.work_dir)?;
-        let current = fs::fstat(dir_at(&self.namespace.dir, name)?)?;
-        let expected = fs::fstat(&self.work)?;
-        if current.st_dev != expected.st_dev || current.st_ino != expected.st_ino {
+        if directory_id(&dir_at(&self.namespace.dir, name)?)? != directory_id(&self.work)? {
             return Err(unsafe_path());
         }
         create_dir(&self.work, PAYLOAD)?;
         let root = dir_at(&self.work, PAYLOAD)?;
-        if private_dir(&root)?.st_dev != fs::fstat(&self.work)?.st_dev {
+        if private_dir(&root)? != directory_id(&self.work)?.0 {
             return Err(unsafe_path());
         }
         platform_path(&self.location.work_dir.join(PAYLOAD))
@@ -437,7 +347,7 @@ impl JobFiles {
     ) -> io::Result<(File, u64, Sha256)> {
         use std::io::{Seek, SeekFrom};
 
-        let mut file = regular_at(&self.work, STAGE, OFlags::RDWR | OFlags::CREATE)?;
+        let mut file = regular_at(&self.work, STAGE, FileMode::Create)?;
         let length = file.metadata()?.len();
         let checkpoint = read_record(&self.work, CHECKPOINT)
             .ok()
@@ -468,7 +378,7 @@ impl JobFiles {
         if offset == 0 {
             digest = Sha256::new();
             unlink_file(&self.work, CHECKPOINT)?;
-            self.work.sync_all()?;
+            sync_dir(&self.work)?;
         }
         file.set_len(offset)?;
         file.seek(SeekFrom::Start(offset))?;
@@ -493,16 +403,20 @@ impl JobFiles {
 
     pub(super) fn payload_allocated(&self) -> io::Result<u64> {
         let payload = dir_at(&self.work, PAYLOAD)?;
-        allocated(&payload, fs::fstat(&self.work)?.st_dev)
+        allocated(&payload, directory_id(&self.work)?.0)
     }
 
-    pub(super) fn publish(&self, file: &File, bytes: u64) -> io::Result<()> {
+    pub(super) fn publish(&self, file: File, bytes: u64) -> io::Result<()> {
         file.sync_all()?;
         self.namespace.current()?;
         let (name, stem) = self.namespace.name(&self.location.output_path)?;
-        let identity = Identity::read(file)?;
+        let written = Identity::read(&file)?;
+        drop(file);
+        // NTFS can update the last-write timestamp when the writer closes.
+        let identity = Identity::read(&regular_at(&self.work, STAGE, FileMode::Read)?)?;
         if identity.bytes != bytes
-            || Identity::read(&regular_at(&self.work, STAGE, OFlags::RDONLY)?)? != identity
+            || identity.inode != written.inode
+            || (cfg!(unix) && identity != written)
         {
             return Err(unsafe_path());
         }
@@ -510,17 +424,11 @@ impl JobFiles {
         write_record(&self.work, READY, &record)?;
         let record_name = format!("{stem}.ready");
         // Publish the identity first. Recovery only trusts it together with its exact video.
-        fs::renameat(&self.work, READY, &self.namespace.dir, &record_name)?;
-        self.namespace.dir.sync_all()?;
-        fs::renameat_with(
-            &self.work,
-            STAGE,
-            &self.namespace.dir,
-            name,
-            RenameFlags::NOREPLACE,
-        )?;
-        self.namespace.dir.sync_all()?;
-        self.work.sync_all()
+        rename(&self.work, READY, &self.namespace.dir, &record_name, true)?;
+        sync_dir(&self.namespace.dir)?;
+        rename(&self.work, STAGE, &self.namespace.dir, name, false)?;
+        sync_dir(&self.namespace.dir)?;
+        sync_dir(&self.work)
     }
 }
 
@@ -531,38 +439,33 @@ struct Checkpoint {
     digest: String,
 }
 
-fn allocated(dir: &File, device: fs::Dev) -> io::Result<u64> {
+fn allocated(dir: &Folder, device: Device) -> io::Result<u64> {
     let mut bytes = 0u64;
-    for entry in Dir::read_from(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if matches!(name.to_bytes(), b"." | b"..") {
-            continue;
-        }
-        let stat = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
-        if stat.st_dev != device {
-            return Err(unsafe_path());
-        }
-        let count = match FileType::from_raw_mode(stat.st_mode) {
-            FileType::Directory => {
-                let child = dir_at(dir, Path::new(std::ffi::OsStr::from_bytes(name.to_bytes())))?;
-                if fs::fstat(&child)?.st_dev != device {
+    for name in entries(dir)? {
+        let stat = stat_entry(dir, &name, device)?;
+        let count = match stat {
+            Entry::Directory => {
+                let child = dir_at(dir, &name)?;
+                if directory_id(&child)?.0 != device {
                     return Err(unsafe_path());
                 }
                 allocated(&child, device)?
             }
-            FileType::RegularFile if stat.st_nlink == 1 => u64::try_from(stat.st_blocks)
-                .map_err(|_| unsafe_path())?
-                .saturating_mul(512),
-            _ => return Err(unsafe_path()),
+            Entry::File(bytes) => bytes,
+            Entry::Other => return Err(unsafe_path()),
         };
         bytes = bytes.saturating_add(count);
     }
     Ok(bytes)
 }
 
-fn verify_work(namespace: &Namespace, work: &File, initialize: bool, stem: &str) -> io::Result<()> {
-    if private_dir(work)?.st_dev != fs::fstat(&namespace.dir)?.st_dev {
+fn verify_work(
+    namespace: &Namespace,
+    work: &Folder,
+    initialize: bool,
+    stem: &str,
+) -> io::Result<()> {
+    if private_dir(work)? != directory_id(&namespace.dir)?.0 {
         return Err(unsafe_path());
     }
     if initialize
@@ -592,8 +495,9 @@ pub(super) fn cleanup(cleanup: &DownloadCleanup) -> io::Result<()> {
                     {
                         return Err(error);
                     }
-                    remove_contents(&work, fs::fstat(&namespace.dir)?.st_dev, true)?;
-                    fs::unlinkat(&namespace.dir, name, AtFlags::REMOVEDIR)?;
+                    remove_contents(&work, directory_id(&namespace.dir)?.0, true)?;
+                    drop(work);
+                    remove_directory(&namespace.dir, OsStr::new(name))?;
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
@@ -605,10 +509,8 @@ pub(super) fn cleanup(cleanup: &DownloadCleanup) -> io::Result<()> {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     // The marker is written before the video. A file without it
                     // can only be foreign. Never unlink that file.
-                    match fs::statat(&namespace.dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-                        Err(rustix::io::Errno::NOENT) => {}
-                        Err(error) => return Err(error.into()),
-                        Ok(_) => return Err(unsafe_path()),
+                    if entry_exists(&namespace.dir, name)? {
+                        return Err(unsafe_path());
                     }
                 }
                 Err(error) => return Err(error),
@@ -617,47 +519,42 @@ pub(super) fn cleanup(cleanup: &DownloadCleanup) -> io::Result<()> {
         }
         _ => return Err(unsafe_path()),
     }
-    namespace.dir.sync_all()
+    sync_dir(&namespace.dir)
 }
 
-fn remove_contents(dir: &File, device: fs::Dev, keep_owner_last: bool) -> io::Result<()> {
-    for entry in Dir::read_from(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if matches!(name.to_bytes(), b"." | b"..")
-            || (keep_owner_last && name.to_bytes() == OWNER.as_bytes())
-        {
+fn remove_contents(dir: &Folder, device: Device, keep_owner_last: bool) -> io::Result<()> {
+    for name in entries(dir)? {
+        if keep_owner_last && name == OWNER {
             continue;
         }
-        let stat = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
-        if stat.st_dev != device {
-            return Err(unsafe_path());
-        }
-        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
-            let child = dir_at(dir, Path::new(std::ffi::OsStr::from_bytes(name.to_bytes())))?;
-            if fs::fstat(&child)?.st_dev != device {
-                return Err(unsafe_path());
+        if matches!(stat_entry(dir, &name, device)?, Entry::Directory) {
+            {
+                let child = dir_at(dir, &name)?;
+                if directory_id(&child)?.0 != device {
+                    return Err(unsafe_path());
+                }
+                remove_contents(&child, device, false)?;
             }
-            remove_contents(&child, device, false)?;
-            fs::unlinkat(dir, name, AtFlags::REMOVEDIR)?;
+            remove_directory(dir, &name)?;
         } else {
-            fs::unlinkat(dir, name, AtFlags::empty())?;
+            remove_leaf(dir, &name)?;
         }
     }
     if keep_owner_last {
         unlink_file(dir, OWNER)?;
     }
-    dir.sync_all()
+    sync_dir(dir)
 }
-
-use std::os::unix::ffi::OsStrExt;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use kadr_storage::DownloadId;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
+    #[cfg(unix)]
     #[test]
     fn refuses_foreign_output_and_work_symlink_without_modifying_them() {
         let temp = tempfile::tempdir().unwrap();
@@ -713,7 +610,7 @@ mod tests {
         assert_eq!(offset, 4);
         assert_eq!(file.metadata().unwrap().len(), 4);
         file.write_all(b"efgh").unwrap();
-        files.publish(&file, 8).unwrap();
+        files.publish(file, 8).unwrap();
         // This is the filesystem state if SQLite has not yet committed the ready row.
         assert_eq!(JobFiles::published(&location).unwrap(), Some(8));
         assert_eq!(std::fs::read(&location.output_path).unwrap(), b"abcdefgh");

@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod desktop;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod desktop_downloads;

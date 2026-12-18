@@ -3,10 +3,9 @@
 //! Pass `AppPaths::cache_dir().join("torrents-v1")` to [`CacheManager::open`].
 //! Reserve all writable file ranges before creating payload, and retain the
 //! lease until every writer/reader/save has stopped. Never save inside this root.
-//! All filesystem operations require Unix (the desktop targets Linux/macOS).
-
-#[cfg(not(unix))]
-compile_error!("kadr-cache currently supports Linux and macOS only");
+#[cfg(windows)]
+#[doc(hidden)]
+pub mod windows_fs;
 
 mod cache;
 mod fs;
@@ -71,8 +70,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 fn io_error(error: std::io::Error) -> Error {
     match error.raw_os_error() {
+        #[cfg(unix)]
         Some(code) if code == rustix::io::Errno::NOSPC.raw_os_error() => Error::OutOfSpace,
+        #[cfg(unix)]
         Some(code) if code == rustix::io::Errno::DQUOT.raw_os_error() => Error::OutOfSpace,
+        _ if error.kind() == std::io::ErrorKind::StorageFull => Error::OutOfSpace,
         _ if error.kind() == std::io::ErrorKind::AlreadyExists => Error::AlreadyExists,
         _ => Error::Io,
     }

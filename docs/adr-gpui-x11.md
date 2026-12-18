@@ -158,3 +158,11 @@ should account for the differences. Before removing the local override, check
 that a mouse click on Copy address replaces existing clipboard text on
 Wayland and that a separate client can paste the URL. Repeat the X11 and
 Wayland lifecycle checks on the replacement.
+
+
+## Windows shader build
+
+Native Windows release builds compile Direct3D shaders with the Windows SDK's
+`fxc.exe`. Debug builds and Windows cross-builds compile embedded HLSL with
+the system's `d3dcompiler_47.dll`. The latter path does not depend on the
+GPUI source directory being present on the Windows machine.

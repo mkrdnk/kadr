@@ -8,23 +8,29 @@
 use std::{
     ffi::{OsStr, OsString},
     io,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     time::Duration,
 };
 
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use tempfile::TempDir;
+#[cfg(unix)]
+use tokio::net::UnixStream as IpcStream;
+#[cfg(windows)]
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient as IpcStream};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::UnixStream,
     process::{Child, Command},
     time::{sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
 
 const MAX_REPLY: usize = 64 * 1024;
+#[cfg(unix)]
 const IPC_SOCKET_NAME: &str = "ipc";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,8 +79,10 @@ impl PlayerOptions {
         };
         #[cfg(target_os = "macos")]
         let executable = macos_executable(kind).unwrap_or_else(|| name.into());
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(unix, not(target_os = "macos")))]
         let executable = name.into();
+        #[cfg(windows)]
+        let executable = format!("{name}.exe").into();
         Self {
             executable,
             headless: false,
@@ -201,9 +209,11 @@ pub struct PlayerSnapshot {
 pub struct PlayerSession {
     kind: PlayerKind,
     child: Child,
-    socket: Option<UnixStream>,
+    socket: Option<IpcStream>,
     reconnect_after_timeout: bool,
-    directory: TempDir,
+    #[cfg(unix)]
+    _directory: TempDir,
+    endpoint: PathBuf,
     command_timeout: Duration,
     stop_timeout: Duration,
     request_id: u64,
@@ -265,13 +275,21 @@ impl PlayerSession {
             ));
         }
         // Use a short base directory to fit macOS sockaddr_un.
+        #[cfg(unix)]
         let directory = tempfile::Builder::new()
             .prefix("kadr-player-")
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in("/tmp")
             .map_err(|e| redacted(e, "cannot create private player directory"))?;
+        #[cfg(unix)]
         let socket_path = directory.path().join(IPC_SOCKET_NAME);
+        #[cfg(windows)]
+        let socket_path = PathBuf::from(format!(
+            r"\\.\pipe\kadr-mpv-{:032x}",
+            rand::random::<u128>()
+        ));
         // Do not silently truncate a Unix socket path.
+        #[cfg(unix)]
         if socket_path.as_os_str().len() >= 104 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -328,8 +346,6 @@ impl PlayerSession {
                     "--ignore-config",
                     "--no-media-library",
                     "--no-metadata-network-access",
-                    "--extraintf=oldrc",
-                    "--rc-fake-tty",
                     "--quiet",
                     "--play-and-exit",
                 ]);
@@ -340,7 +356,10 @@ impl PlayerSession {
                 // libvlc instance; never replace this child with `open -a`.
                 #[cfg(not(target_os = "macos"))]
                 command.args(["--no-one-instance", "--no-playlist-enqueue"]);
-                command.arg(format!("--rc-unix={}", socket_path.display()));
+                #[cfg(unix)]
+                command
+                    .args(["--extraintf=oldrc", "--rc-fake-tty"])
+                    .arg(format!("--rc-unix={}", socket_path.display()));
                 if let Some(start) = start {
                     command.arg(format!("--start-time={start}"));
                 }
@@ -368,18 +387,28 @@ impl PlayerSession {
             child,
             socket: None,
             reconnect_after_timeout: false,
-            directory,
+            #[cfg(unix)]
+            _directory: directory,
+            endpoint: socket_path,
             command_timeout: options.command_timeout,
             stop_timeout: options.stop_timeout,
             request_id: 0,
             completed: false,
         };
+        #[cfg(windows)]
+        if kind == PlayerKind::Vlc {
+            if cancel.is_cancelled() {
+                let _ = session.kill_and_wait().await;
+                return Err(cancelled());
+            }
+            return Ok(session);
+        }
         let connect = async {
             loop {
                 if session.child.try_wait()?.is_some() {
                     return Err(io::Error::other("player exited before IPC became ready"));
                 }
-                match UnixStream::connect(&socket_path).await {
+                match connect_ipc(&session.endpoint).await {
                     Ok(socket) => return Ok(socket),
                     Err(e)
                         if matches!(
@@ -499,11 +528,10 @@ impl PlayerSession {
     async fn mpv_properties(&mut self, cancel: &CancellationToken) -> io::Result<[Telemetry; 2]> {
         let recovering = std::mem::take(&mut self.reconnect_after_timeout);
         if recovering {
-            let path = self.directory.path().join(IPC_SOCKET_NAME);
             self.socket = Some(tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(cancelled()),
-                result = timeout(self.command_timeout, UnixStream::connect(path)) => result
+                result = timeout(self.command_timeout, connect_ipc(&self.endpoint)) => result
                     .map_err(|_| timed_out("player IPC reconnect timed out"))?
                     .map_err(|error| redacted(error, "cannot reconnect to player IPC"))?,
             });
@@ -630,6 +658,10 @@ impl PlayerSession {
             self.socket = None;
             return Ok(status);
         }
+        #[cfg(windows)]
+        if self.kind == PlayerKind::Vlc {
+            return self.kill_and_wait().await;
+        }
         if let Some(mut socket) = self.socket.take() {
             let quit: &[u8] = match self.kind {
                 PlayerKind::Mpv => b"{\"command\":[\"quit\"]}\n",
@@ -657,7 +689,7 @@ impl PlayerSession {
 /// Aggregate cap, not merely a per-line cap: an inherited socket or queued
 /// event flood cannot consume unbounded input after exit. The caller also
 /// applies its deadline and discards the stream, including on future drop.
-async fn drain_mpv_events(socket: &mut UnixStream, completed: &mut bool) {
+async fn drain_mpv_events(socket: &mut IpcStream, completed: &mut bool) {
     let mut remaining = MAX_REPLY;
     while remaining > 0 {
         let Ok(event) = read_json_line(socket, &mut remaining).await else {
@@ -669,7 +701,7 @@ async fn drain_mpv_events(socket: &mut UnixStream, completed: &mut bool) {
 
 // Deliberately do not buffer beyond a reply's newline. This keeps future-drop
 // semantics simple, and caps a single event/reply independently of peer input.
-async fn read_json_line(socket: &mut UnixStream, remaining: &mut usize) -> io::Result<Value> {
+async fn read_json_line(socket: &mut IpcStream, remaining: &mut usize) -> io::Result<Value> {
     let mut bytes = Vec::new();
     while *remaining > 0 {
         let byte = socket.read_u8().await?;
@@ -680,6 +712,13 @@ async fn read_json_line(socket: &mut UnixStream, remaining: &mut usize) -> io::R
         bytes.push(byte);
     }
     Err(invalid_reply("mpv reply exceeds size limit"))
+}
+
+async fn connect_ipc(path: &Path) -> io::Result<IpcStream> {
+    #[cfg(unix)]
+    return IpcStream::connect(path).await;
+    #[cfg(windows)]
+    ClientOptions::new().security_qos_flags(0).open(path)
 }
 
 fn is_mpv_eof(event: &Value) -> bool {
@@ -710,7 +749,7 @@ fn ipc_unavailable() -> io::Error {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -738,7 +777,7 @@ mod tests {
 
     #[tokio::test]
     async fn exit_drain_consumes_exactly_its_budget_and_leaves_later_eof_unobserved() {
-        let (mut reader, mut writer) = UnixStream::pair().unwrap();
+        let (mut reader, mut writer) = IpcStream::pair().unwrap();
         let mut payload = b"{\"event\":\"tick\"}\n".repeat(5000);
         payload.extend_from_slice(b"{\"event\":\"end-file\",\"reason\":\"eof\"}\n");
         assert!(payload.len() > MAX_REPLY);

@@ -477,6 +477,7 @@ def collect(project, binary, output, target, strict):
             "setting the Wayland clipboard or primary selection.\n"
             "kadr contributors also annotated the grid float literals as f32 in\n"
             "src/taffy.rs; grid sizing is unchanged and float fallback is avoided.\n"
+            "On Windows, debug and cross builds compile embedded HLSL at runtime.\n"
             "See adr-gpui-x11.md for exact scope, upstream archive checksum,\n"
             "provenance, evidence and maintenance instructions.\n",
             encoding="utf-8",

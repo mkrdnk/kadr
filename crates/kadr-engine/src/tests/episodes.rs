@@ -296,6 +296,7 @@ fn shelf_next_episode_opens_saved_target_for_source_selection() {
     assert_eq!(storage.history(10).unwrap().len(), 1);
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires ffmpeg and mpv; genuine playback ticks, restart, and EOF"]
 fn real_resume_shelf_hidden_across_ticks_and_restart_then_offers_next_episode() {

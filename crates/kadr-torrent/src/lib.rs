@@ -81,10 +81,20 @@ pub struct LocalSession {
 
 async fn reject_symlink(path: &Path) -> anyhow::Result<()> {
     match tokio::fs::symlink_metadata(path).await {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            bail!("symlink in torrent output path is not allowed");
+        Ok(metadata) => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    bail!("reparse point in torrent output path is not allowed");
+                }
+            }
+            if metadata.file_type().is_symlink() {
+                bail!("symlink in torrent output path is not allowed");
+            }
+            Ok(())
         }
-        Ok(_) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(anyhow!("cannot inspect torrent output path")),
     }

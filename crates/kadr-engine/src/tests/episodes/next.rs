@@ -100,6 +100,7 @@ fn next_state(app: &mut App, target: &PlaybackTarget, expected: NextEpisodeState
     });
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires ffmpeg/mpv and a loopback seed; cache ranges, EOF, exact cross-season handoff"]
 fn real_next_episode_keeps_one_swarm_and_waits_for_explicit_post_eof_click() {

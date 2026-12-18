@@ -5,6 +5,7 @@ use std::{
 };
 
 use cap_std::fs::Dir;
+#[cfg(unix)]
 use rustix::fs::{OFlags, SeekFrom};
 use serde::{Deserialize, Serialize};
 
@@ -143,7 +144,7 @@ impl Coverage {
     pub(crate) fn account(
         &self,
         dir: Option<&Dir>,
-        device: rustix::fs::Dev,
+        device: fs::Device,
         block_size: u64,
     ) -> Result<Accounting> {
         let reserved = self.logical_bytes();
@@ -300,6 +301,7 @@ fn bytes_outside(extents: &[Range<u64>], coverage: &[Range<u64>]) -> u64 {
     range_bytes(extents) - overlap
 }
 
+#[cfg(unix)]
 fn data_ranges(dir: &Dir, name: &Path, length: u64) -> Result<Option<Vec<Range<u64>>>> {
     let file = rustix::fs::openat(
         dir,
@@ -325,4 +327,9 @@ fn data_ranges(dir: &Dir, name: &Path, length: u64) -> Result<Option<Vec<Range<u
         offset = end;
     }
     Ok(Some(ranges))
+}
+
+#[cfg(windows)]
+fn data_ranges(_: &Dir, _: &Path, _: u64) -> Result<Option<Vec<Range<u64>>>> {
+    Ok(None)
 }

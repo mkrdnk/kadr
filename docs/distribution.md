@@ -478,3 +478,34 @@ No signing/notarization was performed during Linux implementation.
   The optimized mounted Mac window capture was visually reviewed. AppImage's
   observed GLIBC ceiling is 2.35. The Mac executable reports
   minos 13.0 and SDK 15.5, with runtime smoke on macOS 15, not macOS 13.
+
+## Windows x64 preview
+
+The **Build Windows x64** workflow builds Kadr with MSVC on a Windows runner.
+Run it manually on your branch to retain the ZIP and SHA-256 checksum for
+seven days. Pull requests run the same build and smoke checks.
+
+Use stable Rust, Python 3.11+, Visual Studio Build Tools with **Desktop
+development with C++**, and a Windows SDK with `fxc.exe`. Set `GPUI_FXC_PATH`
+to the SDK's x64 `fxc.exe` if GPUI cannot find it.
+
+```powershell
+rustup target add x86_64-pc-windows-msvc
+cargo fetch --locked --target x86_64-pc-windows-msvc
+cargo build --locked --release --target x86_64-pc-windows-msvc -p kadr-app
+python scripts/package-windows.py --smoke
+```
+
+The preview targets Windows 11 x64. Extract the ZIP from `target/dist/` and
+open `kadr.exe`. Install the x64 Visual C++ Redistributable if you get a
+missing `VCRUNTIME140.dll` error.
+[Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170)
+
+The built-in player loads an x64 `libmpv-2.dll` next to the executable. Install mpv or
+VLC and add it to `PATH` to use an external player. Get libmpv and mpv
+from one of the official project's listed Windows builds.
+[mpv installation](https://mpv.io/installation/)
+
+Use a local NTFS volume for the profile, cache and downloads. The preview
+does not yet persist artwork on disk, save RuTracker credentials in Windows
+Credential Manager, or enumerate LAN interfaces for the remote.

@@ -49,7 +49,7 @@ struct State {
     index: Index,
     active: BTreeMap<String, u64>,
     policy: CachePolicy,
-    device: rustix::fs::Dev,
+    device: fs::Device,
     block_size: u64,
     failed: bool,
     #[cfg(test)]
@@ -66,10 +66,7 @@ impl State {
             let mut pending = fs::new_file(&self.root, PENDING)?;
             pending.write_all(&bytes).map_err(io_error)?;
             pending.sync_all().map_err(io_error)?;
-            self.root
-                .rename(PENDING, &self.root, INDEX)
-                .map_err(io_error)?;
-            fs::sync_dir(&self.root)?;
+            fs::publish(&self.root, Path::new(PENDING), Path::new(INDEX), true)?;
             Ok(())
         })();
         if result.is_err() {
@@ -467,10 +464,7 @@ impl CacheManager {
         // writer receives this path and independently rejects symlink ancestors.
         let root = fs::normalized_path(&root)?;
         let dir = fs::absolute_dir(&root, true)?;
-        let metadata = rustix::fs::fstat(&dir).map_err(|error| io_error(error.into()))?;
-        if metadata.st_mode & 0o077 != 0 || metadata.st_uid != rustix::process::geteuid().as_raw() {
-            return Err(Error::UnsafePath);
-        }
+        fs::check_directory(&dir, true)?;
         let lock = fs::open_file(&dir, "manager.lock", true)?;
         fs2::FileExt::try_lock_exclusive(&lock).map_err(|_| Error::Busy)?;
         let index = if fs::exists(&dir, INDEX)? {
@@ -517,12 +511,7 @@ impl CacheManager {
         if fs::device_of(&data)? != device {
             return Err(Error::UnsafePath);
         }
-        let stats = rustix::fs::fstatvfs(&dir).map_err(|error| io_error(error.into()))?;
-        let block_size = stats.f_frsize.max(512);
-        // APFS can back a sparse write with a whole VM page even when
-        // statvfs reports a smaller filesystem block.
-        #[cfg(target_os = "macos")]
-        let block_size = block_size.max(rustix::param::page_size() as u64);
+        let block_size = fs::block_size(&dir)?;
         let mut state = State {
             root: dir,
             data,
@@ -783,6 +772,6 @@ impl fmt::Debug for CacheLease {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "cache_tests.rs"]
 mod tests;

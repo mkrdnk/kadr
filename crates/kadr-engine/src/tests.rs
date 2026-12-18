@@ -2400,6 +2400,7 @@ fn real_http_fallback_saves_origins_without_validators_or_range_support() {
 }
 
 /// Control only this test's direct child. Never log private process arguments.
+#[cfg(unix)]
 fn seek_owned_mpv(seconds: f64) {
     let children = ProcessCommand::new("pgrep")
         .args(["-P", &std::process::id().to_string(), "-x", "mpv"])
@@ -2513,6 +2514,7 @@ impl Drop for LocalSeed {
     }
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires ffmpeg and mpv; real loopback torrent -> HTTP -> IPC, active cache lease and atomic save"]
 fn real_torrent_plays_before_completion_protects_active_cache_and_saves_verified_bytes() {

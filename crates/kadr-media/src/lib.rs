@@ -9,11 +9,11 @@ mod remote;
 mod server;
 mod source;
 
-/// External-player P0 adapters for Linux and macOS.
-#[cfg(unix)]
+/// External-player P0 adapters for desktop platforms.
+#[cfg(any(unix, windows))]
 pub mod players;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod embedded;
 
 pub use download::HttpDownload;

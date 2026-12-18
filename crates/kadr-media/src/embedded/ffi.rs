@@ -145,7 +145,21 @@ macro_rules! api {
                 // All function pointers live inside this object, which keeps the
                 // exact library they came from loaded for the entire session.
                 unsafe {
-                    let library = Library::new(path)
+                    #[cfg(unix)]
+                    let library = Library::new(path);
+                    #[cfg(windows)]
+                    let library = {
+                        use libloading::os::windows::{
+                            Library as WindowsLibrary, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+                            LOAD_LIBRARY_SEARCH_SYSTEM32,
+                        };
+                        WindowsLibrary::load_with_flags(
+                            std::path::absolute(path)?,
+                            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+                        )
+                        .map(Library::from)
+                    };
+                    let library = library
                         .map_err(|_| io::Error::other("could not load the Kadr media library"))?;
                     let api = Self {
                         $($field: *library

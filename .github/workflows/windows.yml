@@ -1,0 +1,66 @@
+name: Build Windows x64
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-workspace-crates: false
+          shared-key: windows-x64-msvc
+      - name: Locate the Windows SDK shader compiler
+        shell: pwsh
+        run: |
+          $bin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $fxc = Get-ChildItem $bin -Directory |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64\fxc.exe' } |
+            Where-Object { Test-Path $_ } |
+            Select-Object -First 1
+          if (!$fxc) { throw 'Windows SDK fxc.exe was not found' }
+          "GPUI_FXC_PATH=$fxc" >> $env:GITHUB_ENV
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked --target x86_64-pc-windows-msvc
+      - name: Test saving without overwriting existing files
+        run: cargo test --locked --target x86_64-pc-windows-msvc -p kadr-cache --test save
+      - name: Test managed download publication and recovery
+        run: cargo test --locked --target x86_64-pc-windows-msvc -p kadr-engine checks_interrupted_publication_and_revalidates_saved_http_prefix --lib
+      - name: Build Kadr
+        env:
+          KADR_TRAKT_CLIENT_ID: ${{ vars.KADR_TRAKT_CLIENT_ID }}
+          KADR_TRAKT_REDIRECT_URI: ${{ vars.KADR_TRAKT_REDIRECT_URI }}
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc -p kadr-app
+      - name: Package and smoke-test the extracted ZIP
+        run: python scripts/package-windows.py --smoke
+      - name: Retain Windows build
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kadr-${{ github.sha }}-windows-x86_64-unsigned
+          path: |
+            target/dist/*.zip
+            target/dist/*.zip.sha256
+          retention-days: 7
+          if-no-files-found: error

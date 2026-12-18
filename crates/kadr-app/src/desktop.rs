@@ -14,7 +14,9 @@ use kadr_ui::{
     SectionState, SourceDiscovery, SourcePreview, UiEvent, UiStatus,
 };
 
-use crate::{desktop_downloads::DesktopDownloads, posters::PosterPolicy};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::desktop_downloads::DesktopDownloads;
+use crate::posters::PosterPolicy;
 
 #[path = "desktop_models.rs"]
 mod models;
@@ -35,6 +37,7 @@ pub struct Desktop {
     active: bool,
     playable: bool,
     playing_download: bool,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     downloads: DesktopDownloads,
     preferences: settings::SettingsController,
     remote: remote::RemoteController,
@@ -258,8 +261,14 @@ impl Desktop {
                     cx,
                 );
             }
-        } else if self.dispatch(command, view, cx) && matches!(action, DownloadAction::Refresh) {
-            self.downloads.retry_artwork(cx);
+        } else {
+            let dispatched = self.dispatch(command, view, cx);
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if dispatched && matches!(action, DownloadAction::Refresh) {
+                self.downloads.retry_artwork(cx);
+            }
+            #[cfg(windows)]
+            let _ = dispatched;
         }
     }
 
@@ -680,6 +689,7 @@ pub fn attach(
         active: false,
         playable: false,
         playing_download: false,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         downloads: DesktopDownloads::new(cx),
         preferences: settings::SettingsController::default(),
         remote: remote::RemoteController::default(),
@@ -1374,29 +1384,32 @@ pub fn attach(
     })
     .detach();
 
-    let artwork_state = Rc::downgrade(&desktop);
-    let artwork_view = view.downgrade();
-    cx.spawn(async move |cx| {
-        loop {
-            cx.background_executor()
-                .timer(Duration::from_secs(60))
-                .await;
-            let Some(desktop) = artwork_state.upgrade() else {
-                break;
-            };
-            let desktop = desktop.borrow();
-            if desktop.closed || desktop.quitting {
-                break;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let artwork_state = Rc::downgrade(&desktop);
+        let artwork_view = view.downgrade();
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(60))
+                    .await;
+                let Some(desktop) = artwork_state.upgrade() else {
+                    break;
+                };
+                let desktop = desktop.borrow();
+                if desktop.closed || desktop.quitting {
+                    break;
+                }
+                if artwork_view
+                    .update(cx, |_, cx| desktop.downloads.retry_artwork(cx))
+                    .is_err()
+                {
+                    break;
+                }
             }
-            if artwork_view
-                .update(cx, |_, cx| desktop.downloads.retry_artwork(cx))
-                .is_err()
-            {
-                break;
-            }
-        }
-    })
-    .detach();
+        })
+        .detach();
+    }
 
     let state = desktop.clone();
     let quit_poster_policy = poster_policy.clone();
@@ -1418,10 +1431,13 @@ pub fn attach(
                 let mut desktop = state.borrow_mut();
                 // Apply confirmed catalogue policy before rendering new poster URLs.
                 let policy_changed = !desktop.quitting && poster_policy.apply_event(&event);
+                #[cfg(windows)]
+                let _ = policy_changed;
                 let app_state_event = matches!(event, Event::AppState(_));
                 let remote_preferences_changed =
                     matches!(event, Event::SettingsState(_) | Event::SettingsResult(_));
                 apply_event(&mut desktop, view, event, cx);
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if policy_changed {
                     desktop.downloads.retry_artwork(cx);
                 }
@@ -2079,6 +2095,7 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
         Event::Downloads(downloads) => {
             state.preferences.default_downloads_directory =
                 Some(downloads.default_directory.clone());
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             state
                 .downloads
                 .update_artwork(&downloads, downloads.queue_owner, view, cx);
@@ -2124,7 +2141,10 @@ fn apply_event(state: &mut Desktop, view: &mut KadrView, event: Event, cx: &mut 
         Event::DownloadClearResult(result) => state.preferences.finish_download_clear(result, cx),
         Event::DownloadAction(Err(message)) => view.set_status(UiStatus::error(message), cx),
         Event::DownloadAction(Ok(())) => {}
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Event::DownloadMediaRemoved(ids) => state.downloads.remove_artwork(ids, view, cx),
+        #[cfg(windows)]
+        Event::DownloadMediaRemoved(_) => {}
     }
 }
 
